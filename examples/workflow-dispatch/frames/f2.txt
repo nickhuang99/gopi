@@ -1,0 +1,10 @@
+$ gopi task list --status pending
+
+3 task(s) with status=pending:
+
+#01a20a3e [pending] clone 通道 push 必做
+#01a20a3d [pending] standards 门在 树红
+#01a20a33 [pending] queens.py 存 npy 前建 outdir
+
+pending rows are CLAIMED priority-first,
+each marked with its queue position.

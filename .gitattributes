@@ -1,0 +1,16 @@
+# Attributes for the published tree.
+#
+# Kept deliberately SHORT: the private working tree carried a `merge=union` rule
+# for a generated manifest of devdoc rows, and both the manifest and the tool
+# that produced it are gone from this release, so the rule is gone with them —
+# an attribute naming a file this tree does not carry is a promise nothing keeps.
+#
+# What remains is the line-ending contract: the scripts in this tree are run by
+# shells that fail on a CRLF shebang, and the Go/TSV/Markdown files are read by
+# tools on both sides, so they are pinned to LF on checkout whatever the
+# platform's core.autocrlf says.
+* text=auto eol=lf
+*.go text eol=lf
+*.sh text eol=lf
+*.md text eol=lf
+*.tsv text eol=lf

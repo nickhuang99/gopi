@@ -1,0 +1,43 @@
+{
+  "_how_to_use": "Copy this file to ~/.gopi/settings.json and replace the two PLACEHOLDER values. gopi ships NO credentials. Everything with a leading underscore is a comment (gopi ignores unknown keys); delete the underscore lines if you prefer a tidy file.",
+
+  "_required_1": "Your OWN DeepSeek API key. Get one at https://platform.deepseek.com/ . gopi is bring-your-own-key: the account and the spend are yours, nothing is proxied.",
+  "api_key": "PUT-YOUR-OWN-DEEPSEEK-KEY-HERE",
+  "base_url": "https://api.deepseek.com/anthropic",
+  "model": "deepseek-flash",
+
+  "_vision_optional": "Image understanding. Same provider, same key.",
+  "vision_model": "deepseek-flash",
+  "vision_base_url": "https://api.deepseek.com/anthropic",
+
+  "_voice_optional": "Speech-to-text is NOT DeepSeek. It is Volcengine (ByteDance) SAUC — a separate account, billed separately. LEAVING \"audio_engine\" OUT IS NOT \"OFF\": an empty or absent value resolves to the DEFAULT engine \"recording\", the cloud BATCH engine (volc.seedasr.auc), which UPLOADS the audio to https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit. Its credential is ONE API key, taken from \"audio_engine_param.recording.api_key\", or a key FILE named by $GOPI_AUDIO_KEY_FILE / \"audio_engine_param.recording.key_file\", or — third rung — the legacy file ~/.doubao/apikey.txt. That third rung is why \"not configured\" is not the same as \"nothing will be sent\": a machine that ever ran another doubao tool still has that file, and a voice run then uploads with no voice configuration at all (measured 2026-11-30, task 01a228c4). It refuses BEFORE any audio is captured only when NO key can be found on any rung (measured with an empty $HOME: 'doubao engine needs an API key: <path>'). THIS FILE SELECTS \"sauc\" BELOW — the v3 STREAMING engine (volc.seedasr.sauc.duration) — so the endpoint and resource id below ARE read, and the credential you must supply is sauc's OWN: the legacy console PAIR (app id + access token) as \"audio_engine_param.sauc.app_id\"/\".token\", or the legacy file ~/.doubao/v2_voice.env. sauc does NOT accept the single API key above — the vendor answers it with HTTP 403 'requested resource not granted' (recorded in internal/config/audio_engine_param.go from a 2026-10-13 measurement; the 2026-11-30 run could not re-measure THAT — a run with no pair refuses pre-flight — but it did measure this PAIR CHANNEL itself: with a dummy app id + token filled in, the pre-flight check passed, 32000 bytes were captured, and the endpoint then refused the WebSocket upgrade with 401 Unauthorized 'load grant: requested grant not found in SaaS storage', i.e. the pair is what it reads and a wrong pair fails at the wire, not at the check). Fill in app_id/token below, or point $GOPI_AUDIO_KEY_FILE at your own pair file; with neither, a sauc run is refused before anything is sent (measured 2026-11-30). To get the OLD behaviour back (batch engine, one API key) set \"audio_engine\": \"recording\"; to send nothing off the machine at all use --engine local, which needs 1.7GB of weights on disk that gopi does not ship.",
+  "audio_engine": "sauc",
+  "audio_engine_param": {
+    "sauc": {
+      "endpoint": "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
+      "resource_id": "volc.seedasr.sauc.duration",
+      "app_id": "",
+      "token": ""
+    },
+    "streaming": {
+      "app_id": "",
+      "token": ""
+    }
+  },
+
+  "_paths_optional": "Leave these two OUT to get the default layout: profile in ~/.gopi, scratch under <home>/workspace. Set them only when you want everything confined to ONE directory (a disposable test sandbox). Both must be ABSOLUTE paths that already exist or that gopi may create; a path pointing at a directory that is not there is a startup error, not a silent fallback. INSTALL.md §5 has the measured recipe.",
+  "_tmpdir_example": "\"tmpdir\": \"/home/you/gopi-local/tmp\",",
+  "_workspace_root_example": "\"workspace_root\": \"/home/you/gopi-local/workspace\",",
+
+  "_housekeeping": "These keep a single-machine install quiet: task_sync=false means no ledger row is ever broadcast to another host, and an empty notify.cmd means no hook is spawned on a task event.",
+  "task_sync": false,
+  "notify": {
+    "cmd": "",
+    "events": "failed,build-failed,cancelled",
+    "async": false
+  },
+
+  "output_language": "en",
+  "reasoning_effort": "high",
+  "thinking_budget": 16384
+}

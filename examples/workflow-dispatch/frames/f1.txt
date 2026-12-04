@@ -1,0 +1,10 @@
+$ gopi task submit "queens.py 建 outdir" --tags bug
+
+task_id:  01a20a33-fb32
+status:   pending
+priority: 5
+tags:     bug,sudoku,train
+repo:     <home-dir>/work/sudoku
+
+The unit of work is a LEDGER ROW,
+not a conversation.

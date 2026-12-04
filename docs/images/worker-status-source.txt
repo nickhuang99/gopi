@@ -1,0 +1,25 @@
+what this image renders
+-----------------------
+`docs/images/worker-status.png` is a real framebuffer capture of `gopi worker
+--status` in a terminal: one line per live worker. Each line carries the pid, the
+verb, the row it is running, the parenthesised note about the daemon lock, the
+binary it is running (with the "(deleted)" marker that names a replaced image),
+the build id of that binary, and the id of the artifact left at that path.
+
+identifiers
+-----------
+Four runs of identifier appeared in the original capture and all four were
+blanked before publication:
+
+  * the row ids (uuid-shaped, one per worker),
+  * the binary's build id (a long object id),
+  * the artifact id (a long object id),
+  * the binary path (a home directory).
+
+None of the four is transcribed here. All four are matched by the shape matcher
+that reads this sidecar, so quoting them would defeat the purpose of having one.
+What the picture certifies is the FORMAT of the line -- which fields a worker
+reports, in what order, and what the "(deleted)" marker looks like -- and that is
+what a reader learns from it.
+
+image-sha256: c8449276a348d8bbb4a1c8a92a7346ab400ad776247e9348a2fd0dd99c177bf7

@@ -1,0 +1,23 @@
+╭── gopi v0.5.3-41-gb541370c ──────────────────────────────────────────────────────────────────────────╮
+│                                   │ Tips for getting started                                         │
+│           Welcome back!           │ /help lists every command                                        │
+│                                   │ Ctrl+C interrupts the running turn                               │
+│  ██████    ██████   █████   ████  │ Ctrl+D or /quit to exit.                                         │
+│ ██▓▓▓▓██  ██    ██  ██  ██   ▓██▓ │ Alt+Enter inserts a newline (this terminal cannot report         │
+│ ██▓    ▓▓ ██    ██▓ ██  ██▓   ██▓ │ Shift+Enter)                                                     │
+│ ██▓ ████  ██    ██▓ █████▓▓   ██▓ │ Ctrl+A / Ctrl+E jump to line start / end                         │
+│ ██▓  ▓██▓ ██    ██▓ ██▓▓▓▓    ██▓ │ a pasted block stays ONE message                                 │
+│  ██████▓▓  ██████▓▓ ██▓     ████▓ │                                                                  │
+│   ▓▓▓▓▓▓    ▓▓▓▓▓▓   ▓▓      ▓▓▓▓ │ ──────────────────────────────────────────────────────────────── │
+│                                   │                                                                  │
+│ interactive chat, in this termin… │ This session                                                     │
+│                                   │ session                                                          │
+│          deepseek-flash           │ model    deepseek-flash                                          │
+│     <hostname> (client→<peer>)    │ dir      ~/work/github/gopi                                      │
+│        ~/work/github/gopi         │ node     <hostname> (client→<peer>)                              │
+│                                   │ version  v0.5.3-41-gb541370c                                     │
+│                                   │ tools    tools off                                               │
+│                                   │ surface  newline Alt+Enter                                       │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+image-sha256: e08e8ef563903c381638dcfeb8fb23d4ca819825ec060d42af0c334aa2b496a6

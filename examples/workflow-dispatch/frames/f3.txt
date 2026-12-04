@@ -1,0 +1,8 @@
+$ gopi worker --status
+
+pid 1068649 FOREGROUND task=01a20a32-6eac
+pid 1090039 FOREGROUND task=01a20a38-174c
+pid 1102210 FOREGROUND task=01a20a34-c43a
+
+Each worker runs ONE row in ITS OWN
+clone, then merges itself.

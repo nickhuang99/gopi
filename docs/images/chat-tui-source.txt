@@ -1,0 +1,29 @@
+what this image renders
+-----------------------
+`docs/images/chat-tui.png` is a real framebuffer capture of `gopi chat --tools`
+running in a terminal. The body is the transcript: a `you>` prompt line, the
+model's bracketed thinking block, and the answer as it streamed. The bottom strip
+is the status line the chat surface draws (session prefix, mode, model, turns,
+context union, elapsed, state).
+
+It is NOT a rendering of terminal text: it is the pixels of a real window, which
+is why this sidecar exists at all -- a PNG has no characters to grep, so the text
+a reader sees has to be carried beside it.
+
+identifiers
+-----------
+Three runs in the capture named THIS machine, and all three were replaced by
+blank space before this image was published:
+
+  * the status strip's session identifier,
+  * the tool-call echo's session identifier,
+  * the tool-call echo's working directory.
+
+What the picture still shows -- and what it is here to show -- is the SHAPE of a
+tool-augmented chat turn: a prompt, a thinking block, two tool calls, and the
+answer that cites them. No host name, no home directory and no long object id
+survives in the pixels, and none is quoted here either: this sidecar is read by
+the same shape matcher that judges the image, so transcribing an identifier into
+it would move the leak out of the picture and into the text.
+
+image-sha256: e8455b3ac159da07a4d25609e04f692708cb7b96dc446e6c133fa68516773b93

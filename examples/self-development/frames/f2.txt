@@ -1,0 +1,7 @@
+$ gopi task show 01a20a32-6eac | grep repo
+
+deliverable.repo: <home-dir>/work/gopi
+
+The row's deliverable IS gopi's own
+source tree. A worker will check out
+gopi, fix gopi, and push to gopi.

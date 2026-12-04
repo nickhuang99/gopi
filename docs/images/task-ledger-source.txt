@@ -1,0 +1,25 @@
+what this image renders
+-----------------------
+`docs/images/task-ledger.png` is a real framebuffer capture of `gopi task list`
+in a terminal. It shows two pending rows: each row opens with its ledger id and
+its state tag, then the summary text, then a second line carrying the tags, the
+model, the source and the creation timestamp.
+
+Between the id and the tag the capture originally showed the run's own identity
+(the submitting session id, `source human`, and the timestamp). That run of
+pixels was blanked before publication -- it is the one place in this image where
+a machine-level identifier appeared.
+
+identifiers
+-----------
+The two ledger ids are NOT transcribed here on purpose: a ledger id is
+uuid-shaped, the shape matcher that reads this sidecar matches uuid-shaped text,
+and copying one into this file would make the sidecar the leak instead of the
+description of one. What the picture proves is the SHAPE a row is displayed in --
+id, state, summary, then tags and provenance -- not which row it was.
+
+At the left of each row, outside the blanked run, the row's id prefix is still
+legible; that prefix is the ledger's eight-character display form and is not an
+identifier by the matcher's vocabulary.
+
+image-sha256: c81ee84e780ca7ea7a61719e12507f446991d681748a1cf198433749229b6d89

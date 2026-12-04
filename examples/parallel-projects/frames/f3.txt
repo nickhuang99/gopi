@@ -1,0 +1,8 @@
+$ ls -d <home-dir>/workspace/<task-id>
+
+01a20a32    CLONE
+01a20a38    CLONE
+01a20a34    CLONE
+
+Each is a real clone -- .git is a
+DIRECTORY, not a worktree link file.

@@ -1,0 +1,7 @@
+$ gopi task show <each> | grep deliverable.repo
+
+01a20a32   <home-dir>/work/gopi
+01a20a38   <home-dir>/work/sudoku
+01a20a34   <home-dir>/work/gopi
+
+Different rows declare different repos.

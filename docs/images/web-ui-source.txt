@@ -1,0 +1,19 @@
+what this image renders
+-----------------------
+`docs/images/web-ui.png` is a headless-Chromium capture of the web chat UI served
+by `gopi web`: the window title bar, the page heading, the engine status strip, a
+user turn with a tool call and its result, the model's answer, and the composer.
+
+identifiers
+-----------
+The engine status strip in the capture names a live session. That value was
+blanked before publication, and it is deliberately not echoed here either: the
+check that consumes this sidecar matches uuid-shaped text, so reproducing the
+identifier would move it from the pixels into the text instead of removing it.
+The picture shows that the strip exists and which fields it carries (engine,
+model, tools, address, messages, turns, tokens, start time); the value is gone.
+
+The address shown in the strip is a loopback address and port. No home directory
+path appears anywhere in the page.
+
+image-sha256: aa7e8070d65909d3392e8dc846587181ca02306b35db3ab5462653e99c7c67fd

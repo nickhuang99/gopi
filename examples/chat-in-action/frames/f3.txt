@@ -1,0 +1,12 @@
+⏺ 计划：每个目录顶层各跑一次 find -maxdepth 1 -name '*.go'
+  -type f | wc -l，再把五个结果相加，并标明口径。
+
+for d in internal/agent internal/tools internal/config cmd/agent; do
+  printf "%s %s\n" "$d" \
+    "$(find "$d" -maxdepth 1 -name '*.go' -type f | wc -l)"
+done
+
+· 命令发出去了，结果还没回来。把"状态栏出现 q_bash_"读成
+  "bash 已经跑完"，是把排队读成完成 —— 两者差一个回合。
+
+hy4-flash · turn1 · q_bash_cd_<home-dir>/... · ctx71k/200k ↑8k 5s

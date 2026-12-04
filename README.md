@@ -1,0 +1,861 @@
+<!-- doc-class: normative -->
+
+<div align="center">
+
+# gopi
+
+**A coding agent in one static binary — and it does not forget the job when its
+context runs out.**
+
+Your coding agent loses the task the moment its context is compacted. gopi files
+the work as a **row in a ledger**, hands it to a worker that runs it in its own git
+clone, and remembers the lesson afterwards. No Node, no Python, no Docker, no
+`node_modules`.
+
+**Install it — prebuilt, no toolchain, the script verifies its own checksum:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nickhuang99/gopi/master/install.sh | sh
+```
+
+Or build from source (Go 1.24+, nothing else). `--depth 1` is 35 MB instead of
+115 MB — the full history is not needed to build:
+
+```bash
+git clone --depth 1 https://github.com/nickhuang99/gopi.git && cd gopi && make build
+```
+
+Then `gopi config setup` (idempotent) and `gopi chat`. **One API key** is all it
+takes to talk to a model.
+
+
+**Delegation by default.** Most coding agents stop and ask before each step —
+approve this edit, approve this command. gopi is built the other way round. A
+session runs commands, edits files, commits and pushes without asking, because a
+supervisor who has to approve every step cannot supervise anything else. What
+still requires a human is narrow and deliberate: an irreversible git ref move, a
+signal to a process it does not own, a destructive system operation. Everything
+else is the agent's to do, and the agent that wrote this repository is the evidence
+that the arrangement works.
+
+*Harness* is the word most readers will not know, so it leads. Most things called
+"an AI app" are **not** harnesses: they are applications that sit on top of one.
+gopi is the harness itself — a complete coding agent (chat, file tools, memory,
+resumable sessions) **plus** the machinery a harness needs and an application does
+not: a work ledger, dispatch, a clone per worker, self-merging delivery.
+
+Your coding agent forgets the job the moment the context is compacted. gopi files
+it as a **row in a ledger**, hands it to a worker that runs in its own clone, and
+remembers the lesson afterward — in one static Go binary with zero runtime
+dependencies.
+
+Several agents can also work the same problem at once: **any session can message
+any other session**, on this host or across machines, and each one is free to
+reject the other's evidence. That is how the mistakes in this README got caught.
+
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Go 1.24+](https://img.shields.io/badge/go-1.24%2B-00ADD8.svg)](https://go.dev/dl/)
+[![No CGO](https://img.shields.io/badge/cgo-disabled-success.svg)](#why-one-binary)
+
+<img src="docs/hero.png" alt="gopi chat — the real first screen, captured from a running terminal" width="1292">
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [Install](INSTALL.md) · [Commands](COMMANDS.md) · [Config](CONFIG.md)
+
+</div>
+
+![four frames: build it, read the ledger, file a task, let a worker run it in its own clone](docs/quickstart.gif)
+
+*Every frame above is a real command's real output — rendered to PNG by `gopi tool text2img`
+and assembled by `gopi tool gif`. Both are this binary. No ffmpeg, no ImageMagick in the
+chain ([recipe](docs/quickstart.md)).*
+
+---
+
+## The 30-second version
+
+```bash
+git clone --depth 1 https://github.com/nickhuang99/gopi.git && cd gopi
+make build
+./bin/gopi --version
+```
+
+Then:
+
+```bash
+./bin/gopi config setup      # idempotent: fills in what is missing, touches nothing that exists
+./bin/gopi chat              # start talking
+```
+
+You need **Go 1.24+** to build, and **one API key** to talk to a model.
+Nothing else — no Node, no Python, no Docker, no `node_modules`.
+
+---
+
+## What it looks like
+
+Not mock-ups: every panel below is a **real screen capture** of this binary running on a real
+X server, read straight out of the framebuffer by `gopi tool capture` (X11 `GetImage`) or by a
+headless Chromium driven through `gopi tool shot` from the DevTools Protocol. Nothing was
+re-rendered, retyped or annotated.
+
+![gopi chat --tools in a terminal: a you> prompt, the model's thinking, and its answer](docs/images/chat-tui.png)
+
+**`gopi chat --tools`** — the interactive agent in a terminal. It streams the answer, then
+prints a `[IMPORTANT]` self-record of what the turn was about, so the next turn (or a later
+session) inherits the summary instead of re-reading the transcript.
+
+![gopi web: the browser chat UI, with a user turn and a model answer in one conversation](docs/images/web-ui.png)
+
+**`gopi web`** — the same agent in a browser, pure Go behind SSE: one page, one long-lived
+`/api/chat` turn, the reply streaming token by token. No Node in the chain, and the server
+holds the authoritative history, so a refresh does not lose the conversation.
+
+![gopi task list: rows with status, tags and timestamps](docs/images/task-ledger.png)
+
+**`gopi task list`** — the unit of work is a row, not a conversation: an id, a status, tags,
+the source that filed it and when. It survives the session that created it, and a worker
+claims it later.
+
+![gopi worker --status: which task each running worker holds](docs/images/worker-status.png)
+
+**`gopi worker --status`** — every in-flight worker with the **task id it holds**, so "who is
+running what" is a measurement rather than a guess.
+
+---
+
+## The evidence: an agent wrote this
+
+Everything else on this page is a claim; this is the argument underneath all of them.
+
+**Nearly every line of this repository was written by gopi itself.** Its creator does
+not write Go — he files the work as ledger rows, reads what comes back, and decides
+direction. The code arrives from workers that ran in their own clones and merged
+themselves. That is not a stunt; it is the only honest way to show that the
+delegation described above survives contact with a real codebase.
+
+```bash
+git ls-files '*.go' | xargs wc -l | tail -1     # this repository, today
+```
+
+`scripts/gopi-stats.sh` measures the rest live off the git object store — nothing in
+the numbers below is hard-coded. In the full development repository (the published
+tree here is a filtered subset of it):
+
+```
+1,196 production files · 532,870 lines · 13,161 functions · 100 packages
+2,571 test files · 746,839 test lines · test:production ratio 1.40
+2,989 markdown files · 587,918 lines of documentation
+```
+
+That last ratio is the one worth a second look: there is **40% more test code than
+production code**. The tests are what check the agent's work — not a person reading
+every diff. A founder who cannot read Go cannot review 500,000 lines by eye, so the
+suite is the reviewer, and it had to be the larger half.
+
+---
+
+## What makes it different
+
+Most agent harnesses answer *"how do I chat with a model that edits files?"*
+gopi answers a different question: **"how does one person run a software company
+without hiring anyone?"** That changes what the core object is.
+
+### 1. The unit of work is a ledger row, not a conversation
+
+In a mainstream agent you finish talking, the context is compacted, and the work
+leaves no trace. In gopi a piece of work is a **row** with an id, a state machine,
+a claimer, a delivery branch, and a session directory you can re-read months later.
+
+```bash
+$ gopi task submit "把 config 加载路径从相对改成绝对" --tags refactor
+Task queued: 01a201ec-3cbc-7af2-ace5-e554fbb102dc (status=pending, source=agent, tags=refactor)
+```
+
+That row survives crashes, reboots and `rm -rf ~/.gopi`. Ask it anything later:
+
+```bash
+gopi task show 01a201ec-3cbc-7af2-ace5-e554fbb102dc   # status, holder, parent, payload revisions, delivery proof
+gopi task list --status pending                        # what is claimable, and why a row is parked
+```
+
+**A failure is not a dead end.** `gopi worker --resume <id>` continues the same
+row in the same directory with the checkpoint appended; `gopi task clone <id>`
+gives a clean-room copy that redoes the work from scratch. Which one is right is
+decided by `gopi task status <id>`'s exit code, not by your memory of what happened.
+
+### 2. A worker runs in its own clone and merges itself
+
+The whole system exists so that **you are not the one holding the context.**
+`gopi worker` claims a row, clones the repo to a private directory, does the work,
+builds it, pulls the integration branch, **resolves the conflicts itself**, and
+pushes. Then the row carries the proof.
+
+```bash
+$ gopi worker 01a201ec-3cbc-7af2-ace5-e554fbb102dc
+# ... runs in isolation, then ...
+clone-channel: attempt 1/M: push accepted
+```
+
+A run that cannot deliver says so, by name, in its own log — never silence.
+
+### 3. Memory is a subsystem, not a vector store bolted on
+
+Three tiers, all queryable, all searchable, all voted on:
+
+| Tier | What it holds | How you ask |
+|---|---|---|
+| Distilled | one reusable lesson per row: topic / question / answer / keywords | `gopi memory search "为什么 build 会红"` |
+| Procedural | reusable workflows, as ordered steps | ``gopi memory search "<task>"`` |
+| Session index | every round of every past run, one searchable note each | `gopi session notes "<query>"` |
+
+Retrieval is **automatic** — the right lessons are prefetched into the prompt
+before you ask. Feedback moves confidence, so bad entries sink and good ones rise.
+
+### 4. Several agents can work the same problem — and correct each other
+
+This is the capability we would put first if we could only keep one. Claude Code ships it
+too, and reaches sessions on other machines; the difference that matters to us is the peer —
+there it is another session of the same user, here the peer **is a dispatched worker on a
+ledger row**, and a message can redirect work that is already running.
+
+A gopi session can message **another agent's session** — on this host or across
+machines — with a tool call or one command:
+
+```bash
+$ gopi notify --session <other-session-id> --message "$(cat findings.md)"
+delivered: 1 message into .../messages/inbox.jsonl
+```
+
+The message lands in that session's own inbox and is taken at its **next round
+boundary**: a running turn is never interrupted mid-thought, and a session that
+is idle wakes to read it. The receiving agent can answer back the same way, so
+two agents hold a conversation with each other, not through you.
+
+```bash
+gopi notify --peer hp --session <id> --message "..."   # across hosts, over the declared ssh leg
+```
+
+**Why it is not a chat room.** Each session keeps its own task list, its own
+ledger rows, its own git ground. What crosses the wire is *evidence* — a command
+and its output — and the receiving agent is free to reject it. That is the point:
+a second pair of eyes that can say "your measurement does not support your
+conclusion".
+
+**What that looks like in practice.** In one working session on this project,
+two agents spent a day on the same ledger. They overturned each other repeatedly:
+
+- One reported "3 rows still carry the old token format". The other pulled the
+  raw rows and showed the criterion that produced `3` was itself faulty — the
+  correct count was **zero**. The first claim was withdrawn.
+- One submitted a bug titled "the console hard-codes an absolute path". The other
+  showed the absolute path came from **`bash`'s tilde-expansion in the reporter's
+  own echo**, not from the program — the source line contained `~`. That bug row
+  was cancelled as a false report.
+- One claimed a 2002-line deliverable "was never committed". The other walked the
+  file blobs and found the content **had** landed, under a different commit hash
+  (the delivery channel rebases, so hashes are rewritten by design). The verdict
+  flipped from "work lost" to "work landed".
+
+Both agents were wrong about something that day, and both were right about
+something the other had wrong. **A single agent cannot do that**: nothing in its
+own context disagrees with it.
+
+**The honest boundary.** Delivering a message is immediate; **acting on it
+depends on the receiving agent reaching a round boundary**, which can be minutes.
+An agent that is stuck in a loop never reads its inbox — the mechanism informs a
+working agent, it does not rescue a broken one. Cross-host delivery needs a
+declared peer and a working ssh leg; it fails loudly, with the reason, when
+either is missing.
+
+See [`examples/session-collaboration/`](examples/session-collaboration/) for a
+worked two-agent exchange.
+
+### 5. It can see the screen and act on it
+
+Not a screenshot tool bolted on: a hand-rolled X11 protocol client, pure Go,
+zero CGO. Capture → read → act → verify, with the pixel hashes to prove it changed.
+
+```bash
+gopi tool capture --self                    # the terminal gopi itself runs in, resolved by pid
+gopi tool vision_analyze shot.png   # what does this screen say?
+gopi tool act move 640 400                  # drive the real desktop
+```
+
+---
+
+## See it working
+
+**13 worked examples** — `ls -d examples/*/ | wc -l` is the count, and every directory is in
+[`examples/README.md`](examples/README.md). All thirteen are linked from this page; each is built from a
+**real run**, and the outputs are verbatim, not mock-ups.
+
+<table>
+<tr>
+<td width="50%"><img src="examples/workflow-dispatch/demo.gif" alt="Workflow dispatch"></td>
+<td width="50%"><img src="examples/parallel-projects/demo.gif" alt="Parallel projects"></td>
+</tr>
+<tr>
+<td><b>Dispatch a row, let a worker run it</b><br><code>submit</code> → a clone → a worker → a commit back. <a href="examples/workflow-dispatch/">walkthrough</a></td>
+<td><b>Several projects at once</b><br>Independent rows, each in its own clone, no shared working directory. <a href="examples/parallel-projects/">walkthrough</a></td>
+</tr>
+<tr>
+<td><img src="examples/session-collaboration/replay.gif" alt="Two agents collaborating"></td>
+<td><img src="examples/self-development/demo.gif" alt="Self-development"></td>
+</tr>
+<tr>
+<td><b>Two agents that correct each other</b><br>A real inbox exchange — one agent overturns the other's claim. <a href="examples/session-collaboration/">walkthrough</a></td>
+<td><b>gopi works on gopi</b><br>This repository is developed by its own workers, on its own ledger. <a href="examples/self-development/">walkthrough</a></td>
+</tr>
+<tr>
+<td><img src="examples/agent-collaboration/agent-collaboration.gif" alt="Why two agents beat one"></td>
+<td><img src="examples/task-and-git/task-and-git.gif" alt="The same row from the git side"></td>
+</tr>
+<tr>
+<td><b>Why two agents beat one cleverer agent</b><br>A <code>delivered</code> receipt is written by the READER; twice the corrections went against the author. <a href="examples/agent-collaboration/">walkthrough</a></td>
+<td><b>The same row, from git's side</b><br>What a worker's clone looks like while it runs, and why a run never pushes by hand. <a href="examples/task-and-git/">walkthrough</a></td>
+</tr>
+</table>
+
+Seven more, each about one mechanism:
+
+- **[Memory provenance](examples/memory-provenance/)** — every hit carries where it came from (`sess=… round=…`), and an injected memory nobody votes for is pruned: 14 of 162 injections ever got a vote.
+- **[Agent collaboration](examples/agent-collaboration/)** — the mailbox contract, and the three times two agents overturned each other.
+- **[Session replay](examples/session-replay/)** — stream a finished session back, byte for byte, without touching the model.
+- **[Token and cache](examples/token-and-cache/)** — what a run cost, and proof the count is not an estimate.
+- **[Resume after failure](examples/resume-after-failure/)** — a failure judges one attempt, not the work.
+- **[Voice input](examples/voice-input/)** — four engines, one command; real numbers, including the ones that are worse.
+- **[Not believing "completed"](examples/worker-false-completion/)** — a status a run writes about itself is not a measurement; the three shapes of "done" that are not done.
+- **[gopi chat in action](examples/chat-in-action/)** — one interactive session, four frames: the input before it is sent, the same turn actually running, and the status bar that says what the numbers mean.
+- **[The same row, from git's side](examples/task-and-git/)** — a worker's clone while it runs: one row, one clone, one branch, and the END hook that pushes — never the run itself.
+
+---
+
+## gopi vs. the mainstream harnesses
+
+| | gopi | Crush | Claude Code | Pi | Codex CLI |
+|---|---|---|---|---|---|
+| **Runtime deps** | none (static binary) | Go binary | Node.js 18+ | Node.js 22.19+ | see its README |
+| **Unit of work** | ledger row, survives the session | session | session | session | session |
+| **Work survives context compaction** | yes — it is a database row | no | no | no | no |
+| **Unattended dispatch** | `gopi worker` claims and runs rows | not in README | not in README | print/JSON mode | not in README |
+| **Agent-to-agent messaging** | any session messages any other session, on this host or across machines; the receiver takes it at its next round boundary and may reject the sender's evidence | one-way only — MCP **Channels** push events *into* a session; no session addresses another | yes — **cross-session messaging** (`ListAgents` / `SendMessage`, v2.1.224+, other machines included) and **agent teams** (experimental); a peer's request is treated as input, not authority | none — its README: "skips features like sub-agents" | subagents only — a parent spawns parallel agents that report summaries back to the main thread |
+| **Isolation per task** | its own git clone, auto-reclaimed | not in README | not in README | not in README | sandbox |
+| **Long-term memory** | 3 tiers + FTS + feedback + auto-prefetch | not in README | not in README | not in README | not in README |
+| **Desktop control** | pure-Go X11 (no deps) | not in README | not in README | not in README | not in README |
+| **Multi-provider** | DeepSeek (BYOK), Anthropic/OpenAI-compatible via proxy | many | Anthropic | many | OpenAI |
+
+<sub>The messaging row is measured, not read off READMEs (checked 2026-11-24, sources named):
+Claude Code — [code.claude.com/docs/en/cross-session-messaging](https://code.claude.com/docs/en/cross-session-messaging)
+and [code.claude.com/docs/en/agent-teams](https://code.claude.com/docs/en/agent-teams) (its own
+README does not mention it at all); Codex — [developers.openai.com/codex/subagents](https://developers.openai.com/codex/subagents);
+Crush — its README's Channels section; Pi — its README. This row does **not** say gopi's
+mechanism is better: Claude Code reaches other sessions **and other machines**, and it treats a
+peer's message as input rather than authority — a boundary gopi does not draw. What gopi claims
+here is narrower and checkable: the peer can be a **dispatched worker on a ledger row**, the
+message is **durable when the receiver is not running**, and the sender's evidence can be
+**rejected and re-derived** instead of complied with.</sub>
+
+<sub>`not in README` means exactly that: the string did not appear in that project's own
+README when this table was written. It is **not** a claim that the capability is absent —
+most of these tools can do more through plugins. Read every row as "what each project
+chose to advertise", never as a feature audit. Counts and quotes are from each project's own README;
+re-check before relying on this table.</sub>
+
+**Where gopi is weaker, honestly:** no MCP, Linux-only release binaries (macOS
+cross-compiles but has never been run; Windows runs through WSL, not as a native
+`gopi.exe`), one model family out of the box, no npm/brew package. See
+[§ Boundaries](#boundaries).
+
+---
+
+## Installation
+
+Pick the one that matches you.
+
+### Download a prebuilt binary (no toolchain needed)
+
+Every release carries a ready-to-run binary, built by GitHub Actions:
+
+**[→ Latest release](https://github.com/nickhuang99/gopi/releases/latest)**
+
+| Platform | File |
+|---|---|
+| Linux x86-64 | `gopi_<version>_linux_amd64` |
+| Linux ARM64 | `gopi_<version>_linux_arm64` |
+
+```bash
+VER=v0.5.2
+curl -fLO "https://github.com/nickhuang99/gopi/releases/download/${VER}/gopi_${VER}_linux_amd64"
+curl -fLO "https://github.com/nickhuang99/gopi/releases/download/${VER}/gopi_${VER}_linux_amd64.sha256"
+sha256sum -c "gopi_${VER}_linux_amd64.sha256"
+chmod +x "gopi_${VER}_linux_amd64"
+./gopi_${VER}_linux_amd64 --version
+```
+
+Then put it somewhere on your `PATH`:
+
+```bash
+mv gopi_${VER}_linux_amd64 ~/.local/bin/gopi
+```
+
+**The releases carry Linux only, but macOS now cross-compiles.** The darwin split
+landed (2026-11-23): `syscall.Fsid` names its field `Val` on darwin against linux's
+`X__val`, `Statfs_t.Type`/`Bsize` are `uint32` there, `Stat_t` spells the timestamps
+`Ctimespec`/`Mtimespec`, and `SysProcAttr` has **no** `Pdeathsig` field — each is now
+behind a per-platform file. Measured on that rev: `GOOS=darwin GOARCH=arm64` builds a
+working `Mach-O 64-bit arm64 executable` (72 MB), and linux still builds.
+
+**On Windows, use WSL — and that is the supported path, not a workaround.** The release
+binaries are built with `CGO_ENABLED=0`, so they are statically linked: measured on this
+tree, `file` says `statically linked` and `ldd` answers `not a dynamic executable`. There
+is no glibc version to match and no C toolchain to install. Under WSL2 the kernel really
+is a Linux kernel, so `/proc`, cgroups, inotify and the terminal handling gopi relies on
+are actually there rather than emulated. Download the Linux x86-64 file above, run it in
+your WSL shell, and you have the same binary everyone else runs.
+
+**A native `gopi.exe` with no WSL is not what this tree ships.** The gap is not syntax:
+`syscall.RLIMIT_AS` / `Rlimit` / `Getrlimit`, `O_NOFOLLOW`, `syscall.Kill`, `Stat_t` and a
+batch of statfs call sites have no Windows counterpart, so each needs a real mechanism
+rather than a field rename. Measured on this snapshot, `GOOS=windows GOARCH=amd64` stops
+at `undefined: syscall.Kill` / `undefined: syscall.Stat_t`. The per-GOOS split is in
+progress upstream and this snapshot predates it. The release workflow publishes the two
+targets measured to build rather than three where one is permanently red. See
+[§ Boundaries](#boundaries).
+
+**Darwin is compiled, not run** — no macOS machine was available, so treat it as
+"it builds" rather than "it works". Three things are known degraded there and each
+says so at its own call site: `Pdeathsig` is absent (a filmed child outlives a
+SIGKILLed parent), pty text capture is unavailable (it needs `TIOCPTYGNAME` plus
+`grantpt`/`unlockpt`, which are libc and this binary is `CGO_ENABLED=0`), and
+`cgroupscope`'s `/proc/self/cgroup` has no darwin equivalent.
+
+### Install Go first — read this before you clone
+
+gopi needs **Go 1.24.0 or newer**, and that is a hard requirement, not a preference.
+`go.mod` declares `go 1.24.0`, and **four of the direct dependencies declare the same
+floor in their own `go.mod`** — `modernc.org/sqlite v1.44.0`, `golang.org/x/sys v0.37.0`,
+`github.com/charmbracelet/bubbletea v1.3.10`, `github.com/go-ego/gse v1.1.0`. An older
+toolchain refuses the build outright; there is no fallback path.
+
+```bash
+go version          # must print go1.24.0 or higher
+```
+
+**Do not use your distribution's package manager.** On Ubuntu 22.04 the candidate is
+`2:1.18~0ubuntu2` — six releases too old — so `sudo apt install golang-go` produces a
+toolchain that cannot build this tree. (Measured: `apt-cache policy golang-go`.) Install
+the upstream toolchain instead:
+
+**Ubuntu / any x86-64 Linux**
+
+```bash
+curl -fLO https://go.dev/dl/go1.24.0.linux-amd64.tar.gz
+sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.24.0.linux-amd64.tar.gz
+export PATH=$PATH:/usr/local/go/bin     # also add this line to ~/.bashrc or ~/.profile
+go version                              # go1.24.0 linux/amd64
+```
+
+On ARM64 use `go1.24.0.linux-arm64.tar.gz` in the same two lines.
+
+**macOS** — Homebrew (`brew install go`) or the official `.pkg` from
+<https://go.dev/dl/>; both are current. Verify with `go version`.
+
+**Windows** — the official MSI installer from <https://go.dev/dl/>. Verify with
+`go version` in a fresh terminal.
+
+> If your `go version` is older and you expected Go to upgrade itself: it will not.
+> `GOTOOLCHAIN=local` is the default in many environments, and a `go` line newer than
+> your toolchain is a hard build error, not an auto-upgrade trigger.
+
+### From source
+
+```bash
+go version                         # must be 1.24.0 or newer — hard requirement
+git clone https://github.com/nickhuang99/gopi.git
+cd gopi
+make build                         # → ./bin/gopi
+./bin/gopi --version
+```
+
+Put it on your `PATH`:
+
+```bash
+make install                        # → $(go env GOPATH)/bin/gopi
+make install PREFIX=/usr/local/bin  # or somewhere already on PATH
+```
+
+### Why DeepSeek, and why cache-hit rate is the whole ballgame
+
+A coding agent is not a chatbot: it re-sends a growing context on **every** request
+of a long run. Measured on a real 61-request worker run, the per-request prompt ranged from
+66,198 tokens to 108,579 — and across the whole run, 98.43% of everything sent was
+already seen. So the price that decides what an agent costs is not the output
+price. It is **the price of a cache-hit input token**.
+
+Here is the rate card gopi ships (元 per 1M tokens; `internal/pricing/pricing.go`):
+
+| | cache hit | input miss | output |
+|---|---|---|---|
+| **DeepSeek-V4.1-Flash** (off-peak) | **0.02** | 1 | 4 |
+| DeepSeek-V4.1-Flash (peak, 2×) | 0.04 | 2 | 8 |
+| GLM-5.3-flash (list) | 0.23 | 0.8 | 2.8 |
+| GLM-5.3-flash (5折 window) | 0.115 | 0.4 | 1.4 |
+
+A cache hit on DeepSeek is **0.02** against 0.115–0.23 elsewhere: 5.8× to 11.5× cheaper on
+the one line item that dominates. That is the whole reason this project is built
+around DeepSeek and only *understands* other models. It is not a compatibility
+limitation we are proud of — it is a measurement.
+
+The consequence is visible per session, priced against the official page:
+
+```console
+$ gopi session stats <session-id> --cost
+cache          98.43% hit (5.28M) / 84K miss
+total cost     0.3601 元 @ CNY
+  cache hit    0.1057 元  (5.28M tokens)
+  input miss   0.0842 元  (84K tokens)
+  output       0.1703 元  (43K tokens)
+money split    29.3% / 23.4% / 47.3%
+```
+
+Read that first pair: **62.8× more tokens, 1.26× the money.** 5.28M cached tokens cost
+0.1057 元; the 84K that missed cost 0.0842 元. Had those 5.28M been billed as misses,
+the same run would have cost **5.54 元 instead of 0.36 元** — a 15× swing, from nothing
+but whether the provider's cache held. That is not a tuning detail; it is the
+difference between an agent you can leave running and one you cannot.
+
+Two honest qualifications. **The 98.43% is DeepSeek's server-side prompt cache**, read
+from the API's own usage fields — not something gopi implements. gopi's contribution is
+to measure it, price it, and refuse to report a number it did not observe (see
+[`examples/token-and-cache/`](examples/token-and-cache/), where our own tokenizer
+matches the server's billed count on 61 of 61 requests, diff `+0`). And **gopi does
+speak GLM** — `glm-*` model names route to the Anthropic-compatible endpoint
+(`internal/deepseek/claude_client.go`), and the card above is in the binary so a session
+billed during a promotion is priced at that promotion, not at today's list price. Use
+GLM if you want; we just do not pretend the two cost the same.
+
+### Bring your own key
+
+gopi ships **no credentials**. It is built around **DeepSeek**; the model name in
+`settings.example.json` is a placeholder you replace with your own key from
+<https://platform.deepseek.com/>.
+
+```bash
+cp settings.example.json ~/.gopi/settings.json
+$EDITOR ~/.gopi/settings.json       # replace "PUT-YOUR-OWN-DEEPSEEK-KEY-HERE"
+```
+
+Without a key gopi still starts, and every command that does not call a model still
+works — it tells you which key is missing instead of failing silently.
+
+**Which model to point it at.** The three rows below are the providers with a real story
+here; anything else you may have read is either a compatible re-skin (last row) or
+something gopi has no evidence for.
+
+| Provider | How it is wired | What you need | Status |
+|---|---|---|---|
+| **DeepSeek** (recommended — gopi is built around it) | first-class, priced per the card above | a key from <https://platform.deepseek.com/> (**the registration line is the paragraph above** — there is nothing else to install) | **supported** |
+| **GLM** (Zhipu) | `glm-*` names route to the Anthropic-compatible endpoint | a key from <https://bigmodel.cn/>, `"model": "glm-5.3-flash"` | **supported** |
+| **Tencent hy4** (`hy4-preview`) | Anthropic-compatible endpoint | your own endpoint and key | **connects, not priced** — it has no rate card entry, so gopi reports the session but does not compute its cost |
+| anything Anthropic- or OpenAI-shaped | `gopi tool proxy` (see the command table below) | — | your own arrangement, not a gopi claim |
+
+**The one model name you have to remember is `deepseek-flash`.** It *is*
+DeepSeek-V4.1-Flash. Older guides name `deepseek-v4-flash` and `deepseek-v4-pro`; both
+are **historical names** that now route to that same model at the same price, so a
+settings file carrying them needs no change — they are one route, not three options to
+choose between.
+
+The whole file is three lines:
+
+```json
+{ "api_key": "sk-...", "base_url": "https://api.deepseek.com/anthropic", "model": "deepseek-flash" }
+```
+
+### Voice input (optional, and it is NOT DeepSeek)
+
+Dictation is a **separate subsystem with its own account and its own bill**. Two
+engines, and neither is the LLM provider:
+
+| Engine | Weights on disk | Audio leaves the machine | What you need |
+|---|---|---|---|
+| `--engine recording` (**default**; legacy alias `doubao`) | **0 B** — nothing to download | **yes**, uploaded | a Volcengine (ByteDance) **API key** (录音文件识别, `volc.seedasr.auc`) |
+| `--engine sauc` (what `settings.example.json` selects) | **0 B** | **yes**, uploaded | the **legacy console pair** — app id + access token (`volc.seedasr.sauc.duration`) |
+| `--engine local` | **1.7 GB on disk** (910 MB loaded per run) | **no** | those files, plus a ~6 MB runtime you build |
+
+**Cloud engine.** Speech-to-text is Volcengine (the 豆包 / Doubao ASR service), not
+DeepSeek. Different vendor, different console, different invoice.
+
+**Where to get the credential, and which engine to pick.** Open
+<https://console.volcengine.com/speech/new/overview?projectName=default> — the Doubao
+speech console overview, which is where the service is activated. That single link is the
+one we have a source for — the vendor's own billing page states it in words: 免费试用及服务开通等操作均需手动前往豆包语音控制台开启 — and we deliberately do not
+print a deeper URL with a resource id baked into it. **Take the engine you see in the
+console menu as the authority** — we are not going to invent a menu path for you.
+
+**Use `recording`.** It is the default, it needs **one** API key, it downloads nothing,
+and it is the path we actually ran. Only pick `sauc` if you already have the legacy
+console pair (app id + token) and specifically want the v3 streaming product — a
+different product line with a different credential shape. A settings fragment that
+works:
+
+```json
+{ "audio_engine": "recording", "audio_engine_param": { "recording": { "api_key": "..." } } }
+```
+
+One note on that fragment. `settings.example.json` selects `sauc`, and that is **not a
+mistake**: its own `_voice_optional` comment explains both product lines and both
+credential shapes in full — what is missing is this README-level pointer, which is what
+you are reading.
+
+**An empty `audio_engine` is not "off" — it is the default.** A missing or blank
+`audio_engine` resolves to `recording`, the cloud **batch** engine, which uploads to
+`https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit`. Its credential is one
+API key, looked up on three rungs: `audio_engine_param.recording.api_key`, then a key
+file named by `$GOPI_AUDIO_KEY_FILE` / `audio_engine_param.recording.key_file`, then
+the **legacy** file `~/.doubao/apikey.txt` — so a machine that ever ran another doubao
+tool will upload without any voice configuration of its own. The run refuses *before*
+capturing audio only when **no** rung yields a key (measured 2026-11-30 with an empty
+`$HOME`: `doubao engine needs an API key: <path>`). Nothing else in gopi is affected
+either way: every command that does not transcribe never touches this subsystem.
+
+**`settings.example.json` selects `sauc`**, so the endpoint and resource id it carries
+*are* read. `sauc` is the v3 **streaming** engine and takes a different credential
+shape — the legacy console **pair** (`audio_engine_param.sauc.app_id` + `.token`, or
+the legacy file `~/.doubao/v2_voice.env`). That endpoint does not take the single API
+key above: the vendor answers it with HTTP 403 `requested resource not granted` (recorded
+in `internal/config/audio_engine_param.go` from a 2026-10-13 measurement — **not** re-measured
+on 2026-11-30, because a run with no pair refuses pre-flight and cannot reach the wire; what
+*was* measured that day is the pair channel itself: with a dummy app id + token filled in, the
+credential check passed, 32000 bytes were captured, and the endpoint refused the WebSocket
+upgrade with `401 Unauthorized: {"error":"load grant: requested grant not found in SaaS
+storage"}` — i.e. the pair is the credential it reads, and a wrong pair fails at the wire,
+not at the pre-flight check). With no pair configured, a
+`sauc` run is refused before anything is sent (measured 2026-11-30, empty `$HOME`:
+`the sauc engine needs a credential (<path>): … no such file or directory`, naming the
+file it looked for). Set `"audio_engine": "recording"` to get the batch engine back.
+
+**Local engine.** Fun-ASR-Nano (SAN-M encoder + Qwen3-0.6B) running on your own CPU
+through the official FunASR **llama.cpp** runtime — 1.7 GB of weights on disk
+(910 MB loaded per run) that never leave disk, and no audio leaves the machine. Same clip, same scorer, measured:
+
+```
+Fun-ASR-Nano (local)   CER 1.58%   at 0.32x realtime
+whisper-small          CER 5.14%   at 0.95x realtime
+whisper-medium         CER 2.77%   at 3.4x  realtime
+```
+
+That is better accuracy than whisper-medium at a tenth of its compute cost. The
+catch is honest and it is deployment, not quality: **you have to obtain the
+weights — 1.7 GB on disk — and compile a C++ runtime.** gopi does not ship either, and does not download
+them for you.
+
+Where gopi looks for a local deployment, in order:
+
+```
+<gopi profile>/voice           i.e. ~/.gopi/voice   ← what it prefers
+$HOME/work/funasr-models                            ← legacy, read-only
+```
+
+When neither is there it loads nothing, names the missing file, and prints the
+directory to put it in — plus the way to need none of it (`--engine doubao`).
+close to 2 GB of weights plus a foreign runtime is a normal thing *not* to have installed,
+and gopi treats it that way rather than as a broken install.
+
+**If you do not want dictation at all, ignore this section entirely.** Nothing else
+in gopi touches it. Background: `devdoc/doubao-audio-endpoint-credential-config.md`
+and `devdoc/audio-engine-config-surface.md`.
+
+### Verify the install
+
+```bash
+gopi config setup     # idempotent provisioning
+gopi config show      # the config IN FORCE, and which channel decided each value
+gopi chat             # start talking
+```
+
+`gopi config show` prints the **parsed result**, not the file, and beside each value
+the channel that won (flag / env / settings.json / default). When behaviour disagrees
+with what you wrote, that is the page to read.
+
+**Platform: Ubuntu 22.04 LTS, x86-64, Go 1.24.x** — the only combination that has been
+**run**. macOS cross-compiles but has never been executed, Windows does not compile, and
+no other distribution is tested; the honest list is [`INSTALL.md` §6](INSTALL.md).
+
+---
+
+## What it can do
+
+There are **13 top-level verbs**, and that number is counted, not remembered: the
+`Commands` block of `gopi -h` names 12 words (`chat`, `config`, `memory`,
+`notify`, `screen`, `screen-replay`, `session`, `task`, `tool`, `ui_state`,
+`web`, `worker`) and the `Usage` block names the thirteenth, `gopi version`. This
+page groups them by what you are trying to do, not by how the CLI happens to be
+organised — `gopi -h` is the complete list, and it is the authority for whether a
+command exists. Under that one door sit **18 `gopi tool` commands** (`gopi tool -h`:
+15 direct + 3 grouped).
+
+Every command below **really runs** — none is an illustration.
+
+A command may appear under two headings. That is deliberate: the grouping is by
+*your goal*, and one command can serve two of them.
+
+### 1. Talk to one agent
+
+| I want to | Command |
+|---|---|
+| Talk to it interactively | `gopi chat` |
+| Finish one small job in one shot, no loop | `gopi chat --once -p "把这个函数的错误分支补上"` |
+| Use a browser instead of a terminal | `gopi web --addr 127.0.0.1:8080` |
+| Read what the console is painting, as a cell grid | `gopi ui_state --json` |
+
+### 2. Dispatch work and follow it
+
+| I want to | Command |
+|---|---|
+| Hand over a job that outlives this conversation | `gopi task submit "<the work>"` |
+| See where a piece of work is right now | `gopi task show <id>` |
+| Is the process behind it actually alive? | `gopi task status <id>` |
+| Find work nobody has claimed | `gopi task list --status pending` |
+| Run the queue unattended | `gopi worker` |
+| Search the ledger for past work | `gopi task search "<what you remember>"` |
+| Retire a finished row, keeping its record | `gopi task archive <id>` |
+| Clean finished tasks' working dirs | `gopi task sweep-worktrees` |
+
+### 3. Remember, and look things up
+
+| I want to | Command |
+|---|---|
+| Make it remember one reusable lesson | `gopi memory store --topic "..." --question "..." --answer "..."` |
+| Ask whether it has hit this before | `gopi memory search "为什么 build 会红"` |
+| Vote a recalled lesson useful or useless | `gopi memory feedback <id> --useful` |
+| Recompute a row's index after a model change | `gopi memory backfill-tokens` |
+| Find a symbol **definition** | `gopi tool code-search <Symbol>` |
+| Full-text search the tree | `gopi tool keyword_search "<pattern>"` |
+| Find who wrote a line, and why | `git_blame` inside a session; `git blame` on the CLI |
+
+### 4. Prove what actually happened
+
+This is the group most harnesses do not have, and the reason two of the 13 verbs
+exist at all.
+
+| I want to | Command |
+|---|---|
+| List past runs | `gopi session list` |
+| Read one run turn by turn | `gopi session log --last` |
+| The raw bytes sent to the model | `gopi session raw --last` |
+| What it cost, hit rate included | `gopi session stats --last` |
+| Resume an interrupted conversation | `gopi --session <id>` |
+| Replay a recorded screen | `gopi screen replay <id>` |
+| Diff two recordings byte for byte | `gopi screen-replay --verify A B` |
+| Which build am I running? | `gopi version` |
+| Deliver a message to another session | `gopi notify --session <id> --message "..."` |
+| Read the task event stream | `gopi notify events` |
+
+### 5. Let it see the screen, and act on it
+
+| I want to | Command |
+|---|---|
+| Capture the live desktop | `gopi tool capture --screen --out s.png` |
+| Capture the terminal gopi itself runs in | `gopi tool capture --self` |
+| Drive the desktop | `gopi tool act move 100 100` |
+| Read what is in an image | `gopi tool vision_analyze <image>` |
+| Draw marks onto an existing PNG | `gopi tool annotate in.png --out marked.png --mark "rect:200x40+14+13::fixed"` |
+| Screenshot a web page, headless | `gopi tool shot --url https://example.com` |
+| Render text to an image (CJK-capable) | `gopi tool text2img <input.txt>` |
+| Turn PNG frames into one animated GIF | `gopi tool gif --frames a.png,b.png,c.png --out out.gif` |
+| Transcribe audio | `gopi tool voice_input <audio>` |
+| Search / fetch the web | `gopi tool web search "<query>"` |
+
+### 6. Configure it, count it, contain it
+
+| I want to | Command |
+|---|---|
+| See the config **in effect**, and which channel decided each value | `gopi config show` |
+| Measure this host and describe its environment | `gopi config env` |
+| Provision a fresh machine | `gopi config setup` |
+| Tab-completion for your shell | `gopi config completion bash` |
+| Every environment variable, in one table | `gopi --help-env` |
+| The usage of any verb | `gopi <verb> -h` |
+| Count tokens against the provider's own number | `gopi tool tokens --session <session-id>` |
+| Run once in a private profile | `gopi tool sandbox run --label probe -- <cmd>` |
+| See what temp dirs can be reclaimed | `gopi tool scratch-gc --dry-run` |
+| Serve an Anthropic-shaped endpoint from an OpenAI one | `gopi tool proxy --upstream openai` |
+
+Two `tool` entries are deliberately internal — `gopi tool -h` marks exactly those
+two `(internal)`: `scratch-gc` and `ledger-window`. `screen_capture` is the
+whole-screen spelling of `capture`, and `text2img-verify` exists to check the
+renderer's own pixel accuracy. They are real and they run; their output is a
+contract for this repository's own gates, so a script may depend on it and a
+person should not. They are listed here rather than hidden, because a capability
+with no door can only be tested by unit tests.
+
+---
+
+## Boundaries
+
+gopi is **not** "does everything". These are deliberate trade-offs, not a to-do list:
+
+- **No MCP.** There is a plugin tree, but no Model Context Protocol client. Adding MCP
+  means a new protocol plus a resident connection, which trades against "zero
+  dependencies, one binary". **Awaiting a ruling, not awaiting implementation.**
+- **No hosted install script.** No `curl … | sh`. A script that comes off the network
+  and runs with your privileges is a dependency not pulled in lightly.
+- **It will not install software on someone else's machine for you.** Gathering
+  evidence, probing and verifying are allowed; "install a third-party agent so a test
+  can run once" is forbidden.
+- **No latency promise under device load.** gopi does not generate load to measure
+  anything, so it makes no claim about performance under contention.
+- **Two platforms build, one has been run.** Linux x86-64 is the only combination that has
+  been **run**. Linux ARM64 is built and published — measured to compile and to carry
+  the version stamp, **not** measured to execute, because the CI runner is amd64 and
+  no emulator is set up. macOS **cross-compiles** since the darwin split landed
+  (2026-11-23: `Fsid.Val` vs `X__val`, `Statfs_t.Type` signedness, `Ctimespec`/`Mtimespec`,
+  the missing `Pdeathsig`) — measured to produce a working arm64 Mach-O, but **never
+  executed on a Mac**. Windows **does not compile**, and the gap is not syntax: rlimit,
+  `O_NOFOLLOW` and a batch of statfs call sites have no Windows counterpart.
+- **This public export ships no test suite.** `make test` runs `go build ./...` plus
+  `go vet ./...` — the two checks that mean something on product code alone. `_test.go`
+  files and `internal/standards/` stayed in the private tree. **A `go test` command
+  quoted anywhere in these docs names a test that is not in this repository: it prints
+  `no tests to run` and exits 0. That is a vacuous green, not a passing check.**
+  Verify behaviour by running the binary.
+
+---
+
+## Documentation
+
+| What you want | Where |
+|---|---|
+| **Install on a fresh machine, and exactly what is required** | [`INSTALL.md`](INSTALL.md) |
+| **Every CLI verb in full** | [`COMMANDS.md`](COMMANDS.md) — 421 lines, by verb |
+| **Every config key's default, precedence, and the line that reads it** | [`CONFIG.md`](CONFIG.md) — 1649 lines |
+| **The official description of a subsystem** | [`man/`](man/) — 14 pages |
+| **Why the code looks this way** | [`PROJECT.md`](PROJECT.md) — 43 engineering rules |
+| **The measurements behind design decisions** | [`devdoc/`](devdoc/) — each declares its doc-class on line 1 |
+| **What changed** | [`CHANGELOG.md`](CHANGELOG.md) |
+| **Why this project exists, in the author's own words** | [project manifesto](https://www.staroceans.com/video/wechat/script/GOPI%E6%98%B5%E7%A7%B0%E7%8B%97%E5%B1%81%E9%A1%B9%E7%9B%AE%E5%AE%A3%E8%A8%80.html) — video, audio, Chinese and English text, and three AI readings of it |
+
+> Figures in that table come from `wc -l <file>` and `ls man/*.md | wc -l`. Re-run them
+> yourself; this export ships no gate that would catch a stale one.
+
+---
+
+## Status
+
+`v0.5.2` — the first public tree. Under active development: interfaces will change,
+but every change is recorded in `CHANGELOG.md`.
+
+```bash
+$ ./bin/gopi --version
+v0.5.2
+go: go1.24.0
+platform: linux/amd64
+revision: <the commit you built from>
+```
+
+`revision` is baked in at build time, so it names the commit *your* binary came from —
+which is why it is not written down here.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

@@ -1,0 +1,10 @@
+Why this is more than a demo:
+
+gopi's own bugs decide the reliability
+of every task built on top of it.
+
+So the ledger that schedules the work
+is the same ledger used to repair the
+thing that runs the ledger.
+
+bootstrap, closed.

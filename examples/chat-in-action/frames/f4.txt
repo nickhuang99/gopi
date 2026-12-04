@@ -1,0 +1,12 @@
+五步全部实测完成：internal/agent 284、internal/tools 980、
+internal/config 112、cmd/agent 1040，合计 2416 个 .go 文件（口径
+为各目录顶层、不含子目录）。
+
+[/IMPORTANT]
+· 口径是最大的歧义点：-maxdepth 1 只数顶层，递归数会明显更大，
+  结论里已标明口径。
+
+you> /quit█
+> /quit (alias of /exit)
+  nothing to move to -- the only match
+hy4-flash · turn1 · no tool · ctx72k/200k · ↑80k↓63k 6s · ready

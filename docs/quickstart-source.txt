@@ -1,0 +1,26 @@
+what this image renders
+-----------------------
+`docs/quickstart.gif` is a four-frame animated GIF, and the frames are NOT
+photographs: each one is text rendered to a PNG by `gopi tool text2img`, and the
+four are assembled by `gopi tool gif`. `docs/quickstart.md` carries the full
+re-rendering recipe, and that recipe is what makes this artifact reproducible.
+
+  frame 1  the version banner and a task-submit confirmation
+  frame 2  the ledger being read back -- list, then show
+  frame 3  the bug-flow tally line and a row body, including its repo field
+  frame 4  a worker taking a row into its own clone
+
+identifiers
+-----------
+The frames were drawn from a placeholder transcript, not from a live run: the row
+id in them is the ledger's eight-character display prefix rather than a uuid, and
+the repo field is a synthetic home directory that belongs to no real user.
+
+That synthetic path still looks like an absolute home path to the shape matcher,
+which is why it is described here instead of quoted -- a placeholder that trips
+the same detector is indistinguishable from the leak it stands in for.
+
+The logical screen size a player will use is 464x492, inside the phone-chat
+ceiling documented in `docs/quickstart.md`.
+
+image-sha256: 07968531a3f910878e331d3c1789a1580b6eaee936cf52ec29240f00ca14a765

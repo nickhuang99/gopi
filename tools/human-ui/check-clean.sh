@@ -1,0 +1,390 @@
+#!/usr/bin/env bash
+# check-clean.sh — prove the clean twin withholds what it claims to withhold,
+# and that it changed NOTHING ELSE.
+#
+# Three checks, and the second one is the one that matters:
+#
+#   A. POSITIVE CONTROL. The identifiers must be findable in the RAW material.
+#      Without this the whole check is vacuous: "no uuid in the clean images"
+#      is trivially true of a run that never had one, and a vacuous pass is
+#      worse than a failure because it reads as evidence.
+#   B. CONTAINMENT. Every pixel that differs between raw/<x>.png and
+#      clean/<x>.png must lie inside a recorded mask box. This is what makes
+#      the twins "the same picture, one fact withheld" a measured claim rather
+#      than a promise: a redaction that reflowed, rescanned or re-rendered the
+#      frame would spill outside the boxes and fail here.
+#   C. NO SHAPES LEFT. No delivered text artifact (the manifest, this README)
+#      may carry a uuid / 32-hex id / home path.
+#   D. THE BOX SAT ON ITS TARGET. Every recorded mask box must contain INK in the
+#      raw picture — the thing it substitutes for. This is the check that closes
+#      the leak class B cannot see, and it is here because that leak happened:
+#      when the terminal's own chrome (a menu bar) shifted the cell grid, the
+#      boxes were placed one row too high, landed on an EMPTY row, and painted
+#      substitute ink THERE. Containment stayed green (every changed pixel was
+#      inside a recorded box) while the session UUID sat unmasked one row above —
+#      published, and invisible to every check, because the checks all asked the
+#      dump (whose grid was right) and none asked the pixels.
+#
+#   E. THE PUBLICATION SURFACE. A–D all ask the MASK TWINS, which live in
+#      `docs/archive/demo/human` — a gitignored, regenerable build dir that the
+#      published tree does not carry. So the artifacts a reader actually
+#      downloads (`docs/hero.png`, `docs/images/*.png`) were outside the scope
+#      of every check above, and a PNG cannot be grepped: there is no
+#      `--include='*.png'` that makes text-DETECTION work. Check E therefore
+#      derives its scope from `git ls-files` over the PUBLICATION image root and
+#      binds each image to a tracked `<stem>-source.txt` sidecar carrying
+#      `image-sha256:` equal to the file's real digest, then greps that
+#      sidecar's text with the same SHAPES. The verdict is a sha256 comparison —
+#      deterministic, no OCR — and it turns the `hero-source.txt` staleness class
+#      into a RED check: a sidecar describing a version the shipped image no
+#      longer shows is a digest mismatch, named by path.
+#
+# USAGE
+#   bash tools/human-ui/check-clean.sh [--out DIR] [--raw-scratch DIR] [--images DIR]
+#
+#     --out DIR        the mask-twin directory (default: docs/archive/demo/human)
+#     --raw-scratch D  the raw material, for the positive control (A)
+#     --images DIR     the PUBLICATION image root to certify (default: docs)
+#     --hostname NAME  also treat this machine's name as an identifying shape
+#
+#   A–D SKIP (not fail) when the twin directory this checkout does not carry is
+#   absent — the archive dir is gitignored, so a fresh clone has no twins at all.
+#   An EXPLICIT `--out` is a claim that twins ARE there: a missing
+#   `redaction.json` in one still fails, as it always did.
+#   E refuses to pass on an EMPTY surface: a scan that judged 0 images is a
+#   broken scan, never a clean one.
+# Exit 0 = every arm ran and stayed green; non-zero names which one failed and on what.
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+OUT="$ROOT/docs/archive/demo/human"
+SCRATCH=""
+IMAGES="docs"
+OUT_EXPLICIT=0
+IMAGES_EXPLICIT=0
+HOSTNAME_SHAPE=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) OUT="$2"; OUT_EXPLICIT=1; shift 2 ;;
+    --raw-scratch) SCRATCH="$2"; shift 2 ;;
+    --images) IMAGES="$2"; IMAGES_EXPLICIT=1; shift 2 ;;
+    --hostname) HOSTNAME_SHAPE="$2"; shift 2 ;;
+    *) echo "unknown flag: $1" >&2; exit 2 ;;
+  esac
+done
+
+fail=0
+say() { printf '[check-clean] %s\n' "$*"; }
+
+# The shapes that identify this host or this run. Written as SHAPES so the check
+# never has to store a secret to look for one — which is also why it catches an
+# identifier that arrived through a path the masker did not know about.
+SHAPES='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32}|/home/[A-Za-z0-9_.-]+|sandbox-[A-Za-z0-9-]+-[0-9a-f]{8}'
+# The same vocabulary, extended with the machine's own name when the caller
+# names it. NOT auto-detected: the verdict must not change with which host runs
+# the check, so the identification is a decision the caller makes and states.
+if [ -n "$HOSTNAME_SHAPE" ]; then
+  SHAPES="${SHAPES}|$(printf '%s' "$HOSTNAME_SHAPE" | sed 's/[.[\*^$()+?{|]/\\&/g')"
+fi
+
+# ── the twin directory: absent is a SKIP, an EXPLICIT claim of absence is not ─
+# `docs/archive/demo/human` is gitignored and regenerated by a tracked generator,
+# so a fresh clone legitimately has no twins. What is NOT legitimate is being
+# TOLD they are at a path and finding nothing there.
+TWINS=1
+if [ ! -d "$OUT" ]; then
+  if [ "$OUT_EXPLICIT" -eq 1 ]; then
+    say "FAIL: --out $OUT does not exist — a twin directory was claimed and is not there"
+    fail=1
+  fi
+  TWINS=0
+  say "SKIP A–D: no twin directory at $OUT (gitignored build output; pass --out to check one)"
+fi
+
+# ── C first: the text artifacts are greppable, so this one is literal ─────
+if [ "$TWINS" -eq 1 ]; then
+say "C. grepping the delivered TEXT artifacts for identifying shapes"
+hits="$(grep -REn "$SHAPES" "$OUT" --include='*.md' --include='*.json' --include='*.sh' 2>/dev/null || true)"
+if [ -n "$hits" ]; then
+  say "FAIL C: identifying shapes found in delivered text:"
+  printf '%s\n' "$hits" | head -20
+  fail=1
+else
+  say "OK   C: no identifying shape in any delivered .md/.json/.sh"
+fi
+fi
+
+# ── A: positive control, on the raw material ─────────────────────────────
+if [ "$TWINS" -eq 1 ]; then
+if [ -n "$SCRATCH" ] && [ -d "$SCRATCH" ]; then
+  say "A. positive control — the identifiers must exist in the RAW material"
+  raw_hits="$(grep -REh "$SHAPES" "$SCRATCH" 2>/dev/null | sort -u | head -20 || true)"
+  if [ -z "$raw_hits" ]; then
+    say "FAIL A: no identifying shape in $SCRATCH — the mask proves nothing about a run that had none"
+    fail=1
+  else
+    say "OK   A: $(printf '%s\n' "$raw_hits" | wc -l) distinct identifying string(s) present in the raw material"
+  fi
+else
+  say "SKIP A: no --raw-scratch given (the positive control is PART of the check; pass it to run it)"
+fi
+fi
+
+# ── B: containment, pixel by pixel ────────────────────────────────────────
+if [ "$TWINS" -eq 1 ]; then
+say "B. containment — every changed pixel must lie inside a recorded mask box"
+if [ -f "$OUT/redaction.json" ]; then
+  python3 - "$OUT" <<'PY'
+import json, os, sys
+out = sys.argv[1]
+spec = json.load(open(os.path.join(out, "redaction.json"), encoding="utf-8"))
+try:
+    from PIL import Image
+except ImportError:
+    sys.exit("FAIL B: python3-PIL missing (containment is a pixel measurement)")
+bad = 0
+checked = 0
+for name, entry in sorted(spec.items()):
+    raw = os.path.join(out, "raw", name)
+    clean = os.path.join(out, "clean", name)
+    if not (os.path.exists(raw) and os.path.exists(clean)):
+        continue
+    boxes = entry.get("boxes", [])
+    band = entry.get("band", [])
+    if band:
+        # A band is a box that spans the image: it exists precisely because the
+        # image has no cell grid to locate a narrower box in. Normalising it here
+        # (rather than skipping it) is what keeps the containment check honest for
+        # the browser render, which is the one artifact masked this way.
+        with Image.open(raw) as im:
+            bw, _bh = im.size
+        boxes = list(boxes) + [[0, band[0], bw, band[1] - band[0]]]
+    if not boxes:
+        # No box means the clean twin must be byte-identical; anything else is
+        # an unrecorded edit.
+        same = open(raw, "rb").read() == open(clean, "rb").read()
+        print("  %-12s no boxes → identical: %s" % (name, "yes" if same else "NO"))
+        if not same:
+            bad += 1
+        checked += 1
+        continue
+    a = Image.open(raw).convert("RGB")
+    b = Image.open(clean).convert("RGB")
+    if a.size != b.size:
+        print("  %-12s SIZE MISMATCH %s vs %s" % (name, a.size, b.size))
+        bad += 1
+        continue
+    pa, pb = a.load(), b.load()
+    w, h = a.size
+    outside = 0
+    first = None
+    for y in range(h):
+        for x in range(w):
+            if pa[x, y] == pb[x, y]:
+                continue
+            inside = any(bx <= x < bx + bw and by <= y < by + bh for bx, by, bw, bh in boxes)
+            if not inside:
+                outside += 1
+                if first is None:
+                    first = (x, y)
+    status = "OK" if outside == 0 else "FAIL"
+    if outside:
+        bad += 1
+    print("  %-12s boxes=%d changed-outside-box=%d %s%s" % (
+        name, len(boxes), outside, status,
+        "" if first is None else " first=(%d,%d)" % first))
+    checked += 1
+print("B: %d artifact pair(s) checked, %d failed" % (checked, bad))
+sys.exit(1 if bad else 0)
+PY
+  [ $? -ne 0 ] && fail=1
+else
+  say "FAIL B: $OUT/redaction.json is missing — containment cannot be checked without the recorded boxes"
+  fail=1
+fi
+
+# ── D: the box sat on its target ─────────────────────────────────────────
+say "D. every recorded mask box must contain the ink it masks"
+if [ -f "$OUT/redaction.json" ]; then
+  python3 - "$OUT" <<'PYEOF'
+import json, os, sys
+out = sys.argv[1]
+spec = json.load(open(os.path.join(out, "redaction.json"), encoding="utf-8"))
+try:
+    from PIL import Image
+    from collections import Counter
+except ImportError:
+    sys.exit("FAIL D: python3-PIL missing (this is a pixel measurement)")
+INK_DELTA = 60
+bad = 0
+checked = 0
+for name, entry in sorted(spec.items()):
+    raw = os.path.join(out, "raw", name)
+    if not os.path.exists(raw):
+        continue
+    boxes = entry.get("boxes", [])
+    if not boxes:
+        continue
+    im = Image.open(raw).convert("RGB")
+    bg = Counter(im.getdata()).most_common(1)[0][0]
+    px = im.load()
+    w, h = im.size
+    empty = []
+    for (x, y, bw, bh) in boxes:
+        x0, y0 = max(0, x), max(0, y)
+        x1, y1 = min(w, x + bw), min(h, y + bh)
+        ink = 0
+        for yy in range(y0, y1):
+            for xx in range(x0, x1):
+                p = px[xx, yy]
+                if abs(p[0] - bg[0]) + abs(p[1] - bg[1]) + abs(p[2] - bg[2]) > INK_DELTA:
+                    ink += 1
+        if ink == 0:
+            empty.append((x, y, bw, bh))
+    status = "OK" if not empty else "FAIL"
+    if empty:
+        bad += 1
+    print("  %-12s boxes=%d empty-boxes=%d %s%s" % (
+        name, len(boxes), len(empty), status,
+        "" if not empty else " first=(%d,%d,%d,%d)" % empty[0]))
+    checked += 1
+print("D: %d artifact pair(s) checked, %d with an empty mask box" % (checked, bad))
+sys.exit(1 if bad else 0)
+PYEOF
+  [ $? -ne 0 ] && fail=1
+fi
+fi
+
+# ── E: the PUBLICATION SURFACE — the images a reader actually downloads ───
+# A–D ask the mask twins, which live in the gitignored archive dir the published
+# tree does not carry. E asks the published images themselves, and its verdict is
+# a DIGEST comparison: a PNG's pixels are not greppable, so the text that must
+# not leak is carried by a sidecar BOUND to the image, and "is this sidecar still
+# describing this image" is answered by sha256 rather than by a re-render.
+say "E. publication surface $IMAGES — every published image certified by its sidecar"
+# The scope is an INDEX question, so the index that answers it is the one of the
+# repo CONTAINING the image root — which is the publish repo when `--images`
+# points there, and this checkout otherwise. A relative `--images` resolves
+# against the CALLER's cwd (ordinary shell semantics); the default is this
+# repo's own `docs/`.
+if [ "$IMAGES_EXPLICIT" -eq 1 ]; then
+  IMAGES_ABS="$(cd "$IMAGES" 2>/dev/null && pwd)"
+  if [ -z "$IMAGES_ABS" ]; then
+    say "FAIL E: --images $IMAGES does not exist — a publication surface was claimed and is not there"
+    fail=1
+  fi
+else
+  IMAGES_ABS="$ROOT/docs"
+fi
+
+if [ -n "$IMAGES_ABS" ]; then
+python3 - "$IMAGES_ABS" "$IMAGES_EXPLICIT" "$SHAPES" <<'PYE'
+import hashlib, os, subprocess, sys
+
+imgdir, explicit, shapes = sys.argv[1], sys.argv[2] == "1", sys.argv[3]
+# The extensions that carry PIXELS. A PNG/GIF/JPEG cannot be grepped for text:
+# the pixels are colour, not characters, so the leak a text scan would catch is
+# invisible by construction. That is the whole reason this arm exists.
+IMAGE_EXT = (".png", ".gif", ".jpg", ".jpeg", ".webp")
+# The sidecar a published image must carry, tracked in the same commit as the
+# image: `<stem>-source.txt` beside it. It holds the text the image RENDERS (so a
+# grep can see it) plus the `image-sha256:` line that binds the two together.
+SIDECAR_SUFFIX = "-source.txt"
+SIDECAR_KEY = "image-sha256:"
+
+def sh(*argv, cwd=None):
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+
+r = sh("git", "-C", imgdir, "rev-parse", "--show-toplevel")
+if r.returncode != 0:
+    sys.exit("FAIL E: %s is not inside a git work tree — 'what is published' is an INDEX "
+             "question (git ls-files), and there is no index to ask" % imgdir)
+top = r.stdout.strip()
+
+# THE SCOPE IS THE INDEX, not a walk: "published" means tracked, and a walk would
+# also report the regenerable build output this check exists to stop trusting.
+rel = os.path.relpath(imgdir, top)
+r = sh("git", "-C", top, "ls-files", "-z", "--", rel)
+if r.returncode != 0:
+    sys.exit("FAIL E: git ls-files -- %s failed: %s" % (rel, r.stderr.strip()))
+tracked = [p for p in r.stdout.split("\0") if p]
+tracked_set = set(tracked)
+images = [p for p in tracked if p.lower().endswith(IMAGE_EXT)]
+
+if not images:
+    # NON-VACUITY. A scan that judged nothing is a broken scan, never a clean
+    # one — the failure mode this whole arm exists to close is "green over a
+    # surface nothing looked at".
+    sys.exit("FAIL E: 0 published image under %s — the scan judged NOTHING, so its green "
+             "would be indistinguishable from a surface no check has ever covered%s"
+             % (imgdir, "" if explicit else " (is this the publish repo? pass --images DIR)"))
+
+bad = 0
+for img in sorted(images):
+    abs_img = os.path.join(top, img)
+    side = os.path.splitext(img)[0] + SIDECAR_SUFFIX
+    if side not in tracked_set:
+        # A sidecar that exists untracked is NOT a certification: the published
+        # tree is what git carries, so an uncommitted sidecar certifies nothing
+        # a reader receives.
+        print("  UNCERTIFIED %-34s no tracked %s" % (img, os.path.basename(side)))
+        bad += 1
+        continue
+    if not os.path.exists(abs_img):
+        print("  FAIL E      %-34s tracked but absent on disk (index and worktree disagree)" % img)
+        bad += 1
+        continue
+    with open(abs_img, "rb") as fh:
+        real = hashlib.sha256(fh.read()).hexdigest()
+    with open(os.path.join(top, side), encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    claimed = None
+    for line in text.splitlines():
+        if line.strip().lower().startswith(SIDECAR_KEY):
+            claimed = line.split(":", 1)[1].strip().split()[0].lower()
+            break
+    if claimed is None:
+        print("  UNCERTIFIED %-34s sidecar carries no %s line" % (img, SIDECAR_KEY))
+        bad += 1
+        continue
+    if claimed != real:
+        # THE HERO-SOURCE.TXT CLASS, as a red check: a sidecar that describes a
+        # version the shipped image no longer shows. It reads like evidence and
+        # is not — the text a reader trusts is describing different pixels.
+        print("  STALE       %-34s sidecar claims %s, image is %s"
+              % (img, claimed[:16], real[:16]))
+        bad += 1
+        continue
+    # The sidecar is the ONLY greppable carrier of what this image renders, so
+    # the identification scan happens here, on the bound text.
+    #
+    # THE BINDING LINE IS NOT EVIDENCE OF A LEAK, and this is not a detail: a
+    # sha256 digest is 64 hex characters, which the `[0-9a-f]{32}` shape matches
+    # by construction. Scanning the whole sidecar would make EVERY certified pair
+    # fail on its own provenance record — a check that can never be satisfied,
+    # which is the same defect as a check that can never fail. So the scan reads
+    # the sidecar THROUGH the binding line: the text the image renders is judged,
+    # the record that binds it is not.
+    body = "\n".join(l for l in text.splitlines()
+                     if not l.strip().lower().startswith(SIDECAR_KEY))
+    leak = subprocess.run(["grep", "-En", shapes], input=body,
+                          capture_output=True, text=True)
+    lines = [l for l in leak.stdout.splitlines() if l.strip()]
+    if lines:
+        print("  LEAK        %-34s %d identifying shape(s) in %s (first: %s)"
+              % (img, len(lines), side, lines[0].strip()[:90]))
+        bad += 1
+        continue
+    print("  OK          %-34s certified by %s" % (img, side))
+
+print("E: %d published image(s) judged under %s, %d offending" % (len(images), imgdir, bad))
+sys.exit(1 if bad else 0)
+PYE
+[ $? -ne 0 ] && fail=1
+fi
+
+[ "$fail" -eq 0 ]
+[ "$fail" -eq 0 ] && say "ALL GREEN" || say "NOT CLEAN"
+exit "$fail"

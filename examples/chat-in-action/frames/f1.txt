@@ -1,0 +1,12 @@
+ File Edit View Terminal Tabs Help
+ gopi v0.5.0-76-g80874dea1-dirty    Tips for getting started
+            Welcome back!           /help lists every command
+   ####  ####  ####  ####          Ctrl+C interrupts the running turn
+   ####  ####  ####  ####          Ctrl+D or /quit to exit.
+   ####  ####  ####  ####          Alt+Enter inserts a newline
+ interactive chat, in this term     ----------------------------------
+            hy4-flash               This session
+      <hostname> (client=<peer>)    model  hy4-flash
+                                    dir    <home-dir>/work/gopi
+you> 请完成五步任务：1) 数 internal/agent 的 .go 文件数
+hy4-flash · turn0 · no tool · ctx72k/200k · 0.7s · ready

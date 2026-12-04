@@ -1,0 +1,8 @@
+$ tail -f ~/.gopi/notify/task-events.jsonl
+
+{"event":"claimed",     "task_id":"01a121f8"}
+{"event":"in_progress", "task_id":"01a121f8"}
+{"event":"completed",   "task_id":"01a121f8"}
+
+The PA watches this stream.
+No polling, no guessing.

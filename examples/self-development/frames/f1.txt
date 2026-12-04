@@ -1,0 +1,8 @@
+The agent that fixes its own bugs.
+
+$ gopi task submit "config setup claims
+  run-ready but writes empty {}" --tags bug
+
+task_id: 01a20a32-6eac
+tags:    bug,onboarding,config
+repo:    <home-dir>/work/gopi  <- itself

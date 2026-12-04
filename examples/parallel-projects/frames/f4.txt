@@ -1,0 +1,8 @@
+Nothing waits for a merge daemon.
+
+Each worker commits on master in its
+own clone, pulls --rebase, resolves
+its own conflicts, and pushes.
+
+A lost race is paid by re-running,
+not by a global queue.
