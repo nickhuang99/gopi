@@ -59,7 +59,7 @@ reject the other's evidence. That is how the mistakes in this README got caught.
 
 <img src="docs/hero.png" alt="gopi chat — the real first screen, captured from a running terminal" width="1292">
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Install](INSTALL.md) · [Commands](COMMANDS.md) · [Config](CONFIG.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Install](INSTALL.md) · [Commands](COMMANDS.md) · [Config (raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md)
 
 </div>
 
@@ -839,7 +839,7 @@ gopi is **not** "does everything". These are deliberate trade-offs, not a to-do 
 |---|---|
 | **Install on a fresh machine, and exactly what is required** | [`INSTALL.md`](INSTALL.md) |
 | **Every CLI verb in full** | [`COMMANDS.md`](COMMANDS.md) — 421 lines, by verb |
-| **Every config key's default, precedence, and the line that reads it** | [`CONFIG.md`](CONFIG.md) — 1649 lines |
+| **Every config key's default, precedence, and the line that reads it** | [`CONFIG.md` (raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md) — 1649 lines. GitHub's blob view refuses files this large; use the raw link or `gopi --help-env`. |
 | **The official description of a subsystem** | [`man/`](man/) — 14 pages |
 | **Why the code looks this way** | [`PROJECT.md`](PROJECT.md) — 43 engineering rules |
 | **The measurements behind design decisions** | [`devdoc/`](devdoc/) — each declares its doc-class on line 1 |

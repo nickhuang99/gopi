@@ -50,7 +50,7 @@ gopi 把它记成**账本里的一行**，交给一个在独立 clone 里跑的 
 
 <img src="docs/hero.png" alt="gopi chat —— 真实运行截图，一启动就是这张界面" width="1292">
 
-[English](README.md) · 简体中文 · [安装](INSTALL.md) · [命令](COMMANDS.md) · [配置](CONFIG.md)
+[English](README.md) · 简体中文 · [安装](INSTALL.md) · [命令](COMMANDS.md) · [配置(raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md)
 
 </div>
 
@@ -761,7 +761,7 @@ gopi **不是**「什么都能」。下面这些是刻意的取舍，不是待�
 |---|---|
 | **在一台新机器上装起来，以及到底需要什么** | [`INSTALL.md`](INSTALL.md) |
 | **每一个 CLI 动词的完整用法** | [`COMMANDS.md`](COMMANDS.md) —— 421 行，按动词排列 |
-| **每一个配置键的默认值、优先级、以及读它的那行代码** | [`CONFIG.md`](CONFIG.md) —— 1649 行 |
+| **每一个配置键的默认值、优先级、以及读它的那行代码** | [`CONFIG.md`(raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md) —— 1649 行。GitHub blob 页面拒绝显示这么大的文件，请用 raw 链接或 `gopi --help-env`。 |
 | **某个子系统的正式说明** | [`man/`](man/) —— 14 页 |
 | **代码为什么长这样** | [`PROJECT.md`](PROJECT.md) —— 43 条工程约束 |
 | **设计决策背后的实测** | [`devdoc/`](devdoc/) —— 每份文档第 1 行声明自己的 doc-class |
