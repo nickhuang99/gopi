@@ -253,11 +253,12 @@ gopi tool act move 640 400                  # 操作真实桌面
 
 ## 看它怎么跑
 
-**看两段真实会话（各约 14 分钟）。** 一位操作员、一行派发出去的任务账、以及在各自
+**看几段真实会话（各约 14 分钟）。** 一位操作员、一行派发出去的任务账、以及在各自
 clone 里跑完再回报的 worker —— 完整闭环，不是摆拍。这是看懂真实使用场景最快的路径：
 
 - [▶ gopi 实战 —— 中文讲解](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-07.mp4)
 - [▶ gopi in action —— 英文讲解](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-08-en.mp4)
+- [▶ gopi 实战 —— 中文讲解（工作流示例）](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-zh.mp4)
 
 讲解覆盖了派活、盯 worker 跑、查记忆、以及核实到底发生了什么。下面十三个文字例子是同样
 的机制，只是逐帧定格下来。

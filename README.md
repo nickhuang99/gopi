@@ -291,6 +291,7 @@ loop, not a mock-up. These are the shortest way to see what a use case actually 
 
 - [▶ gopi in action — Chinese narrated session](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-07.mp4)
 - [▶ gopi in action — English narrated session](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-08-en.mp4)
+- [▶ gopi in action — Chinese narrated session (workflow)](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-zh.mp4)
 
 The narrated walkthroughs cover dispatching work, watching a worker run it, memory
 lookups, and verifying what actually happened. The written examples below are the
