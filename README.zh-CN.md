@@ -256,9 +256,9 @@ gopi tool act move 640 400                  # 操作真实桌面
 **看几段真实会话（各约 14 分钟）。** 一位操作员、一行派发出去的任务账、以及在各自
 clone 里跑完再回报的 worker —— 完整闭环，不是摆拍。这是看懂真实使用场景最快的路径：
 
-- [▶ gopi 实战 —— 中文讲解](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-07.mp4)
-- [▶ gopi in action —— 英文讲解](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-08-en.mp4)
-- [▶ gopi 实战 —— 中文讲解（工作流示例）](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-zh.mp4)
+- [▶ 中文讲解 —— 派活给 worker 并盯它跑完](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-07.mp4) —— 把任务写成账本行、worker 在独立 clone 里跑、操作员核实结果。
+- [▶ 英文讲解 —— 一版标注好的演示](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-08-en.mp4) —— 同一闭环的英文讲解。
+- [▶ 中文讲解 —— 两个 chat agent 协同做工作流](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-zh.mp4) —— 探讨两种工作形态（`worker` 领了有界任务独自埋头干；`chat` 交互式，推一下动一下），以及能否让两个 chat agent 互相推动、替代操作员做「推动者 / 值夜班管理员」的角色。全程拿一个具体又麻烦的例子贯穿：用逆向工具翻译《英雄无敌 3》地图文件。这是一个探索中的想法，不是已完成的功能。
 
 讲解覆盖了派活、盯 worker 跑、查记忆、以及核实到底发生了什么。下面十三个文字例子是同样
 的机制，只是逐帧定格下来。

@@ -289,9 +289,9 @@ gopi tool act move 640 400                  # drive the real desktop
 ledger row, and workers that run it in their own clones and report back — the whole
 loop, not a mock-up. These are the shortest way to see what a use case actually looks like:
 
-- [▶ gopi in action — Chinese narrated session](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-07.mp4)
-- [▶ gopi in action — English narrated session](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-08-en.mp4)
-- [▶ gopi in action — Chinese narrated session (workflow)](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-zh.mp4)
+- [▶ Chinese narrated — dispatching a worker & watching it run](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-07.mp4) — a task filed as a ledger row, a worker running it in its own clone, and the operator verifying the result.
+- [▶ English narrated — a labelled demo](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-08-en.mp4) — an English walkthrough of the same loop.
+- [▶ Chinese narrated — two chat agents collaborating on a workflow](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-zh.mp4) — explores the two working modes (`worker` = takes a bounded task and runs it alone, `chat` = interactive, one step per nudge) and asks whether two chat agents can push each other and replace the operator's "nudger / night-watch manager" role. A concrete, messy example — translating Heroes of Might and Magic III map files via reverse-engineered tooling — runs throughout. An idea under exploration, not a finished feature.
 
 The narrated walkthroughs cover dispatching work, watching a worker run it, memory
 lookups, and verifying what actually happened. The written examples below are the
