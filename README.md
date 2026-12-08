@@ -285,13 +285,14 @@ gopi tool act move 640 400                  # drive the real desktop
 
 ## See it working
 
-**Watch a real session (14 min, narrated, Chinese).** One operator, one task filed as a
+**Watch real sessions (each ~14 min).** One operator, one task filed as a
 ledger row, and workers that run it in their own clones and report back — the whole
-loop, not a mock-up. This is the shortest way to see what a use case actually looks like:
+loop, not a mock-up. These are the shortest way to see what a use case actually looks like:
 
-[▶ gopi in action — a real work session](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-07.mp4)
+- [▶ gopi in action — Chinese narrated session](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-07.mp4)
+- [▶ gopi in action — English narrated session](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-08-en.mp4)
 
-The narrated walkthrough covers dispatching work, watching a worker run it, memory
+The narrated walkthroughs cover dispatching work, watching a worker run it, memory
 lookups, and verifying what actually happened. The written examples below are the
 same mechanisms, frozen frame by frame.
 
