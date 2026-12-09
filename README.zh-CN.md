@@ -268,11 +268,11 @@ clone 里跑完再回报的 worker —— 完整闭环，不是摆拍。这是�
 讲解覆盖了派活、盯 worker 跑、查记忆、以及核实到底发生了什么。下面十三个文字例子是同样
 的机制，只是逐帧定格下来。
 
-**诗歌朗诵动画** —— 作者诗集《鹭客诗集》（黄清浙 著）的朗诵动画短片（中文配音、配乐、硬烧字幕）。三首样片：
+**诗歌朗诵动画** —— 作者诗集《鹭客诗集》配乐朗诵短片，画面为本机现成中国风素材经 ffmpeg 滤镜处理（缓慢推镜／旧纸色调），配乐为 ffmpeg 五声音阶（宫商角徵羽）合成古风 pad，字幕硬烧录。三首样本：
 
-- [秋梦](https://www.staroceans.com/screen-recording/poem/poem-qiumeng-zh.mp4) · [小尺寸](https://www.staroceans.com/screen-recording/poem/poem-qiumeng-zh-small.mp4)
-- [夜赏红花](https://www.staroceans.com/screen-recording/poem/poem-yeshanghonghua-zh.mp4) · [小尺寸](https://www.staroceans.com/screen-recording/poem/poem-yeshanghonghua-zh-small.mp4)
-- [秋叶叹](https://www.staroceans.com/screen-recording/poem/poem-qiuyetan-zh.mp4) · [小尺寸](https://www.staroceans.com/screen-recording/poem/poem-qiuyetan-zh-small.mp4)
+- [秋梦](https://www.staroceans.com/screen-recording/poem/poem-qiumeng-zh-v2.mp4) · [small](https://www.staroceans.com/screen-recording/poem/poem-qiumeng-zh-v2-small.mp4)
+- [夜赏红花](https://www.staroceans.com/screen-recording/poem/poem-yeshanghonghua-zh-v2.mp4) · [small](https://www.staroceans.com/screen-recording/poem/poem-yeshanghonghua-zh-v2-small.mp4)
+- [秋叶叹](https://www.staroceans.com/screen-recording/poem/poem-qiuyetan-zh-v2.mp4) · [small](https://www.staroceans.com/screen-recording/poem/poem-qiuyetan-zh-v2-small.mp4)
 
 **13 个实跑例子** —— `ls -d examples/*/ | wc -l` 就是那个数，每个目录都收录在
 [`examples/README.md`](examples/README.md)。本页链到全部十三个；每一个都来自**真实运行**，

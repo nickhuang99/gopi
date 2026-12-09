@@ -302,13 +302,11 @@ The narrated walkthroughs cover dispatching work, watching a worker run it, memo
 lookups, and verifying what actually happened. The written examples below are the
 same mechanisms, frozen frame by frame.
 
-**Poetry readings.** The author's poetry collection rendered as narrated animated
-clips (Chinese, musical backing, burnt-in subtitles). Three samples from
-《鹭客诗集》 by 黄清浙:
+**Poetry readings.** Three pieces from 《鹭客诗集》 by 黄清浙: Chinese subtitles burnt into stills of traditional Chinese artwork (slow Ken-Burns push, aged-paper tone), over a pentatonic (宫商角徵羽) synthesized guqin-style pad — no narration, music only.
 
-- [秋梦 (Autumn Dream)](https://www.staroceans.com/screen-recording/poem/poem-qiumeng-zh.mp4) · [small](https://www.staroceans.com/screen-recording/poem/poem-qiumeng-zh-small.mp4)
-- [夜赏红花 (Viewing Red Flowers at Night)](https://www.staroceans.com/screen-recording/poem/poem-yeshanghonghua-zh.mp4) · [small](https://www.staroceans.com/screen-recording/poem/poem-yeshanghonghua-zh-small.mp4)
-- [秋叶叹 (Lament of the Autumn Leaf)](https://www.staroceans.com/screen-recording/poem/poem-qiuyetan-zh.mp4) · [small](https://www.staroceans.com/screen-recording/poem/poem-qiuyetan-zh-small.mp4)
+- [秋梦 (Autumn Dream)](https://www.staroceans.com/screen-recording/poem/poem-qiumeng-zh-v2.mp4) · [small](https://www.staroceans.com/screen-recording/poem/poem-qiumeng-zh-v2-small.mp4)
+- [夜赏红花 (Viewing Red Flowers at Night)](https://www.staroceans.com/screen-recording/poem/poem-yeshanghonghua-zh-v2.mp4) · [small](https://www.staroceans.com/screen-recording/poem/poem-yeshanghonghua-zh-v2-small.mp4)
+- [秋叶叹 (Lament of the Autumn Leaf)](https://www.staroceans.com/screen-recording/poem/poem-qiuyetan-zh-v2.mp4) · [small](https://www.staroceans.com/screen-recording/poem/poem-qiuyetan-zh-v2-small.mp4)
 
 **13 worked examples** — `ls -d examples/*/ | wc -l` is the count, and every directory is in
 [`examples/README.md`](examples/README.md). All thirteen are linked from this page; each is built from a
