@@ -256,10 +256,10 @@ gopi tool act move 640 400                  # 操作真实桌面
 **看几段真实会话（各约 14 分钟，其中一段约 1.5 分钟）。** 一位操作员、一行派发出去的任务账、以及在各自
 clone 里跑完再回报的 worker —— 完整闭环，不是摆拍。这是看懂真实使用场景最快的路径：
 
-- [▶ 中文讲解 —— 派活给 worker 并盯它跑完](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-07.mp4) —— 把任务写成账本行、worker 在独立 clone 里跑、操作员核实结果。
-- [▶ 英文讲解 —— 一版标注好的演示](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-08-en.mp4) —— 同一闭环的英文讲解。
-- [▶ 中文讲解 —— 两个 chat agent 协同做工作流](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-zh.mp4) —— 探讨两种工作形态（`worker` 领了有界任务独自埋头干；`chat` 交互式，推一下动一下），以及能否让两个 chat agent 互相推动、替代操作员做「推动者 / 值夜班管理员」的角色。全程拿一个具体又麻烦的例子贯穿：用逆向工具翻译《英雄无敌 3》地图文件。这是一个探索中的想法，不是已完成的功能。
-- [▶ 中文讲解 —— 用 KPI 方式管理一个 agent 团队（1.5 分钟）](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-boling5-zh.mp4) —— 短片展示「像公司一样运作 agent」的想法：一个主 agent 收集四个 agent 每天的工作计划、进展和困难，写工作日志，第二天再和前一天的日志比对。是 agent 团队管理的探索，不是已完成的功能。
+- [▶ 中文讲解 —— 派活给 worker 并盯它跑完](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-07.mp4) —— 先讨论取消 chat UI 的黑名单白名单护栏、让 agent 不受限制，再查看正在跑的任务（一个找 GCC bug、已跑 11 小时的 agent）。检查 9000 多张《英雄无敌 3》地图的翻译，坚持把损坏地图剔除，否则游戏一加载就死机。最后展示三种 replay：session replay（逐 turn 看思考、上下文和工具调用）、chat replay（忠实重演、还原当时的缓存命中率）、screen replay（录制原始屏幕字节流，用于 debug）。
+- [▶ 英文讲解 —— 一版标注好的演示](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-08-en.mp4) —— 讲解为研究长会话而做的三种 replay。session replay 里讲解者用翻页键在一段 58 turn（还有一段 372 turn）的日志里逐轮翻看，展示每一轮的思考、上下文、工具调用和结尾的 important notes 摘要；chat replay 从原始日志忠实重演整个会话，还原当时的上下传 token 数和缓存命中率；screen replay 是最原始的一种，直接录制当时的屏幕字节流，可用于 debug。
+- [▶ 中文讲解 —— 两个 chat agent 协同做工作流](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-zh.mp4) —— 操作员用语音和一个 chat agent 对话，查《英雄无敌 3》地图翻译进展。agent 发现有失败的任务（一个已修好的 git repo 限制），确认全量翻译完成、把地图装回游戏实测可用，并提 bug、改任务状态。讲解者还展示了一个 360 turn 会话的上下文窗口与缓存命中率，说明两台电脑如何把代码推到同一服务器协同、以及 worker 如何在重编译的新 binary 上 resume 会话——一个自我 bootstrap 的闭环。
+- [▶ 中文讲解 —— 用 KPI 方式管理一个 agent 团队（1.5 分钟）](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-boling5-zh.mp4) —— 短片提出「像公司一样运作 agent」的想法：一个主 agent 收集四个 agent 每天的工作计划、进展和困难，写工作日志，第二天再和前一天的日志比对。这是 agent 团队管理的探索，不是已完成的功能。
 
 讲解覆盖了派活、盯 worker 跑、查记忆、以及核实到底发生了什么。下面十三个文字例子是同样
 的机制，只是逐帧定格下来。
