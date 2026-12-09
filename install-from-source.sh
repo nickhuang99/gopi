@@ -46,6 +46,14 @@
 #                   Useful on networks where GitHub is slow/unreachable: point
 #                   it at a local mirror. Must still carry the GOPI_VERSION tag
 #                   (or a `master` branch when no version is set).
+#   GOPI_SRC_DIR    build in-place from an EXISTING local checkout instead of
+#                   cloning. Set this to the root of a checkout you already
+#                   have (e.g. one cloned from your own live repo at the exact
+#                   commit you want). When set, GOPI_SRC_URL / GOPI_VERSION /
+#                   GOPI_REPO are all ignored: the current HEAD of this tree is
+#                   built verbatim, so you compile YOUR version, not whatever
+#                   tag GitHub currently publishes. The tree is never modified
+#                   except by `make build` writing bin/gopi.
 #
 # POSIX sh on purpose: runs under dash/ash/busybox sh via `curl | sh`.
 
@@ -58,6 +66,7 @@ GO_MIRROR="${GOPI_GO_MIRROR:-https://go.dev/dl}"
 KEEP_SRC="${GOPI_KEEP_SRC:-0}"
 OOM_SAFE="${GOPI_OOM_SAFE:-0}"
 SRC_URL="${GOPI_SRC_URL:-https://github.com/${REPO}.git}"
+SRC_DIR="${GOPI_SRC_DIR:-}"
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "gopi source install: $*"; exit 1; }
@@ -162,24 +171,34 @@ export PATH="$(dirname "$GO_BIN"):$PATH"
 export GOCACHE="$WORK/gocache"
 export GOMODCACHE="$GOPATH/pkg/mod"
 
-# --- 3. clone the source ----------------------------------------------------
-# Prefer the tag named by GOPI_VERSION; if unset, ask the API for the latest
-# release tag; if that fails, just build master.
-if [ -n "${GOPI_VERSION:-}" ]; then
-  REF="$GOPI_VERSION"
+# --- 3. obtain the source ---------------------------------------------------
+# GOPI_SRC_DIR builds an existing checkout in place (your own version, exact
+# HEAD) — no clone, no tag lookup. Otherwise clone the tag/ref as before.
+if [ -n "$SRC_DIR" ]; then
+  [ -d "$SRC_DIR/.git" ] || [ -f "$SRC_DIR/.git" ] \
+    || die "GOPI_SRC_DIR=$SRC_DIR is not a git checkout (no .git found)"
+  [ -f "$SRC_DIR/Makefile" ] || die "GOPI_SRC_DIR=$SRC_DIR has no Makefile"
+  say "building in place from $SRC_DIR (HEAD: $(git -C "$SRC_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown))"
+  cd "$SRC_DIR"
 else
-  REF="$(curl -fsSL --retry 2 --max-time 15 \
-    "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
-    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)" || REF=""
-  [ -n "$REF" ] || REF="master"
-  say "building ref: $REF"
+  # Prefer the tag named by GOPI_VERSION; if unset, ask the API for the latest
+  # release tag; if that fails, just build master.
+  if [ -n "${GOPI_VERSION:-}" ]; then
+    REF="$GOPI_VERSION"
+  else
+    REF="$(curl -fsSL --retry 2 --max-time 15 \
+      "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null \
+      | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)" || REF=""
+    [ -n "$REF" ] || REF="master"
+    say "building ref: $REF"
+  fi
+
+  say "cloning $SRC_URL (ref $REF)"
+  git clone --depth 1 --branch "$REF" "$SRC_URL" "$WORK/gopi" \
+    || die "git clone failed (ref $REF). Check network access to $SRC_URL, or set GOPI_VERSION to a known tag."
+
+  cd "$WORK/gopi"
 fi
-
-say "cloning $SRC_URL (ref $REF)"
-git clone --depth 1 --branch "$REF" "$SRC_URL" "$WORK/gopi" \
-  || die "git clone failed (ref $REF). Check network access to $SRC_URL, or set GOPI_VERSION to a known tag."
-
-cd "$WORK/gopi"
 
 # --- 4. download modules + build -------------------------------------------
 say "downloading Go modules"
