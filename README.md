@@ -285,13 +285,14 @@ gopi tool act move 640 400                  # drive the real desktop
 
 ## See it working
 
-**Watch real sessions (each ~14 min).** One operator, one task filed as a
+**Watch real sessions (~14 min each, one ~1.5 min).** One operator, one task filed as a
 ledger row, and workers that run it in their own clones and report back — the whole
 loop, not a mock-up. These are the shortest way to see what a use case actually looks like:
 
 - [▶ Chinese narrated — dispatching a worker & watching it run](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-07.mp4) — a task filed as a ledger row, a worker running it in its own clone, and the operator verifying the result.
 - [▶ English narrated — a labelled demo](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-08-en.mp4) — an English walkthrough of the same loop.
 - [▶ Chinese narrated — two chat agents collaborating on a workflow](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-zh.mp4) — explores the two working modes (`worker` = takes a bounded task and runs it alone, `chat` = interactive, one step per nudge) and asks whether two chat agents can push each other and replace the operator's "nudger / night-watch manager" role. A concrete, messy example — translating Heroes of Might and Magic III map files via reverse-engineered tooling — runs throughout. An idea under exploration, not a finished feature.
+- [▶ Chinese narrated — running a team of agents KPI-style (1.5 min)](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-boling5-zh.mp4) — a short clip showing the idea of running agents like a company: one lead agent collects the daily plan, progress and blockers from four agents, writes the work log, and compares it against the previous day's log the next day. An exploration of agent-team management, not a finished feature.
 
 The narrated walkthroughs cover dispatching work, watching a worker run it, memory
 lookups, and verifying what actually happened. The written examples below are the
