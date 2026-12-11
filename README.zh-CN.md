@@ -265,6 +265,7 @@ clone 里跑完再回报的 worker —— 完整闭环，不是摆拍。这是�
 - [▶ 中文讲解 —— 用 KPI 方式管理一个 agent 团队（1.5 分钟）](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-boling5-zh.mp4) —— 短片提出「像公司一样运作 agent」的想法：一个主 agent 收集四个 agent 每天的工作计划、进展和困难，写工作日志，第二天再和前一天的日志比对。这是 agent 团队管理的探索，不是已完成的功能。
   - **小体积版（540p，约 1/4 大小）**：[▶ 观看](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-boling5-zh-small.mp4)
 - [▶ 中文讲解 —— 用 KPI 方式管理三个 agent（8.4 分钟）](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-11-boling5-zh.mp4) —— 实况演示今天的 KPI 制度：一个 PM agent 管理另外三个 agent（地图线、视频线、C++ 线），逐一介绍各条线的工作流程与当前状态——派活、盯 worker 跑、查进展和困难——是多 agent 协作的真实工作状况介绍，不是摆拍。
+- [▶ 英文讲解 —— Web GUI 演示，以及一个跑了 11 天的服务（13.5 分钟）](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-11-en-webgui.mp4) —— 一次没有彩排的 Web GUI 演示：讲解者录到一半忘了语法，排查时意外发现这个 web server 已经连续运行 11 天 15 小时。全局只有一个实例，由 `~/.gopi/web-server/run.lock`（记录 pid、内核 startticks 与获取时间）保证互斥，因此固定的 8899 端口给所有人看到的是同一个共享会话。全片保留、包括试错过程——这份真实正是它的价值所在。
 
 讲解覆盖了派活、盯 worker 跑、查记忆、以及核实到底发生了什么。下面十三个文字例子是同样
 的机制，只是逐帧定格下来。
