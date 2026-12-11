@@ -297,6 +297,7 @@ loop, not a mock-up. These are the shortest way to see what a use case actually 
   - **Small version (540p, ~1/4 size)**: [▶ watch](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-zh-small.mp4)
 - [▶ Chinese narrated — running a team of agents KPI-style (1.5 min)](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-boling5-zh.mp4) — a short clip presenting the idea of running agents like a company: one lead agent collects the daily plan, progress and blockers from four agents, writes a work log, and the next day compares it against the previous day's log. It is an exploration of agent-team management, not a finished feature.
   - **Small version (540p, ~1/4 size)**: [▶ watch](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-boling5-zh-small.mp4)
+- [▶ Chinese narrated — managing three agents KPI-style (8.4 min)](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-11-boling5-zh.mp4) — a real walkthrough of the KPI regime: one PM agent managing three others (map-localisation line, video line, C++ line). It shows the actual workflow and working status of each agent — dispatching rows, watching workers run, checking progress and blockers — a live view of multi-agent collaboration rather than a mock-up.
 
 The narrated walkthroughs cover dispatching work, watching a worker run it, memory
 lookups, and verifying what actually happened. The written examples below are the

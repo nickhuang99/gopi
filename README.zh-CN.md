@@ -264,6 +264,7 @@ clone 里跑完再回报的 worker —— 完整闭环，不是摆拍。这是�
   - **小体积版（540p，约 1/4 大小）**：[▶ 观看](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-zh-small.mp4)
 - [▶ 中文讲解 —— 用 KPI 方式管理一个 agent 团队（1.5 分钟）](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-boling5-zh.mp4) —— 短片提出「像公司一样运作 agent」的想法：一个主 agent 收集四个 agent 每天的工作计划、进展和困难，写工作日志，第二天再和前一天的日志比对。这是 agent 团队管理的探索，不是已完成的功能。
   - **小体积版（540p，约 1/4 大小）**：[▶ 观看](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-boling5-zh-small.mp4)
+- [▶ 中文讲解 —— 用 KPI 方式管理三个 agent（8.4 分钟）](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-11-boling5-zh.mp4) —— 实况演示今天的 KPI 制度：一个 PM agent 管理另外三个 agent（地图线、视频线、C++ 线），逐一介绍各条线的工作流程与当前状态——派活、盯 worker 跑、查进展和困难——是多 agent 协作的真实工作状况介绍，不是摆拍。
 
 讲解覆盖了派活、盯 worker 跑、查记忆、以及核实到底发生了什么。下面十三个文字例子是同样
 的机制，只是逐帧定格下来。
