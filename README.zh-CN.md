@@ -266,6 +266,8 @@ clone 里跑完再回报的 worker —— 完整闭环，不是摆拍。这是�
   - **小体积版（540p，约 1/4 大小）**：[▶ 观看](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-09-boling5-zh-small.mp4)
 - [▶ 中文讲解 —— 用 KPI 方式管理三个 agent（8.4 分钟）](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-11-boling5-zh.mp4) —— 实况演示今天的 KPI 制度：一个 PM agent 管理另外三个 agent（地图线、视频线、C++ 线），逐一介绍各条线的工作流程与当前状态——派活、盯 worker 跑、查进展和困难——是多 agent 协作的真实工作状况介绍，不是摆拍。
 - [▶ 英文讲解 —— Web GUI 演示，以及一个跑了 11 天的服务（13.5 分钟）](https://www.staroceans.com/screen-recording/gopi-demo-2026-12-11-en-webgui.mp4) —— 一次没有彩排的 Web GUI 演示：讲解者录到一半忘了语法，排查时意外发现这个 web server 已经连续运行 11 天 15 小时。全局只有一个实例，由 `~/.gopi/web-server/run.lock`（记录 pid、内核 startticks 与获取时间）保证互斥，因此固定的 8899 端口给所有人看到的是同一个共享会话。全片保留、包括试错过程——这份真实正是它的价值所在。
+- [▶ 中文讲解 —— 核实 agent 找到的 C++「bug」是不是真的（3.8 分钟）](https://www.staroceans.com/screen-recording/gopi-boling-7-2026-12-15-zh.mp4) —— 操作员质疑一个做 C++ 研究的 agent 声称找到的 bug：这个 bug 到底是不是真的，编译器压根没支持这个 feature 时去测它是不是瞎胡闹？他讲解光看编译器版本不够，得查 GCC 官方的 feature 支持表（就像 godbolt/Compiler Explorer 那样），并举了一个连 WG21 都还没说支持的 feature 为例。这个 agent 在本地重新编译了 14、15 个 GCC/Clang 版本，做了一个「官方编译器矩阵查询」页面，可以选编译器和 C++ 标准在线编译运行，模板函数的例子在 GCC 14 / C++17 下报错。操作员很满意——agent 大概 10 分钟就做了出来，「AI 很强大」。
+  - **小体积版（540p，约 1/3 大小）**：[▶ 观看](https://www.staroceans.com/screen-recording/gopi-boling-7-2026-12-15-zh-small.mp4)
 
 讲解覆盖了派活、盯 worker 跑、查记忆、以及核实到底发生了什么。下面十三个文字例子是同样
 的机制，只是逐帧定格下来。
