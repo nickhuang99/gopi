@@ -68,7 +68,7 @@ func MutatesLine(k Key) bool {
 		// A bare Alt+<rune> is not a binding the editor owns (handleKey's own
 		// first arm): it inserts nothing, so it is not a mutation.
 		return !k.Alt
-	case KeyEnter, KeyNewline, KeySubmit, KeyBackspace, KeyDelete,
+	case KeyEnter, KeyNewline, KeyBackspace, KeyDelete,
 		KeyKillToStart, KeyKillToEnd, KeyKillWordBack, KeyKillWordForward,
 		KeyYank, KeyEOF:
 		return true
@@ -226,7 +226,7 @@ func (e *Editor) warnPasteSuppressed() {
 	if e.val.BurstFramed() {
 		evidence = "bracketed paste"
 	}
-	e.warn("paste: submit key kept as newline (" + evidence +
+	e.warn("paste: Enter kept as newline (" + evidence +
 		", window " + e.val.burstWindow().String() + ", " +
 		strconv.Itoa(e.pasteSuppressed) + " suppressed)")
 }
@@ -247,8 +247,6 @@ func describeKey(k Key) string {
 		return "Return"
 	case KeyNewline:
 		return "newline"
-	case KeySubmit:
-		return "Ctrl+Enter"
 	case KeyBackspace:
 		return "Backspace"
 	case KeyDelete:

@@ -6,7 +6,7 @@ package tools
 // THE MEASURED CASE (host this host, 2026-10-14, epic 01a137cb). A dispatch
 // seam's guard was correct in the source, wired at the ONE spawn seam, and green
 // for 74 commits — and absent from the artifact the machine actually ran.
-// /usr/local/bin/gopi is a SYMLINK to /home/user/work/gopi/bin/gopi, so the
+// /usr/local/bin/gopi is a SYMLINK to /home/user/work/GoPi/bin/gopi, so the
 // deployed binary IS that checkout's bin/gopi (one file, not two:
 // `sha256sum $(which gopi) <repo>/bin/gopi` printed one digest). `strings` on it
 // found the guard's SIBLING literal once and its own literal zero times — the

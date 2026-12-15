@@ -4,7 +4,7 @@ package tools
 //
 // INCIDENT: at 21:04 on 2026-09-16 nine `refs/tags/archive/<branch>` refs
 // appeared within ONE second (the loose-ref mtimes are identical to the
-// millisecond) for nine branches in /home/user/work/gopi — five of them
+// millisecond) for nine branches in /home/user/work/GoPi — five of them
 // carrying `completed` task rows — with no ledger row and no reason recorded
 // anywhere. Every in-code archive lane (the park lane, the merge-time compile
 // gates) writes an ANNOTATED record next to the ref; these nine had none, and

@@ -56,7 +56,7 @@ import (
 // ground to resume" are DIFFERENT facts, and the pre-fix code rendered the
 // first as the second (measured 2026-09-27: branch fix/pushback-rule31-evidence
 // was live in /home/user/workspace/gopi-evi-pushback, a registered linked
-// worktree of /home/user/work/gopi, and the verb said "no ground to resume").
+// worktree of /home/user/work/GoPi, and the verb said "no ground to resume").
 //
 // A row-less ground is reported as EXISTS-but-unresumable, never as absent: the
 // resume checkpoint lives in the row's own run directory, so a ground the

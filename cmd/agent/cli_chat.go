@@ -443,8 +443,8 @@ Slash commands (type a line starting with '/'):
            detailed usage for ONE command (also -h on any command)
   /voice   continuous local VOICE INPUT: records the microphone and transcribes
            on this machine every ` + fmt.Sprintf("%d", voiceChatWindowSeconds) + `s, APPENDING each transcript to the
-           input line so you keep editing while you speak; Ctrl+Enter (Ctrl+O as
-           fallback) sends the whole line as ONE ordinary turn, Esc (or /voice stop) leaves the mode and
+           input line so you keep editing while you speak; Enter sends the whole
+           line as ONE ordinary turn, Esc (or /voice stop) leaves the mode and
            keeps the line. Bare /voice toggles, /voice status only reports.
   /screen  capture ONE turn's screen (the newest, or the turn N you name) into a
            FILE and make the NEXT turn's message carry its path and size — never
@@ -4239,7 +4239,7 @@ func runChatWithInput(args []string, provided *chatInput) int {
 	}
 	if verbose {
 		if input.Mode() == chatInputEditor {
-			fmt.Fprintf(os.Stderr, "[gopi] line editor active — Up/Down recall, Ctrl+A/E, Enter for a newline, Ctrl+Enter (or Ctrl+O) sends; a pasted block stays ONE message.\n")
+			fmt.Fprintf(os.Stderr, "[gopi] line editor active — Up/Down recall, Ctrl+A/E, Alt+Enter for a newline; a pasted block stays ONE message.\n")
 			if input.Answer() != nil {
 				fmt.Fprintf(os.Stderr, "[gopi] scrollback-safe output active — Type / for the command menu (Tab completes, Esc closes).\n")
 			}

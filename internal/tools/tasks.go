@@ -8055,7 +8055,7 @@ const TaskDurableRepoErrFmt = "no durable repository for %s: %s"
 // children, internal/agent/reframe.go's dispatchReframeRoadmap) was born naming
 // a directory that died with its parent:
 //
-//	parent 01a0d526 deliverable = {"branch":"task/<uuid>","repo":"/home/user/work/gopi",
+//	parent 01a0d526 deliverable = {"branch":"task/<uuid>","repo":"/home/user/work/GoPi",
 //	                               "worktree":"/home/user/workspace/gopi-01a0d52643bf701f9dba6746c8a09d8e"}
 //	child  01a0d528 deliverable = {"repo":"/home/user/workspace/gopi-01a0d52643bf701f9dba6746c8a09d8e"}
 //	                                   ^ the parent's WORKTREE, stamped as the child's REPO

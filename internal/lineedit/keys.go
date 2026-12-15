@@ -58,8 +58,8 @@ const (
 	//
 	// IT EXISTS BECAUSE THE LIVE VOICE MODE NEEDS A KEY THAT MEANS EXACTLY ONE
 	// THING, and no existing key can carry it. A live dictation session ends when
-	// the SPEAKER says so; the alternatives all mean something else: the submit
-	// key sends the line (the transcript is not finished being written), Escape is the
+	// the SPEAKER says so; the alternatives all mean something else: Enter submits
+	// the line (the transcript is not finished being written), Escape is the
 	// surface's "interrupt / leave" (its meaning is the operator's own text and
 	// must not be overloaded with the dictation's), Ctrl+C ends the session, and
 	// Ctrl+D is EOF. Ctrl+G is BEL — the terminal's own "attention" byte, unused
@@ -73,20 +73,6 @@ const (
 	// wants "done speaking" claims it at its gate (cmd/agent's voice mode does,
 	// and only while an utterance is in flight).
 	KeyLiveFinish
-	// KeySubmit is the key that SENDS the editing line. A bare Enter is CONTENT
-	// now (it inserts a newline — voice input inserts one per segment, and an
-	// Enter that submitted would split one message into several turns), so the
-	// submit gesture needs its own key. TWO wire forms decode to it:
-	//
-	//   - Ctrl+Enter on a terminal that reports it distinctly: the kitty
-	//     keyboard protocol's `CSI 13;5u` (the negotiation in keyprotocol.go
-	//     pushes DisambiguateEscapeCodes) or xterm's modifyOtherKeys
-	//     `CSI 27;5;13~`;
-	//   - the FALLBACK byte Ctrl+O (ctrlO, 0x0f) — reachable in EVERY terminal,
-	//     including one that cannot report Ctrl+Enter at all (a terminal that
-	//     stays silent on `CSI ? u` sends the same CR for Ctrl+Enter as for
-	//     Enter; the banner states this state and names Ctrl+O).
-	KeySubmit
 )
 
 // Key is one decoded input event.
@@ -117,7 +103,6 @@ const (
 	ctrlH   = 0x08
 	ctrlL   = 0x0c
 	ctrlN   = 0x0e
-	ctrlO   = 0x0f
 	ctrlP   = 0x10
 	ctrlU   = 0x15
 	ctrlW   = 0x17
@@ -301,10 +286,6 @@ func decodeControl(b byte) Key {
 		// Ctrl+G = "I am done speaking" (see KeyLiveFinish). It is decoded, never
 		// filtered: a key a surface may claim has to reach the gate.
 		return Key{Code: KeyLiveFinish}
-	case ctrlO:
-		// Ctrl+O = the FALLBACK submit key (see KeySubmit): the one byte every
-		// terminal can send without any keyboard protocol.
-		return Key{Code: KeySubmit}
 	case ctrlC:
 		return Key{Code: KeyInterrupt}
 	case ctrlD:
@@ -406,9 +387,12 @@ func mapFinal(final byte, params string) Key {
 	case '~':
 		return mapTilde(params)
 	case 'u':
-		// CSI-u (kitty/modern terminals): "13;2u" = Shift+Enter → newline,
-		// "13;5u" = Ctrl+Enter → SUBMIT. The modifier is what separates the two.
-		return mapCSIu(params)
+		// CSI-u (kitty/modern terminals): "13;2u" = Shift+Enter, "13;5u" =
+		// Ctrl+Enter — both mean "insert a newline", never submit.
+		if strings.HasPrefix(params, "13;") {
+			return Key{Code: KeyNewline, Alt: true}
+		}
+		return Key{Code: KeyNone}
 	default:
 		return Key{Code: KeyNone}
 	}
@@ -422,75 +406,6 @@ const (
 	csiModWord = 5 // Ctrl+arrow = word motion
 	csiModAlt  = 3
 )
-
-// The CSI-u / modifyOtherKeys vocabulary for the Enter key (Rule 1/13: named
-// once, read by the decoders and by the tests that pin them).
-const (
-	// csiKeyEnterCode is the kitty/xterm key code of Enter ("13").
-	csiKeyEnterCode = 13
-	// csiModCtrlBit is the CTRL bit of the modifier parameter, which is
-	// 1 + bitmask: Shift=1, Alt=2, Ctrl=4, so Ctrl+Enter is modifier 5.
-	csiModCtrlBit = 4
-	// modifyOtherKeysPrefix is the leading parameter of xterm's modifyOtherKeys
-	// sequence: `CSI 27 ; modifier ; keycode ~` (Ctrl+Enter = `CSI 27;5;13~`).
-	modifyOtherKeysPrefix = "27"
-)
-
-// SubmitKeySeq is the wire spelling of the SUBMIT key: Ctrl+Enter as the kitty
-// keyboard protocol (DisambiguateEscapeCodes, pushed by keyprotocol.go) reports
-// it — `CSI 13;5u`. It is the ONE spelling the injectable table, the replay
-// driver and the tests share (Rule 14), so "the submit key" cannot drift into
-// three different byte strings. A var (not a const) because escCSI is sgr.CSI,
-// a package variable.
-var SubmitKeySeq = escCSI + "13;5u"
-
-// csiKeyAndModifier splits a CSI-u parameter list ("13;5:1" → 13, 5) into its
-// key code and modifier. Sub-parameters after ':' (kitty event types) and a
-// trailing '$' (alternate-key form) are stripped; a missing modifier is
-// csiModNone.
-func csiKeyAndModifier(params string) (code, mod int) {
-	parts := strings.Split(params, ";")
-	code = atoiLeading(parts[0])
-	mod = csiModNone
-	if len(parts) > 1 {
-		if n := atoiLeading(parts[1]); n > 0 {
-			mod = n
-		}
-	}
-	return code, mod
-}
-
-// atoiLeading parses the leading decimal digits of s (stopping at the first
-// non-digit: ':' sub-parameters, '$'), 0 when there are none.
-func atoiLeading(s string) int {
-	n := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			break
-		}
-		n = n*10 + int(s[i]-'0')
-	}
-	return n
-}
-
-// modifierHasCtrl reports whether a 1+bitmask modifier parameter carries Ctrl.
-func modifierHasCtrl(mod int) bool {
-	return mod > csiModNone && ((mod-csiModNone)&csiModCtrlBit) != 0
-}
-
-// mapCSIu maps a CSI-u ("...u") parameter list to a key. Only Enter (13) has a
-// binding: Ctrl+Enter submits, every other modifier form of Enter (Shift, Alt,
-// Shift+Alt, …) is a newline. Anything else is dropped (KeyNone).
-func mapCSIu(params string) Key {
-	code, mod := csiKeyAndModifier(params)
-	if code != csiKeyEnterCode {
-		return Key{Code: KeyNone}
-	}
-	if modifierHasCtrl(mod) {
-		return Key{Code: KeySubmit}
-	}
-	return Key{Code: KeyNewline, Alt: mod != csiModNone}
-}
 
 // csiModifier extracts the modifier from a parameter list ("1;5" → 5).
 func csiModifier(params string) int {
@@ -513,9 +428,6 @@ func modifierIsWord(mod int) bool { return mod == csiModWord || mod == csiModAlt
 // and PageDown are CSI 5~ / 6~, which is what xterm and every terminal of its
 // family send, and what `gopi chat`'s own scroll mechanism is bound to).
 func mapTilde(params string) Key {
-	if k, ok := mapModifyOtherKeys(params); ok {
-		return k
-	}
 	switch strings.TrimSuffix(params, ";") {
 	case "1", "7":
 		return Key{Code: KeyHome}
@@ -534,25 +446,4 @@ func mapTilde(params string) Key {
 	default:
 		return Key{Code: KeyNone}
 	}
-}
-
-// mapModifyOtherKeys decodes xterm's modifyOtherKeys form `27;modifier;key~`.
-// It reports ok=false when the params are not that shape (so mapTilde keeps
-// its ordinary table). Enter (13) with the Ctrl bit is the submit key; any
-// other modifier form of Enter is a newline — the same reading mapCSIu gives
-// the kitty form, because they describe the same keystroke.
-func mapModifyOtherKeys(params string) (Key, bool) {
-	parts := strings.Split(params, ";")
-	if len(parts) != 3 || parts[0] != modifyOtherKeysPrefix {
-		return Key{}, false
-	}
-	mod := atoiLeading(parts[1])
-	code := atoiLeading(parts[2])
-	if code != csiKeyEnterCode {
-		return Key{Code: KeyNone}, true
-	}
-	if modifierHasCtrl(mod) {
-		return Key{Code: KeySubmit}, true
-	}
-	return Key{Code: KeyNewline, Alt: mod != csiModNone}, true
 }

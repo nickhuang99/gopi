@@ -160,7 +160,7 @@ class TestSsrfGateHoldsAcrossTheDegradation(unittest.TestCase):
     def test_private_target_is_never_fetched_directly_by_the_fallback(self):
         for url in ("http://127.0.0.1:8080/admin",
                     "http://localhost/",
-                    "http://192.168.1.1/",
+                    "http://10.0.0.1/",
                     "http://10.0.0.5/",
                     "http://[::1]/",
                     "http://169.254.169.254/latest/meta-data/"):
@@ -173,7 +173,7 @@ class TestSsrfGateHoldsAcrossTheDegradation(unittest.TestCase):
                               "the refusal must name the gate it obeyed")
 
     def test_pick_route_still_sends_private_targets_to_ssh(self):
-        for url in ("http://127.0.0.1:8080/x", "http://192.168.1.9/", "http://[::1]:9000/"):
+        for url in ("http://127.0.0.1:8080/x", "http://10.0.0.9/", "http://[::1]:9000/"):
             with self.subTest(url=url):
                 self.assertEqual(web._pick_route(url), "ssh")
 

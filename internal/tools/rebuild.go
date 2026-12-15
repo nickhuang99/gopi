@@ -10,7 +10,7 @@ package tools
 //
 // The per-repo build contract comes from settings.json "repos":
 //
-//	"repos": {"/home/user/work/gopi": {"build": "make build"}}
+//	"repos": {"/home/user/work/GoPi": {"build": "make build"}}
 //
 // Declared, never discovered (same philosophy as compute_nodes/sync_peers).
 // A repo with NO entry has no build contract — the server skips the

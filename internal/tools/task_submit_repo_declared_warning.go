@@ -4,7 +4,7 @@ package tools
 // tree that the settings `repos` table does not declare.
 //
 // WHY THIS EXISTS (measured, row 01a159a9-ecb8-7664-8beb-57438ac4023f, and the
-// rows it repeats): /home/user/work/gopi (uppercase, a checkout frozen at
+// rows it repeats): /home/user/work/GoPi (uppercase, a checkout frozen at
 // 2026-10-18) and /home/user/work/gopi (lowercase, master) both exist on this
 // machine. The settings `repos` table declares a build command for the
 // LOWERCASE path only. `task submit` WITHOUT --repo stamps the process CWD
@@ -15,8 +15,8 @@ package tools
 // and the run then delivers the WRONG CHECKOUT's content unbuilt: before the
 // 2026-11-30 operator ruling it refused at dispatch with
 //
-//	clone channel: repo "/home/user/work/gopi" declares no build command in
-//	settings repos → /home/user/work/gopi.build — refusing to push a workspace
+//	clone channel: repo "/home/user/work/GoPi" declares no build command in
+//	settings repos → /home/user/work/GoPi.build — refusing to push a workspace
 //	that was never built
 //
 // and that refusal is the one thing this warning must NOT claim any more: an

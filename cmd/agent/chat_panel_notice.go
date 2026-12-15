@@ -176,8 +176,8 @@ const (
 	chatBannerSurfaceScreenUnarmed = "screen off"
 	chatBannerSurfaceIdentityOn    = "identity published"
 	chatBannerSurfaceIdentityOff   = "identity unpublished"
-	chatBannerSurfaceNewlineShift  = "send Ctrl+Enter"
-	chatBannerSurfaceNewlineAlt    = "send Ctrl+O (no Ctrl+Enter)"
+	chatBannerSurfaceNewlineShift  = "newline Shift+Enter"
+	chatBannerSurfaceNewlineAlt    = "newline Alt+Enter"
 	chatBannerSurfaceSep           = " · "
 )
 

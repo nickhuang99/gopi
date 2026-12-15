@@ -317,18 +317,17 @@ const (
 // then nothing in the panel is believed again.
 const (
 	// chatBannerTipNewlineKitty is the tip when the terminal ANSWERED the
-	// keyboard-protocol query: it reports Ctrl+Enter as its own event
-	// (CSI 13;5u), so that is the key to name — Enter inserts a newline, and
-	// Ctrl+Enter sends.
-	chatBannerTipNewlineKitty = "Enter inserts a newline; Ctrl+Enter sends"
+	// keyboard-protocol query: it reports Shift+Enter as its own event, so the
+	// key the operator would reach for anyway is the key to name.
+	chatBannerTipNewlineKitty = "Shift+Enter inserts a newline"
 	// chatBannerTipNewlineFallback is the tip on a terminal that stayed SILENT —
 	// the operator's own terminal (xterm; measured 2026-10-02, see
-	// devdoc/kitty-keyboard-protocol.md). It says BOTH things on purpose: Enter
-	// still inserts a newline, Ctrl+Enter cannot be distinguished from Enter on
-	// this terminal, and the fallback key that DOES send is Ctrl+O. A tip that
-	// named only Ctrl+Enter would be a dead end here; the reason is exactly
-	// what the negotiation measured.
-	chatBannerTipNewlineFallback = "Enter = newline; no Ctrl+Enter here — Ctrl+O sends"
+	// devdoc/kitty-keyboard-protocol.md). It says BOTH things on purpose: the key
+	// that works, and why the obvious one cannot be offered. "Alt+Enter inserts a
+	// newline" alone leaves the operator who reaches for Shift+Enter with a
+	// submitted message and no explanation, and the reason is exactly what the
+	// negotiation measured.
+	chatBannerTipNewlineFallback = "Alt+Enter inserts a newline (this terminal cannot report Shift+Enter)"
 )
 
 // chatBannerTipPriority ranks a MUST tip on the panel: LOWER IS EARLIER, and the
@@ -1456,16 +1455,24 @@ const chatBannerToolsHint = "  (tools ON)"
 // drift apart: each half is a claim about internal/lineedit's own key map.
 const (
 	// chatBannerNewlineKey is the key that inserts a newline WITHOUT submitting
-	// on EVERY terminal gopi can run on: a bare Enter is content now (the
-	// decoder maps CR/LF to KeyEnter/KeyNewline, both inserted as "\n"), so the
-	// key the operator already presses is the newline. Alt+Enter still inserts
-	// one too (lineedit/keys.go decodeEscape), and the tip names Enter because
-	// that is the undiscoverable half.
-	chatBannerNewlineKey = "Enter"
-	// chatBannerEnterSendsFact is the other half of the sentence on a terminal
-	// that reports Ctrl+Enter distinctly: the submit gesture. The fallback
-	// (Ctrl+O) is named by chatBannerTipNewlineFallback instead.
-	chatBannerEnterSendsFact = "Ctrl+Enter sends"
+	// on EVERY terminal gopi can run on: the decoder turns ESC + CR/LF into
+	// KeyNewline (lineedit/keys.go decodeEscape), which is the same key the
+	// encoder-free path depends on. It is the operator's own measured fact
+	// (2026-10-02: pressed on a real terminal, the newline went in).
+	chatBannerNewlineKey = "Alt+Enter"
+	// chatBannerEnterSendsFact is the other half of the sentence, and it names
+	// only what the DECODER does: a bare CR is Enter (keys.go), so the keystroke
+	// the user already knows is the one that sends.
+	//
+	// WHY THIS AND NOT Shift+Enter. A terminal that never answers the kitty
+	// keyboard query hands Shift+Enter as a bare CR, so on this operator's
+	// terminal the two are the same byte — but the surface cannot yet say which
+	// of the three cases THIS terminal is in, and asserting one of them on the
+	// screen would be a guess printed as a fact. The tri-state wording is the
+	// sibling task's own deliverable (task 01a0fadf: "应反映本终端实测的三态而非写死
+	// 文案"), so this line stays on the two facts that hold on every terminal
+	// rather than pre-empting a sentence that task owns.
+	chatBannerEnterSendsFact = "Enter sends"
 )
 
 // chatBannerRotatingTip is the rotating pool's entry: the line plus how often it

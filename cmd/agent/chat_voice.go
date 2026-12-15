@@ -158,10 +158,8 @@ var voiceChatUsage = `Usage: /voice [status | stop]
 /voice status     report the mode without changing it.
 /voice stop       leave voice mode (the same exit as Esc).
 
-While the mode is on: type freely, edit the line, and press Ctrl+Enter (Ctrl+O
-on a terminal that cannot report Ctrl+Enter) to send the whole line as ONE
-ordinary turn — Enter itself inserts a newline, because a transcript carries one
-newline per segment (a transcript is never treated as a command).
+While the mode is on: type freely, edit the line, and press Enter to send the
+whole line as ONE ordinary turn (a transcript is never treated as a command).
 Esc leaves the mode and keeps whatever is on the line. The recorder is stopped
 by the clock, so at most one window is in flight when you leave; its transcript
 is discarded. A missing device, a missing model or a failed engine is reported

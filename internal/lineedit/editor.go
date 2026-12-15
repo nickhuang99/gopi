@@ -3015,8 +3015,7 @@ func (e *Editor) scrollWindowIfClipped(up bool) bool {
 // handleKey applies one key. done means the line is finished.
 func (e *Editor) handleKey(k Key) (Result, bool, error) {
 	if k.Code != KeyEnter && k.Code != KeyNewline {
-		// Any other key breaks a CR LF pair's adjacency (and KeySubmit is any
-		// other key here: it never extends a CR LF pair).
+		// Any other key breaks a CR LF pair's adjacency.
 		e.crPending = false
 	}
 	switch k.Code {
@@ -3029,78 +3028,73 @@ func (e *Editor) handleKey(k Key) (Result, bool, error) {
 		if !e.val.InsertRune(k.Rune) {
 			e.bell()
 		}
-	case KeyEnter, KeyNewline:
-		// BARE ENTER IS CONTENT — a newline — on EVERY terminal and for EVERY
-		// origin. Voice input inserts one newline per segment, so an Enter that
-		// submitted would split one message into several turns; and a terminal
-		// that cannot report Ctrl+Enter sends this same CR byte for it, so
-		// Enter can never be the submit key. Shift+Enter / Alt+Enter (CSI-u,
-		// modifyOtherKeys, ESC-prefixed) arrive as KeyNewline and are content
-		// for the same reason.
-		//
-		// THE ONLY EXCEPTION IS THE OPEN COMPLETION MENU: a menu is a list of
-		// choices, and Enter is how a list is taken (cli_web.go: "Enter never
-		// sends while the menu is open"). It is decided BEFORE the paste
-		// classification: accepting replaces the line with a command name, and
-		// a selection that does NOT change the line is not a choice (the
-		// completer re-publishes candidates for the completed line), so the
-		// menu cannot swallow a real one.
-		if k.Code == KeyEnter && e.MenuState().Open {
-			e.crPending = false
-			before := e.val.Text()
-			e.MenuAccept()
-			if e.val.Text() != before {
-				break
-			}
-		}
-		if k.Code == KeyNewline && e.crPending && !k.Alt {
+	case KeyNewline:
+		// Alt+Enter / Shift+Enter / a newline that arrived inside a bracketed
+		// paste: content, never a submit.
+		if e.crPending && !k.Alt {
 			// A CRLF paste: the LF of a CR LF pair is the same line break as
 			// the CR that preceded it (the CR was already inserted), so this
 			// one is dropped rather than producing a blank line.
 			e.crPending = false
 			return Result{}, false, nil
 		}
-		e.crPending = k.Code == KeyEnter
-		if !e.val.InsertRune('\n') {
-			e.bell()
-		}
-	case KeySubmit:
-		// THE SUBMIT KEY: Ctrl+Enter on a terminal that reports it distinctly
-		// (CSI 13;5u / modifyOtherKeys 27;5;13~), or the fallback Ctrl+O that
-		// every terminal can send. It is filtered through the SAME paste-burst
-		// policy the old Enter used — a paste that ends with Ctrl+Enter is
-		// pasted content, and the suppression is announced once per burst with
-		// the same honest line. Past the burst the line is submitted exactly as
-		// Enter used to do.
 		e.crPending = false
-		// AN OPEN COMPLETION MENU OWNS THE SUBMIT KEY TOO: the list has choices,
-		// and taking one puts the candidate in the input slot (only a selection
-		// that changed the line counts — a re-published candidate for the
-		// completed word is not a choice, so it falls through to the submit).
+		e.val.InsertRune('\n')
+	case KeyEnter:
+		// THE OPEN MENU OWNS ENTER. The menu is a list of choices; a user who
+		// has walked it with Up/Down and presses Enter means "take this one",
+		// exactly as the web carrier's composer does (cli_web.go: "Enter never
+		// sends while the menu is open — the only way to send is to accept
+		// first"). Without this, Enter submitted the RAW typed prefix and the
+		// selection was discarded, which made the menu a photograph rather than
+		// a control.
+		//
+		// It is decided BEFORE the paste-burst classification: accepting the
+		// candidate REPLACES the line with a command name (no trailing break),
+		// so the buffer the user sees is the buffer the next Enter submits, and
+		// a line that is no longer a paste has nothing for Value.Enter to
+		// suppress.
+		//
+		// A selection that does NOT change the line is not a choice: the
+		// completer re-publishes candidates for the completed line (so "/task"
+		// leaves a menu offering exactly "/task"), and an Enter that accepted
+		// that would leave the user unable to send a command whose own name is
+		// in the list. The buffer comparison is the honest test of "did this
+		// Enter take a choice", so the menu cannot swallow the submit key.
 		if e.MenuState().Open {
+			e.crPending = false
 			before := e.val.Text()
 			e.MenuAccept()
 			if e.val.Text() != before {
 				break
 			}
 		}
-		if e.val.SubmitSuppressed(k.Origin, e.now()) {
-			if e.val.InsertRune('\n') {
-				e.val.NoteSubmitSuppressed(e.now())
-				e.pasteSuppressed++
-				if !e.pasteWarned {
-					e.pasteWarned = true
-					e.warnPasteSuppressed()
-				}
-				break
-			}
-			// The buffer bound refused the newline: the paste is over-long, and
-			// swallowing the submit would leave the user unable to send at all.
-			// Submitting the truncated message is the honest outcome.
+		if !e.val.Enter(k.Origin, e.now()) {
+			e.crPending = false
+			// The burst is over — this Enter ENDED it — so the throttle is
+			// released here too, before the submit path has a chance to reject
+			// the line (a rejected submit is still the end of a paste).
+			e.pasteWarned = false
+			return e.submit()
 		}
-		e.val.ResetBurst()
-		e.pasteWarned = false
-		return e.submit()
+		e.crPending = true
+		// Suppressed: the Enter was pasted content, not a submit — the newline
+		// is already in the buffer (and marked the editor dirty, so the redraw
+		// below renders it).
+		//
+		// AND IT IS ANNOUNCED — ONCE. Reading an Enter as content when the
+		// operator pressed a key called Enter is exactly the silent failure
+		// Rule 15 forbids: without a line, "my Enter did nothing" and "the
+		// program is wedged" look identical, and the operator's only recourse is
+		// to guess. The throttle is what makes it usable — a pasted 50-line
+		// block suppresses 50 newlines, and 50 identical lines of diagnostic on
+		// a drawing surface would be noise, not information. So the FIRST
+		// suppression of a burst speaks for all of them.
+		e.pasteSuppressed++
+		if !e.pasteWarned {
+			e.pasteWarned = true
+			e.warnPasteSuppressed()
+		}
 	case KeyInterrupt:
 		// WHAT Ctrl+C MEANS DEPENDS ON WHETHER A TURN IS IN FLIGHT (measured,
 		// task 01a0e4390): with an answer streaming, the key is "abandon THIS

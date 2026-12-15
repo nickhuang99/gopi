@@ -587,7 +587,7 @@ func GroundShapeSentence(dir, branch string) string {
 // THE MEASURED CONSEQUENCE OF A FENCE WITH NOWHERE TO PUT THINGS (2026-09-26,
 // row 01a0dbe4-ac93-74f6-8afe-e740669c9532, HP main checkout): the run's row
 // carried `deliverable.repo` = the shared checkout, its briefing rendered
-// "Repo: /home/user/work/gopi", and the announcement above told it that its
+// "Repo: /home/user/work/GoPi", and the announcement above told it that its
 // worktree was the ONLY tree it writes. Rule 22 forbids the `/` partition for
 // temp data, `.gitignore` entries and reapers were ruled out, and no evidence
 // directory existed anywhere in the run's text — so the run INVENTED
