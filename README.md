@@ -405,7 +405,7 @@ Every release carries a ready-to-run binary, built by GitHub Actions:
 | Linux ARM64 | `gopi_<version>_linux_arm64` |
 
 ```bash
-VER=v0.5.2
+VER=$(curl -s https://api.github.com/repos/nickhuang99/gopi/releases/latest | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4)  # derived from the releases API; never goes stale
 curl -fLO "https://github.com/nickhuang99/gopi/releases/download/${VER}/gopi_${VER}_linux_amd64"
 curl -fLO "https://github.com/nickhuang99/gopi/releases/download/${VER}/gopi_${VER}_linux_amd64.sha256"
 sha256sum -c "gopi_${VER}_linux_amd64.sha256"
