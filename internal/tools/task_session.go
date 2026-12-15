@@ -447,6 +447,19 @@ type taskDeliverable struct {
 	Worktree    string
 	Grounds     []taskDeliverableGround
 	Attachments json.RawMessage
+	// Kind / ArtifactsDir are the DECLARED DELIVERABLE SHAPE's two fields
+	// (TaskDeliverableSpec.Kind / .ArtifactsDir). They are carried by the
+	// parser and the rebuild for the reason the comment above gives about
+	// Grounds, and the reason is MEASURED rather than theoretical: before they
+	// were carried, every ordinary stamp (the branch backfill at claim time,
+	// the worktree stamp, a grounds append) rebuilt the blob from a parse and
+	// SILENTLY DROPPED the declaration — a row submitted with
+	// `--kind artifacts` became a git-shaped row the moment a run claimed it,
+	// and its delivery proof then measured a commit it was never going to
+	// make (Rule 15: a loss nobody can see). A field the parser returns is a
+	// field no writer can erase by not knowing about it.
+	Kind         string
+	ArtifactsDir string
 }
 
 // taskDeliverableParse splits a deliverable blob into its fields (lenient: every
@@ -462,17 +475,20 @@ func taskDeliverableParse(raw string) taskDeliverable {
 		return d
 	}
 	var wire struct {
-		Repo        string                  `json:"repo"`
-		Branch      string                  `json:"branch"`
-		Worktree    string                  `json:"worktree"`
-		Grounds     []taskDeliverableGround `json:"grounds"`
-		Attachments json.RawMessage         `json:"attachments"`
+		Repo         string                  `json:"repo"`
+		Branch       string                  `json:"branch"`
+		Worktree     string                  `json:"worktree"`
+		Grounds      []taskDeliverableGround `json:"grounds"`
+		Attachments  json.RawMessage         `json:"attachments"`
+		Kind         string                  `json:"kind"`
+		ArtifactsDir string                  `json:"artifacts_dir"`
 	}
 	if err := json.Unmarshal([]byte(raw), &wire); err != nil {
 		return taskDeliverable{}
 	}
 	d.Repo, d.Branch, d.Worktree = wire.Repo, wire.Branch, wire.Worktree
 	d.Grounds, d.Attachments = wire.Grounds, wire.Attachments
+	d.Kind, d.ArtifactsDir = strings.TrimSpace(wire.Kind), strings.TrimSpace(wire.ArtifactsDir)
 	return d
 }
 
@@ -513,6 +529,12 @@ func taskDeliverableRebuild(d taskDeliverable) string {
 	}
 	if d.Worktree != "" {
 		out["worktree"] = d.Worktree
+	}
+	if kind := strings.TrimSpace(d.Kind); kind != "" {
+		out["kind"] = kind
+	}
+	if dir := strings.TrimSpace(d.ArtifactsDir); dir != "" {
+		out["artifacts_dir"] = dir
 	}
 	if grounds := taskDeliverableGroundsJSON(d.Grounds); len(grounds) > 0 {
 		out["grounds"] = grounds

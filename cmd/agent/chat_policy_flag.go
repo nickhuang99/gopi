@@ -74,12 +74,12 @@ func chatPolicyStartupLine(rules *chatpolicy.Policy, rulesPath string, resolved 
 	case rulesPath != "" && rules != nil:
 		rulesPart = fmt.Sprintf("%d rules from %s", rules.Len(), rulesPath)
 		if !rules.Fenced {
-			rulesPart += " (no ```" + "chat-policy fence — the posture answers every command)"
+			rulesPart += " (no ```" + "chat-policy fence — nothing narrows the fence)"
 		}
 	case rulesPath != "" && rules == nil:
 		rulesPart = fmt.Sprintf("0 rules, %s could not be read", rulesPath)
 	}
-	return fmt.Sprintf("[gopi] chat: policy posture %q (from %s) — %s; the rule table and the posture are FROZEN into the write boundary for this run",
+	return fmt.Sprintf("[gopi] chat: policy posture %q (from %s) — %s; the rule table and the posture are FROZEN for this run and REPORTED, never enforced (2026-12-07 ruling)",
 		resolved.Posture.String(), resolved.Posture.Source(), rulesPart)
 }
 

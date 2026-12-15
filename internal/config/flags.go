@@ -458,6 +458,10 @@ func applyFlag(cfg *Config, flag, value string) error {
 		return setInt(&cfg.BashTimeoutSec, flag, value)
 	case "bash-idle":
 		return setInt(&cfg.BashIdleSec, flag, value)
+	case JobTermGraceFlagName:
+		return setInt(&cfg.JobTermGraceSec, flag, value)
+	case JobSweepFlagName:
+		return setInt(&cfg.JobSweepSec, flag, value)
 	case "timeout":
 		n, err := atoi(flag, value)
 		if err != nil {

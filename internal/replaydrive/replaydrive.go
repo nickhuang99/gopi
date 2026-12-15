@@ -53,6 +53,7 @@ import (
 	"time"
 
 	"github.com/nickhuang99/gopi/internal/deepseek"
+	"github.com/nickhuang99/gopi/internal/requestusage"
 	"github.com/nickhuang99/gopi/internal/sessionevent"
 )
 
@@ -181,6 +182,20 @@ type Recording struct {
 	// Responses is every response in REQUEST order, flattened across turns: it
 	// is the script the stub serves, indexed by the request number.
 	Responses [][]Step
+	// ResponseUsage is the USAGE the recording attributed to each model
+	// request, parallel to Responses (index i is the usage of the response the
+	// stub serves for request i). It exists because a replayed request used to
+	// be answered with a hard-coded `usage:{input_tokens:0,output_tokens:0}`
+	// frame, and the chat surface's status row reads the prompt-cache counters
+	// off exactly that frame through deepseek.CostTracker — so a replay showed
+	// NO cache read-out at all (see serveUsage's comment for the measurement).
+	//
+	// A request the recording cannot account for (a response after the last
+	// `request` row, and every request past the script) gets the ZERO value,
+	// which the client treats as an ABSENCE rather than a measurement of zero
+	// (ClaudeUsage.TotalTokens() == 0 gates every accumulator). That is the
+	// honest answer: this recording holds no usage for that request.
+	ResponseUsage []deepseek.ClaudeUsage
 	// Results maps a tool_use id to the tool result the recording fed back.
 	// The value is the recorded content VERBATIM, header and trailing newline
 	// included: the replay's contract is that the model receives the same
@@ -236,6 +251,24 @@ type recordedRow struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
+	// The `request` row's four counters and the marker that says WHICH
+	// QUANTITY they carry (internal/requestusage). They are read here because
+	// the stub serves them back as the response's `usage`, which is where the
+	// chat surface's status row reads the prompt cache off (see
+	// Recording.ResponseUsage).
+	//
+	// THE DECODE IS DELIBERATELY THE LOG'S OWN KEYS, not a second vocabulary:
+	// these are the field names internal/gopilog writes, and the quantity
+	// question is answered by the SAME package the reader answers it with
+	// (requestusage.Classify / Deltas), so a replayed row cannot be read under
+	// a different rule than a `gopi session stats` row.
+	PromptTokens     int    `json:"prompt_tokens"`
+	CacheHit         int    `json:"cache_hit"`
+	CacheMiss        int    `json:"cache_miss"`
+	CompletionTokens int    `json:"completion_tokens"`
+	TaggedUsage      bool   `json:"tagged_usage"`
+	UsageBase        string `json:"usage_base"`
+	UsageSegment     *int   `json:"usage_segment"`
 }
 
 // LoadRecording parses a session JSONL into a Recording.
@@ -289,10 +322,35 @@ func LoadRecording(path string) (*Recording, error) {
 		return nil, fmt.Errorf("read the recording %s: %w", path, err)
 	}
 	rec := &Recording{Path: path, Results: map[string]string{}}
+	// The `request` rows as the reader parses them (counters + the quantity
+	// each is to be read under + its run segment), so the stub can serve a
+	// request's OWN usage instead of a hard-coded zero — the defect this
+	// recording-side accumulator exists to remove (Recording.ResponseUsage).
+	var (
+		reqRows     []requestusage.Reading
+		reqBases    []requestusage.RequestUsageBase
+		reqBoundary []bool
+		reqSeg      []int
+		segIdx      int
+		segMark     bool
+	)
 	var cur []Step
-	flush := func() {
+	// reqServed records, per `request` row, whether that boundary actually
+	// produced a response. It is what keeps Recording.ResponseUsage and
+	// Recording.Responses parallel BY CONSTRUCTION rather than by assumption.
+	//
+	// WHY IT IS NEEDED (a latent misalignment, not a hypothetical): Responses
+	// gains one entry per flush() that had CONTENT, while the usage rows come one
+	// per `request` row. A request row whose response carried no assistant
+	// content (a truncated or hand-edited log, a round that produced only a
+	// stop) would leave a usage entry with no response, and from that point on
+	// EVERY later request would be served the PREVIOUS response's counters — a
+	// silently WRONG read-out, which is worse than the absent one this change
+	// exists to remove.
+	var reqServed []bool
+	flush := func() (served bool) {
 		if len(cur) == 0 {
-			return
+			return false
 		}
 		rec.Responses = append(rec.Responses, cur)
 		if len(rec.Turns) == 0 {
@@ -305,6 +363,7 @@ func LoadRecording(path string) (*Recording, error) {
 		last := &rec.Turns[len(rec.Turns)-1]
 		last.Responses = append(last.Responses, cur)
 		cur = nil
+		return true
 	}
 	for i, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
@@ -326,7 +385,36 @@ func LoadRecording(path string) (*Recording, error) {
 		// request — the agent looped 40 rounds against a recording that holds
 		// five separate answers.
 		if row.Type == rowTypeRequest {
-			flush()
+			// THE USAGE THIS REQUEST COST, kept beside the boundary itself: a
+			// `request` row IS the boundary, and it also carries the four
+			// counters the stub now serves back as the response's `usage`
+			// (Recording.ResponseUsage). Both facts live on one row, so they
+			// are read on one branch.
+			reqRows = append(reqRows, requestusage.Reading{
+				Prompt:     row.PromptTokens,
+				CacheHit:   row.CacheHit,
+				CacheMiss:  row.CacheMiss,
+				Completion: row.CompletionTokens,
+			})
+			base := requestusage.BaseUnknown
+			if row.TaggedUsage {
+				base = requestusage.RequestUsageBase(row.UsageBase)
+			}
+			reqBases = append(reqBases, base)
+			reqBoundary = append(reqBoundary, segMark)
+			reqSeg = append(reqSeg, segIdx)
+			segMark = false
+			reqServed = append(reqServed, flush())
+			continue
+		}
+		// A RUN SEGMENT OPENS at `session_start`: a resumed run's CostTracker
+		// restarts at zero, so a cumulative reading is comparable only WITHIN
+		// one segment (the same accounting internal/gopilog's fold performs).
+		if row.Type == sessionevent.EventTypeSessionStart {
+			if len(reqRows) > 0 {
+				segIdx++
+			}
+			segMark = true
 			continue
 		}
 		if row.Message == nil {
@@ -419,7 +507,84 @@ func LoadRecording(path string) (*Recording, error) {
 	if len(rec.Turns) == 0 {
 		return nil, fmt.Errorf("%s has no operator turn that a model response follows — a replay needs at least one turn to type", path)
 	}
+	rec.ResponseUsage = recordingResponseUsage(reqRows, reqBases, reqBoundary, reqSeg, reqServed, len(rec.Responses))
 	return rec, nil
+}
+
+// recordingResponseUsage turns the recording's `request` rows into the usage the
+// stub serves back, ONE entry per RESPONSE (parallel to Recording.Responses).
+//
+// THE DEFECT IT REMOVES, measured on a slice of session
+// 1c42c121-e1f4-447d-942d-9e0cabe833f1 (`gopi chat --replay`, 160 cols). The
+// PRE-fix status row was, verbatim:
+//
+//	deepseek-flash ·  turn1   ·  no tool  ·  ctx72k/200k≈   6s · sent
+//
+// and the post-fix row is:
+//
+//	deepseek-flash ·  turn1   ·  no tool  ·  ctx71k/200k≡ ·↑8k↓63kΣ11.9%Δ12%  6s · sent
+//
+// So what was missing is the WHOLE cache reading — the ↑↓ pair, Σ AND Δ — not
+// just a rate. The context reading (ctx72k/200k) was there all along, which is
+// how the report of it first reached us as "missing context sum": the two
+// read-outs sit in adjacent sub-cells and only one of them was blank.
+//
+// THE COUNTERS WERE NEVER MISSING FROM THE LOG: 918 `request` rows of that
+// recording carry `cache_hit` / `cache_miss` with the quantity marker, and
+// 98179968 / (98179968 + 1039354) = 98.95% reproduces the operator's own Σ98.8%.
+// What was missing was the WIRE FACT: the stub answered every request with
+// `usage:{input_tokens:0,output_tokens:0}`, and the chat surface reads the cache
+// counters off exactly that frame (deepseek.CostTracker.AddClaudeUsage, fed by
+// loop.go's message_delta case), so the live path's counters stayed at zero.
+// A zero counter is not DRAWN as a zero (`statusCachePairExpr` returns "" when
+// both sides are 0), which is why the symptom was an ABSENT reading rather than
+// a wrong one.
+//
+// THE QUANTITY IS THE READER'S RULE, not a new one (Rule 14): a chat log's rows
+// are the writer's RUNNING TOTALS, so they are folded through
+// requestusage.Deltas exactly as `gopi session stats` folds them, and each
+// response gets its OWN increment. Reading them as increments directly (the
+// sum-the-column mistake epic 01a195b0 removed) would put the session's whole
+// history on every single request.
+//
+// THE COUNTER MAP is the transport's own definition
+// (ClaudeUsage.PromptSideTokens = input + cache_creation + cache_read): the
+// miss side is the fresh input (cache_creation is 0 on this endpoint) and the
+// hit side is the cache read, so PromptSideTokens of the reconstructed usage
+// equals the recorded prompt count. Completion is the output side.
+//
+// `served` is one bool per request row (did that boundary produce a response?)
+// and `responses` is how many the recording ended up with. They exist so the
+// returned slice lines up with Recording.Responses EVEN WHEN a request row got
+// no response: dropping the unserved entries is the difference between an absent
+// reading and a silently SHIFTED one (see reqServed at the call site).
+func recordingResponseUsage(rows []requestusage.Reading, bases []requestusage.RequestUsageBase, boundary []bool, seg []int, served []bool, responses int) []deepseek.ClaudeUsage {
+	if len(rows) == 0 {
+		return nil
+	}
+	tagged := make([]requestusage.Tagged, len(rows))
+	for i := range rows {
+		tagged[i] = requestusage.Tagged{Reading: rows[i], Base: bases[i], Seg: seg[i]}
+	}
+	deltas, _ := requestusage.Deltas(tagged)
+	out := make([]deepseek.ClaudeUsage, 0, len(deltas))
+	for i, d := range deltas {
+		if i < len(served) && !served[i] {
+			continue
+		}
+		// A counter that went backwards inside a segment (a hand-edited or
+		// foreign log) is clamped rather than served as a negative: the wire has
+		// no meaning for it and the client accumulates what it is given.
+		out = append(out, deepseek.ClaudeUsage{
+			InputTokens:          max(d.CacheMiss, 0),
+			OutputTokens:         max(d.Completion, 0),
+			CacheReadInputTokens: max(d.CacheHit, 0),
+		})
+	}
+	if len(out) > responses {
+		out = out[:responses]
+	}
+	return out
 }
 
 // parseAssistant decodes one assistant row's content into steps, dropping
@@ -714,9 +879,24 @@ func (s *Stub) handle(w http.ResponseWriter, r *http.Request) {
 		notice := s.noticeWriter()
 		fmt.Fprintf(notice, "[gopi replay] the script is exhausted: request %d is served as the tail (the last recorded answer's text, no tool calls)\n", idx+2)
 	}
+	// THE USAGE THE RECORDING RECORDED FOR THIS REQUEST (Recording.ResponseUsage).
+	// It used to be a hard-coded zero on both frames below, which is why a replay
+	// showed no cache read-out at all: the chat surface's status row reads the
+	// prompt-cache counters off this usage, so a zeroed frame left the live
+	// path's CostTracker empty and `statusCachePairExpr` drew nothing.
+	//
+	// A REQUEST PAST THE SCRIPT GETS NO USAGE, and that is a statement rather
+	// than a guess: the recording holds no reading for an event it never made,
+	// and doubling the tail response's own counters would inflate every
+	// accumulated total on the row (`deepseek.CostTracker` only adds).
+	usage := deepseek.ClaudeUsage{}
+	if !over && idx < len(s.rec.ResponseUsage) {
+		usage = s.rec.ResponseUsage[idx]
+	}
+	usageJSON := usageFrameJSON(usage)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
-	writeClaudeSSE(w, "message_start", `{"type":"message_start","message":{"id":"replay-1","usage":{"input_tokens":0,"output_tokens":0}}}`)
+	writeClaudeSSE(w, "message_start", `{"type":"message_start","message":{"id":"replay-1","usage":`+usageJSON+`}}`)
 	flush(w)
 	block := 0
 	for _, step := range resp {
@@ -733,9 +913,23 @@ func (s *Stub) handle(w http.ResponseWriter, r *http.Request) {
 	if len(resp) > 0 && resp[len(resp)-1].Kind == blockTypeToolUse {
 		stop = "tool_use"
 	}
-	writeClaudeSSE(w, "message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":"%s","stop_sequence":null},"usage":{"input_tokens":0,"output_tokens":0}}`, stop))
+	writeClaudeSSE(w, "message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":"%s","stop_sequence":null},"usage":%s}`, stop, usageJSON))
 	writeClaudeSSE(w, "message_stop", `{"type":"message_stop"}`)
 	flush(w)
+}
+
+// usageFrameJSON renders a usage record as the JSON object both the
+// message_start and message_delta frames carry. The keys are the TRANSPORT's
+// own (deepseek.ClaudeUsage's json tags), and the two counters the client
+// accumulates the prompt cache from are ALWAYS present — `cache_read_input_tokens`
+// is `omitempty` on the type, so marshalling the struct directly would DROP a
+// zero hit count, and a reader then cannot tell "the cache served nothing" from
+// "this frame said nothing about the cache". Writing them explicitly is the
+// honest form: a replay's usage is a RECORDED measurement, so an absent reading
+// and a zero reading are different facts and only the second one is claimed here.
+func usageFrameJSON(u deepseek.ClaudeUsage) string {
+	return fmt.Sprintf(`{"input_tokens":%d,"output_tokens":%d,"cache_creation_input_tokens":%d,"cache_read_input_tokens":%d}`,
+		u.InputTokens, u.OutputTokens, u.CacheCreationInputTokens, u.CacheReadInputTokens)
 }
 
 // closingSteps is the tail a request beyond the script is served with: the last

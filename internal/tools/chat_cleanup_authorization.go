@@ -187,17 +187,3 @@ func chatClauseHasWord(clause []string, word string) bool {
 	}
 	return false
 }
-
-// chatCleanupApplyRefusal renders the refusal for a cleanup face's destructive
-// half when this turn's message did not authorize it. It names the face, the
-// reason the gate exists, the PLAN it can run instead, and the words that open
-// the gate — so the model's next move is a sentence to the operator rather than a
-// retry.
-func chatCleanupApplyRefusal(face string) string {
-	return chatWriteBoundaryRefusalMarker + " (`" + face + " " + ChatTaskApplyFlag + "`): the destructive " +
-		"half of this face REMOVES a run's worktree and deletes its branch, and a chat may run it only when the " +
-		"OPERATOR asked for cleanup in THIS turn's own message — the authorization is that message, never a stored " +
-		"switch, so it cannot be left open.\nDO THIS INSTEAD: run the face WITHOUT `" + ChatTaskApplyFlag + "` — a " +
-		"bare run is a PLAN that reports what it would reclaim and removes nothing — then show the operator the plan " +
-		"and ask whether to apply it (their next message saying so opens the gate for exactly that turn)."
-}

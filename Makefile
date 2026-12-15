@@ -1,9 +1,24 @@
 # GoPi build configuration
 # Static linking is required: CGO_ENABLED=0 produces a zero-dependency binary.
 
-.PHONY: all build test test-all test-budget test-heavy test-e2e flake-catch fmt vet clean install man man-check path-check
+.PHONY: all build test help test-all test-budget test-heavy test-e2e flake-catch fmt vet clean install man man-check path-check
 
 all: build
+
+# THE ENTRY POINT A READER TYPES WHEN THEY DO NOT KNOW WHAT TO TYPE. `make test`
+# is the cheap default (it tests what the diff touched, and skips the heavy set);
+# the whole module and the heavy set are reachable ONLY through the two named
+# targets below. Both facts are stated here, in one place, because a named door
+# nobody is told about is not a door — and the rule that keeps this true is
+# internal/standards/smoke_path_gate_test.go, whose Makefile arm reads THIS file
+# (so this text and the gate cannot drift apart).
+help:
+	@echo 'make test        # DEFAULT: the packages your diff touched, heavy set skipped'
+	@echo 'make test-budget PKGS=<pkgs>   # the same smoke run, narrowed to an explicit list'
+	@echo 'make test-all    # OPT-IN: the WHOLE module (slow — not the default path)'
+	@echo 'make test-heavy  # OPT-IN: the heavy set (Rule 27 — deliberate, off-peak)'
+	@echo 'make flake-catch # OPT-IN: order/determinism flake hunt by repetition'
+	@echo 'make build       # the one binary: bin/gopi'
 
 # ONE BINARY (Rule 35). `cmd/agent/` is the only main package in the tree: the
 # two programs that used to be built beside it — ledger-window and
@@ -110,14 +125,14 @@ $(if $(strip $(VERSION_TAG)),,$(warning make: this directory is not a git checko
 # --- the MODULE this tree is (the `-X` operand's first half) ------------------
 #
 # THE MODULE PATH IS ASKED FOR, NOT TYPED. It used to be spelled
-# `github.com/nick/gopi` inside both `-X` operands, and that spelling is invisible
+# `github.com/nickhuang99/gopi` inside both `-X` operands, and that spelling is invisible
 # at every surface that could catch it: the Go linker validates NEITHER half of an
 # `-X importpath.name` operand, so in a tree whose go.mod says something else the
 # operand names a package that does not exist, is DROPPED IN SILENCE, and the build
 # exits 0 with empty stderr. Measured 2026-11-29 on the export repo
 # (module github.com/nickhuang99/gopi) with this very file copied in verbatim:
 #
-#	$ make build                      # CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/nick/gopi/…" …
+#	$ make build                      # CGO_ENABLED=0 go build -trimpath -ldflags "-X github.com/nickhuang99/gopi/…" …
 #	exit=0, zero error/warning lines
 #	$ strings bin/gopi | grep -c "$HOME"        → 0      ← -trimpath worked
 #	$ strings bin/gopi | grep -c v0.5.3-40-gfdfd7bc → 0  ← the stamp never landed
@@ -391,7 +406,7 @@ install: build
 # the render leg is guarded by `command -v` and SKIPS LOUDLY, naming what it
 # skipped and pointing at `make man-check`, when the renderer is missing
 # (Rule 15: a missing renderer must not read as "the whole man pipeline is
-# broken"). Measured 2026-10-14 (zbook): `make man` used to die with exit 127 at
+# broken"). Measured 2026-10-14 (peer1): `make man` used to die with exit 127 at
 # the render leg — `/bin/sh: 1: pandoc: not found` — after the source step above
 # it had already succeeded, printed no hint at all, and this comment asserted the
 # opposite: that pandoc was "already on the host". Only the .1 artifacts under

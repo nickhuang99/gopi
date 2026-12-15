@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nickhuang99/gopi/internal/config"
 	"github.com/nickhuang99/gopi/internal/procname"
 	"github.com/nickhuang99/gopi/internal/scratch"
 )
@@ -157,7 +158,59 @@ var RejectDangerous = true
 // (Rule 2: single source of truth for the escape hatch). When true, dangerous
 // commands are allowed regardless of the cwd whitelist. The scheduler that
 // drives the agent sets it explicitly for legitimate cleanup scenarios.
+//
+// IT IS NO LONGER THE ANSWER THE GUARDS READ — dangerousEscapeOpen is, and it
+// consults this flag first so an operator's own launch-time export keeps
+// working exactly as before. WHY (measured defect, 2026-12-09): the settings
+// document's `allow_dangerous` key reaches the process as GOPI_ALLOW_DANGEROUS
+// through config.ApplyEnv, which main() calls AFTER this package's init() has
+// already run — and nothing read the variable again, so that channel set a
+// value the guard chain never saw. Every refusal sentence in this package
+// advertises "settings.json's allow_dangerous key … reaches the GOPI PROCESS
+// ITSELF", so the inert channel was a documented route that did not work
+// (Rule 15: a route the text promises and the code drops is the worst shape of
+// silent failure).
 var escapeDangerous bool
+
+// DangerousEscapeEnvName is the ONE spelling of the escape hatch's environment
+// variable (Rule 1/13). Exported because the test that pins the settings channel
+// must set the SAME name the reader consumes — a test spelling it again would be
+// the second definition this rule forbids.
+const DangerousEscapeEnvName = "GOPI_ALLOW_DANGEROUS"
+
+// dangerousEscapeOpen reports whether the operator deliberately opened the whole
+// guard chain. It is the ONE predicate every face reads (Rule 14): the package
+// flag above (set by init from gopi's own launch environment) OR the variable as
+// it stands NOW — which is how a settings.json key, a CLI flag or an exported
+// value reaches the chain whichever moment it was published.
+func dangerousEscapeOpen() bool {
+	if escapeDangerous {
+		return true
+	}
+	// A value PRESENT but falsey CLOSES the hatch: that is what an explicit
+	// `--allow-dangerous=false` publishes ("off"), and a non-empty check would
+	// read it as ENABLED.
+	if v := strings.TrimSpace(os.Getenv(DangerousEscapeEnvName)); v != "" {
+		return dangerousEscapeValue(v)
+	}
+	// Nothing in the environment: fall to the settings DOCUMENT, resolved once
+	// per process (allow_dangerous_wiring.go). This is the arm the faces that
+	// never run the run-path resolution need — `gopi worker` exits from the
+	// dispatch chain BEFORE resolveRunConfig, so config.ApplyEnv never publishes
+	// the key into its environment and an env-only reader leaves the document
+	// inert exactly where a run is most likely to need it.
+	return allowDangerousResolved()
+}
+
+// dangerousEscapeValue is the hatch's spelling test: exactly "1" opens it, and
+// any other value keeps the guards on (the value only ever switches them
+// ON→OFF, which is the semantic the flag has always had).
+func dangerousEscapeValue(raw string) bool {
+	return raw == dangerousEscapeOnValue
+}
+
+// dangerousEscapeOnValue is the one value that opens the hatch.
+const dangerousEscapeOnValue = "1"
 
 // bashDefaultLocale is the locale pinned onto every bash child process. "C"
 // keeps coreutils output byte-stable across hosts (English diagnostics,
@@ -196,7 +249,7 @@ func bashChildEnv() []string {
 func init() {
 	// GOPI_ALLOW_DANGEROUS=1 escapes the dangerous-command guard entirely. The
 	// value only ever switches the guard ON→OFF (any non-"1" value keeps it on).
-	if v := os.Getenv("GOPI_ALLOW_DANGEROUS"); v == "1" {
+	if dangerousEscapeValue(os.Getenv(DangerousEscapeEnvName)) {
 		escapeDangerous = true
 	}
 }
@@ -434,8 +487,26 @@ func bashInDirCtx(ctx context.Context, command string, workdir string, absTimeou
 		}
 	}
 
-	// 2. Reject dangerous patterns unless the escape hatch is open.
-	if RejectDangerous && !escapeDangerous {
+	// 2. The operator's own allow/deny command policy decides whether the guard
+	//    chain below judges this command AT ALL (settings `command_guard`, see
+	//    command_guard_policy.go). It is consulted ONCE, here, before any guard:
+	//    `deny` wins outright, an allow bypass needs EVERY clause to match, and
+	//    a hit is announced on stderr so the tool never silently runs something
+	//    the guards did not judge. With no policy configured (the default) this
+	//    resolves to nothing and every guard below sees exactly the command it
+	//    saw before the policy existed. GOPI_ALLOW_DANGEROUS is unchanged: it
+	//    still opens the whole chain, and it is not what this policy replaces.
+	guardChainOn := RejectDangerous && !dangerousEscapeOpen()
+	if guardChainOn {
+		policy := config.ResolveCommandGuardPolicy()
+		if entry, admitted := commandGuardBypass(command, workdir, policy); admitted {
+			commandGuardReport(entry, policy)
+			guardChainOn = false
+		}
+	}
+
+	// 2a. Reject dangerous patterns unless the escape hatch is open.
+	if guardChainOn {
 		if reason := rejectDangerous(command, workdir); reason != "" {
 			return "", fmt.Errorf("dangerous command rejected: %s", reason)
 		}
@@ -448,7 +519,7 @@ func bashInDirCtx(ctx context.Context, command string, workdir string, absTimeou
 	//     recursive delete/chown/mount/dd of a path outside every declared
 	//     root). It shares the escape hatch, because an operator who opens
 	//     GOPI_ALLOW_DANGEROUS is deliberately taking the blast radius.
-	if RejectDangerous && !escapeDangerous {
+	if guardChainOn {
 		if reason := rejectOutsideDeclaredRoots(command, workdir); reason != "" {
 			return "", fmt.Errorf("dangerous command rejected: %s", reason)
 		}
@@ -461,7 +532,7 @@ func bashInDirCtx(ctx context.Context, command string, workdir string, absTimeou
 	//     `UU` over files this branch owns. It shares the escape hatch, and a
 	//     single-worktree repo (the ordinary local stash) is never refused.
 	//     See shared_stash_guard.go for the measured incident family.
-	if RejectDangerous && !escapeDangerous {
+	if guardChainOn {
 		if reason := guardSharedStash(command, workdir); reason != "" {
 			return "", fmt.Errorf("dangerous command rejected: %s", reason)
 		}
@@ -484,7 +555,7 @@ func bashInDirCtx(ctx context.Context, command string, workdir string, absTimeou
 	//     escape hatch, and a single-worktree repo is never refused. See
 	//     shared_integration_ref_guard.go for the measured incident and the
 	//     full census table.
-	if RejectDangerous && !escapeDangerous {
+	if guardChainOn {
 		if reason := guardSharedIntegrationRef(command, workdir); reason != "" {
 			return "", fmt.Errorf("dangerous command rejected: %s", reason)
 		}
@@ -501,7 +572,7 @@ func bashInDirCtx(ctx context.Context, command string, workdir string, absTimeou
 	//     logged command — see git_publish_target_guard.go. It shares the escape
 	//     hatch, and a worktree ground / a command with no announced ground is
 	//     never refused.
-	if RejectDangerous && !escapeDangerous {
+	if guardChainOn {
 		if reason := guardCloneGroundPublishTarget(command, workdir); reason != "" {
 			return "", fmt.Errorf("dangerous command rejected: %s", reason)
 		}
@@ -520,8 +591,24 @@ func bashInDirCtx(ctx context.Context, command string, workdir string, absTimeou
 	//     process with no announced ground / a creation inside its own ground /
 	//     an undeclared directory is never refused. See
 	//     clone_ground_branch_create_guard.go.
-	if RejectDangerous && !escapeDangerous {
+	if guardChainOn {
 		if reason := guardCloneGroundBranchCreate(command, workdir); reason != "" {
+			return "", fmt.Errorf("dangerous command rejected: %s", reason)
+		}
+	}
+
+	// 2e-ter. FOREIGN-GROUND write guard (measured 2026-11-25, row 01a21040): the
+	//     three guards above all speak about a DECLARED shared checkout (a settings
+	//     `repos` entry) or about a ref destination, so none of them can see the
+	//     population this one is for — another RUN's clone ground under the declared
+	//     workspace root. Run 01a21001-a3df `cd`-ed into run 01a21001-6149's ground,
+	//     wrote 4 files and committed there, and every guard answered "not judged".
+	//     This one binds the writable ground to the one the runner announced
+	//     (GOPI_RUN_GROUND) and refuses by name, naming the owning task id. Reading
+	//     another ground stays legal (Rule 29's read-only inspection). It shares the
+	//     escape hatch. See foreign_ground_write_guard.go.
+	if guardChainOn {
+		if reason := foreignGroundBashRefusal(command, workdir); reason != "" {
 			return "", fmt.Errorf("dangerous command rejected: %s", reason)
 		}
 	}
@@ -620,7 +707,7 @@ func bashInDirCtx(ctx context.Context, command string, workdir string, absTimeou
 	// stdout/stderr pipe write-ends: killing only bash leaves the pipes
 	// open forever, so the read goroutines below never see EOF and
 	// bash() deadlocks (bug011 — production hang of 2.5+ hours).
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = childGroupSysProcAttr()
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -1003,7 +1090,7 @@ func killChildTree(pid int) {
 	if pid <= 0 {
 		return
 	}
-	if pgid, err := syscall.Getpgid(pid); err == nil && pgid == pid && !killChildTreeGroupIsTheCallers(pgid) {
+	if pgid, err := processGroupID(pid); err == nil && pgid == pid && !killChildTreeGroupIsTheCallers(pgid) {
 		// THE INCARNATION IS READ ON THE SAME SIDE OF THE DECISION AS THE GROUP
 		// ID, so the two readings describe ONE process rather than two moments
 		// of a number. A pgid names its leader's PID, so "the group led by 4242"
@@ -1023,9 +1110,9 @@ func killChildTree(pid int) {
 	// child directly, and its descendants one by one from the live process
 	// table.
 	descendants := bashDescendantPIDs(pid)
-	_ = syscall.Kill(pid, syscall.SIGKILL) //stylegate:ignore killing the child we started; ESRCH is the expected error
+	_ = killPID(pid, syscall.SIGKILL) //stylegate:ignore killing the child we started; ESRCH is the expected error
 	for _, d := range descendants {
-		_ = syscall.Kill(d, syscall.SIGKILL) //stylegate:ignore best-effort descendant; ESRCH is the expected error
+		_ = killPID(d, syscall.SIGKILL) //stylegate:ignore best-effort descendant; ESRCH is the expected error
 	}
 }
 
@@ -1040,7 +1127,7 @@ func killChildTree(pid int) {
 // pid, so "the child leads my group" is contradictory). The test therefore
 // lowers the measurement to the child's own group and asks whether the guard
 // refuses — the geometry a real chat hits is the same one, measured earlier.
-var killChildTreeGroupOf = syscall.Getpgrp
+var killChildTreeGroupOf = callerProcessGroupID
 
 // killChildTreeGroupSignal addresses a whole process group. A var for the same
 // reason as killChildTreeGroupOf: the REFUSAL is what has to be observable, and
@@ -1048,7 +1135,7 @@ var killChildTreeGroupOf = syscall.Getpgrp
 // addressed (both branches end with the child dead, so the outcome alone cannot
 // tell them apart).
 var killChildTreeGroupSignal = func(pgid int, sig syscall.Signal) {
-	_ = syscall.Kill(-pgid, sig) //stylegate:ignore the group was measured as the child's own AND not the caller's; ESRCH is the expected error
+	_ = killGroup(pgid, sig) //stylegate:ignore the group was measured as the child's own AND not the caller's; ESRCH is the expected error
 }
 
 // killChildTreeGroupStillTheChilds RE-VERIFIES the group id immediately before
@@ -1107,7 +1194,7 @@ var killChildTreeGroupStillTheChilds = func(pid, pgid int, incarnation string) b
 		return false
 	}
 	// The child must still lead the group the caller is about to address.
-	now, err := syscall.Getpgid(pid)
+	now, err := processGroupID(pid)
 	if err != nil || now != pgid {
 		return false
 	}
@@ -1117,7 +1204,7 @@ var killChildTreeGroupStillTheChilds = func(pid, pgid int, incarnation string) b
 	if live, ok := killChildTreeGroupStartTicks(pid); !ok || live != incarnation {
 		return false
 	}
-	return syscall.Kill(pid, 0) == nil
+	return probeProcess(pid) == nil
 }
 
 // killChildTreeGroupStartTicks reads a process's incarnation (stat field 22) —

@@ -307,6 +307,18 @@ const (
 	// its own word because it is neither an EOF nor a signal — the run ended
 	// cleanly and on purpose, and calling it "quit" would erase which key it was.
 	SessionEndReasonInterrupt = "interrupt"
+	// SessionEndReasonRecordUnwritable is the DAMAGE-CONTROL ending
+	// (internal/agent's record_stop.go): the session record stopped accepting
+	// writes — a full disk, a read-only mount, a descriptor that will never take
+	// another byte — so the run stopped instead of reasoning without the evidence
+	// that makes its output readable afterwards. It is `run_failed`'s sibling and
+	// deliberately NOT the same word: `run_failed` says the WORK went wrong and
+	// the next turn may succeed, while this says the RECORD is gone and no later
+	// turn in this process can be trusted. A carrier that reads the two as one
+	// would keep a session alive exactly when it must not (the chat REPL's
+	// continue-after-a-failed-turn rule, bug 01a0d513, is right for the first and
+	// wrong for the second).
+	SessionEndReasonRecordUnwritable = "record_unwritable"
 	// SessionEndReasonUnknown is what an unstated cause is recorded AS. It is
 	// deliberately visible: a run that ends and cannot say why is the worst
 	// outcome, and a record that admits it is strictly better than one that

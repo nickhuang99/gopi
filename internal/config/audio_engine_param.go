@@ -460,6 +460,10 @@ func ResolveAudioStreaming(cfg *Config) AudioStreamingParams {
 // channels. Adding one is a rule-change, not a gap (Rule 35: no new surface
 // without an observed failure it fixes).
 //
+// THE CREDENTIAL FALLS BACK TO THE SIBLING BLOCK, when this block states
+// neither half — see ResolveAudioSaucWithOrigin below for what "neither half"
+// means, why it is safe, and what it announces.
+//
 // WHERE THE CREDENTIAL ITSELF COMES FROM IS NOT DECIDED HERE. This function
 // answers "what do the settings document and the environment say" — the rungs
 // above the FILE. Which of {an explicitly named file, this pair, the legacy
@@ -468,13 +472,156 @@ func ResolveAudioStreaming(cfg *Config) AudioStreamingParams {
 // decision needs the CLI's flag rung and the one key-FILE knob, neither of
 // which exists at this layer.
 func ResolveAudioSauc(cfg *Config) AudioSaucParams {
+	p, _ := ResolveAudioSaucWithOrigin(cfg)
+	return p
+}
+
+// AudioSaucCredentialOrigin names WHERE a resolved v3 credential pair came
+// from. It is a typed value rather than a bare string because two surfaces
+// quote it — the CLI's start line / privacy notice and the migration-style
+// note — and a second spelling of "inherited" at one call site is how two
+// sentences come to describe different origins for one pair (Rule 1/13/14).
+type AudioSaucCredentialOrigin struct {
+	// AppIDBlock / TokenBlock name the block whose value answered for that half
+	// (AudioEngineSauc or AudioEngineStreaming). Empty when the half was not
+	// answered from a block at all — the environment supplied it, or it is
+	// missing.
+	AppIDBlock string
+	TokenBlock string
+}
+
+// Inherited reports whether AT LEAST ONE half came from the sibling
+// `streaming` block rather than from `sauc` own block.
+func (o AudioSaucCredentialOrigin) Inherited() bool {
+	return o.AppIDBlock == AudioEngineStreaming || o.TokenBlock == AudioEngineStreaming
+}
+
+// InheritedNote is the announcement a run owes when the pair it is about to use
+// came out of the `streaming` block: WHICH path supplied it, WHICH path owns it
+// for this engine, and the fact that writing the second path makes the first
+// irrelevant. "" when nothing was inherited.
+//
+// IT NAMES PATHS AND NEVER VALUES. The credential is the one thing a message
+// may not carry, and this sentence is printed on the path that reads it.
+//
+// WHY AN ANNOUNCEMENT AND NOT SILENCE: an inherited pair is exactly the class
+// of fallback Rule 15 exists for — an operator who configured the v2 channel
+// months ago must learn that the v3 channel is now running on that pair (and
+// where the engine-specific copy belongs), not discover it by accident.
+func (o AudioSaucCredentialOrigin) InheritedNote() string {
+	if !o.Inherited() {
+		return ""
+	}
+	var blocks, blocksTo []string
+	if o.AppIDBlock == AudioEngineStreaming {
+		blocks = append(blocks, AudioParamSettingsPath(AudioEngineStreaming, AudioParamKeyAppID))
+		blocksTo = append(blocksTo, AudioParamSettingsPath(AudioEngineSauc, AudioParamKeyAppID))
+	}
+	if o.TokenBlock == AudioEngineStreaming {
+		blocks = append(blocks, AudioParamSettingsPath(AudioEngineStreaming, AudioParamKeyToken))
+		blocksTo = append(blocksTo, AudioParamSettingsPath(AudioEngineSauc, AudioParamKeyToken))
+	}
+	// The subject is deliberately the JOINED PAIR ("…app_id and …token") because
+	// the pair is inherited as a unit; the copula is "were" for the same reason
+	// (a message that says "was" over two paths reads as a typo and makes the
+	// reader doubt the sentence's substance).
+	return fmt.Sprintf("[voice] %s credential inherited from the sibling %s block: %s were empty here, so %s "+
+		"answered. That value is used as it is; this engine's own block always wins once written, so copy it to %s "+
+		"to move the credential with this engine",
+		AudioEngineSauc, AudioEngineStreaming,
+		strings.Join(blocksTo, " and "), strings.Join(blocks, " and "),
+		strings.Join(blocksTo, " and "))
+}
+
+// ResolveAudioSaucWithOrigin is ResolveAudioSauc's own body, plus the answer to
+// the origin question every caller that PRINTS needs — the same pair of answers
+// from ONE resolution (Rule 2: the value a run uses and the origin it reports
+// cannot come from two reads that disagree).
+//
+// THE PRECEDENCE, once:
+//
+//	$GOPI_AUDIO_APP_ID/$GOPI_AUDIO_TOKEN (then the pre-rename names)
+//	  > audio_engine_param.sauc.app_id/.token
+//	  > audio_engine_param.streaming.app_id/.token
+//
+// WHY THE SIBLING BLOCK IS A RUNG AND NOT A SEPARATE MECHANISM. The two blocks
+// are two TRANSPORTS of ONE vendor's credential — the same account's
+// application id and access token, which is why the ENVIRONMENT channel has
+// always been shared between them (AudioAppIDEnv serves both, above). A settings
+// document that stated the pair once, for the block the operator migrated first,
+// therefore answered on one channel and not the other, and the asymmetry was
+// invisible: `voice_input --engine sauc` on such a host fell past the pair it
+// could see and landed on the VENDOR'S OWN FILE (~/.doubao/v2_voice.env) — an
+// outcome indistinguishable from "this engine was never configured". Measured
+// 2026-11-25 on this host: a document carrying only
+// audio_engine_param.streaming.{app_id,token} produced exactly that fallback.
+//
+// WHY IT IS SAFE (the argument, not an assumption):
+//   - Both blocks are THIS vendor's pair. `sauc` has no `cluster` and no
+//     `api_key` because its endpoint takes the same legacy console pair the
+//     streaming block stores, and the two env channels are already one pair —
+//     so the inheritance states about the FILE rung what the env rung has
+//     always done.
+//   - It fires ONLY when `sauc` states NEITHER half. A block that states half
+//     the pair, or both halves, resolves exactly as before, so a deployment
+//     running the v3 engine on its own credential cannot be moved by it.
+//   - The environment still outranks both blocks, for the same reason: an
+//     export is the most explicit channel there is.
+//   - It cannot produce a MIXED pair: `app_id` and `token` are inherited as a
+//     UNIT (see the sourceBlock half below), because half of one application
+//     and half of another authenticates as neither — the refusal the CLI's
+//     halfStated check already exists for.
+//   - The CLI's FILE rung is decided elsewhere and still outranks this pair
+//     (an explicitly named key file wins), so nothing here changes which
+//     channel wins.
+//
+// WHAT IT IS NOT: a general "fall back to another engine's settings" rule. It
+// names ONE sibling block, for ONE vendor, because those two blocks carry ONE
+// credential.
+func ResolveAudioSaucWithOrigin(cfg *Config) (AudioSaucParams, AudioSaucCredentialOrigin) {
 	var p AudioSaucParams
+	var origin AudioSaucCredentialOrigin
 	if cfg != nil {
 		p = cfg.AudioEngineParam.Sauc
+		if p.AppID != "" {
+			origin.AppIDBlock = AudioEngineSauc
+		}
+		if p.Token != "" {
+			origin.TokenBlock = AudioEngineSauc
+		}
 	}
+	// THE ENVIRONMENT RUNG RUNS FIRST, and the ORDER is load-bearing rather
+	// than cosmetic. Inhaling the sibling pair before this point could
+	// FABRICATE A MIXED CREDENTIAL: an operator who exports
+	// $GOPI_AUDIO_APP_ID for one account while the document carries the
+	// streaming block for another would have got an exported app_id paired
+	// with an inherited token — one application's id against another's token,
+	// authenticated as neither, and with no message, where today the CLI's
+	// half-stated refusal fires loudly. Inheriting AFTER the environment keeps
+	// every existing single-half configuration exactly as loud as it is now.
 	overEnv(&p.AppID, AudioAppIDEnv, DoubaoAppIDEnv)
 	overEnv(&p.Token, AudioTokenEnv, DoubaoTokenEnv)
-	return p
+	if os.Getenv(AudioAppIDEnv) != "" || os.Getenv(DoubaoAppIDEnv) != "" {
+		origin.AppIDBlock = ""
+	}
+	if os.Getenv(AudioTokenEnv) != "" || os.Getenv(DoubaoTokenEnv) != "" {
+		origin.TokenBlock = ""
+	}
+	// THE SIBLING RUNG, only when NOTHING has answered for either half.
+	if cfg != nil && p.AppID == "" && p.Token == "" {
+		// THE PAIR MOVES AS A UNIT. Inheritance is decided by the BLOCK, never
+		// half by half: an engine configured with one half of the pair is a
+		// half-stated credential (the CLI refuses it by name), and completing
+		// that half from the sibling block would hand the run a pair whose two
+		// halves belong to different applications — the exact failure the
+		// refusal exists to prevent.
+		sibling := cfg.AudioEngineParam.Streaming
+		if sibling.AppID != "" && sibling.Token != "" {
+			p.AppID, p.Token = sibling.AppID, sibling.Token
+			origin.AppIDBlock, origin.TokenBlock = AudioEngineStreaming, AudioEngineStreaming
+		}
+	}
+	return p, origin
 }
 
 // ResolveAudioLocal returns the ON-MACHINE engine's deployment with the

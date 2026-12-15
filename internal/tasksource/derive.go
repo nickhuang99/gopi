@@ -108,6 +108,18 @@ func HumanEvidence(sig config.AgentSpawnSignature) bool {
 // BEFORE the environment signature — otherwise every worker-filed follow-up row
 // would read `agent` and lose the distinction the operator asked for.
 func DefaultFor(sig config.AgentSpawnSignature) string {
+	// THE OPERATOR'S DECLARED TERMINAL IS STILL `human` HERE, and the reason is
+	// narrower than the spawn guard's (bug row 01a24850 made the two diverge on
+	// purpose). AgentRun() no longer returns false just because the claim is
+	// present, so that the two never-returning verbs report a forged claim — but
+	// this function answers a PROVENANCE question, and the ruling it would
+	// otherwise enforce lives on the spawn guard, not here. A process that
+	// declares the operator's terminal is a process whose writer SAYS it is the
+	// operator; the row records that declaration, and the guard is where an
+	// agent's attempt to act on it is made visible.
+	if sig.HumanTerminal {
+		return Human
+	}
 	if sig.ParentIsWorker {
 		return Worker
 	}

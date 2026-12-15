@@ -13,34 +13,73 @@ import (
 
 // RawLogLineSpan returns raw-log lines [first, last] (1-based, inclusive)
 // verbatim — markers and payloads exactly as the raw HTTP logger wrote them,
-// modulo the per-line newline stripped by the scanner and re-added here.
-// total is capped at maxRawViewBytes; beyond the cap the tail is cut on a
-// rune boundary and truncated=true is returned (the caller may surface that
-// on stderr, never on stdout — stdout stays pure bytes).
+// modulo the per-line newline stripped by the scanner and re-added here
+// (Rule 1: one newline byte is a VALUE, so it is the named rawViewNewlineBytes
+// everywhere the byte budget is counted).
+// total is capped at maxRawViewBytes; the cap is spent INSIDE the scan (see
+// readRawLogLineSpan), so a view never materialises more than the cap even when
+// the span it names is the whole file. truncated=true says the cap stopped the
+// scan (the caller may surface that on stderr, never on stdout — stdout stays
+// pure bytes).
 func RawLogLineSpan(path string, first, last int) (lines []string, truncated bool, err error) {
 	if last < first {
 		return nil, false, fmt.Errorf("empty line span %d..%d", first, last)
 	}
-	all, err := readRawLogLineSpan(path, first, last)
+	lines, truncated, err = readRawLogLineSpan(path, first, last, maxRawViewBytes)
 	if err != nil {
 		return nil, false, err
 	}
+	// SECOND NET. The scan above already stops at the budget, so this trim is
+	// unreachable for any caller that came through this function — and that is
+	// exactly why it stays: the cap is a promise about OUTPUT BYTES, and the
+	// promise must not depend on a future edit routing a span through a reader
+	// that forgot the budget (the pre-fix shape, where the trim was the ONLY
+	// cap and therefore could not keep the promise it measured).
+	if net, cut := capRawViewLines(lines, maxRawViewBytes); cut {
+		return net, true, nil
+	}
+	return lines, truncated, nil
+}
+
+// capRawViewLines trims lines to at most max bytes of output (each line plus its
+// re-added newline), cutting the last line on a rune boundary when part of it
+// still fits. It reports whether anything was cut. It is the byte-cap ARITHMETIC
+// in one place, and since the scan spends the budget itself it now serves only as
+// RawLogLineSpan's second net.
+func capRawViewLines(lines []string, max int) (kept []string, cut bool) {
 	total := 0
-	for i, l := range all {
-		need := len(l) + 1 // the re-added newline
-		if total+need > maxRawViewBytes {
+	for i, l := range lines {
+		need := len(l) + rawViewNewlineBytes
+		if total+need > max {
 			// This line does not fit whole. Emit what fits — a rune-safe
 			// prefix of the line when part of it still fits, nothing when the
 			// cap was reached exactly at its start — and report the cut.
-			if budget := maxRawViewBytes - total; budget > 1 {
+			if budget := max - total; budget > 1 {
 				head, _ := capRuneSafe(l, budget-1)
-				return append(all[:i:i], head), true, nil
+				return append(lines[:i:i], head), true
 			}
-			return all[:i:i], true, nil
+			return lines[:i:i], true
 		}
 		total += need
 	}
-	return all, false, nil
+	return lines, false
+}
+
+// RawLogLineSpanTo returns raw-log lines [first, EOF] (1-based, inclusive) — the
+// `--lines A-` shape, whose end is the file's last line rather than a number the caller
+// had to learn first. Asking the line reader for "to the end" is deliberately NOT done
+// by first scanning the log for its last round's LineEnd: that would walk a multi-GB
+// file once more only to learn a number the reader is already walking to (measured:
+// the whole-log scan a `--lines A-` view used to pay was ~1.4 s of pure I/O on the
+// 4.78 GB reference log, for a span the reader then read again).
+//
+// The cap and the truncation report are RawLogLineSpan's own (maxRawViewBytes, rune
+// safe), because it is the same view with an open end.
+func RawLogLineSpanTo(path string, first int) (lines []string, truncated bool, err error) {
+	if first < 1 {
+		return nil, false, fmt.Errorf("invalid line span starting at %d", first)
+	}
+	return RawLogLineSpan(path, first, rawLineSpanOpenEnd)
 }
 
 // RawRoundRequest returns one round's request body verbatim (the exact bytes
@@ -110,7 +149,10 @@ func roundKind(r *HTTPRound) string {
 
 // roundBytes is a round's total payload size (request body + response side).
 func roundBytes(r *HTTPRound) int {
-	n := len(r.RequestRaw)
+	// RequestBodyBytes, not len(RequestRaw): the index is rendered from DIGEST rounds
+	// (the whole point of roundscan.go — a 4.78 GiB log's index must not materialise
+	// its bodies), and a digest round carries the SIZE without the bytes.
+	n := r.RequestBodyBytes
 	n += r.Response.Bytes
 	return n
 }

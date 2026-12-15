@@ -384,7 +384,7 @@ func chatContextExportFrom(rawLogPath, recordPath, sessionDir string, req chatCo
 			return ctxdump.Summary{}, aerr
 		}
 	}
-	reqx, err := ctxdump.RequestAtTurn(rawLogPath, addr)
+	reqx, err := ctxdump.RequestAtTurn(rawLogPath, recordPath, addr)
 	if err != nil {
 		return ctxdump.Summary{}, err
 	}

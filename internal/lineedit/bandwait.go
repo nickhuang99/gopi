@@ -50,6 +50,36 @@ const (
 	// reports, and what a reader compares against a frame's own cost (one region
 	// write, microseconds).
 	bandWaitBudget = bandWaitSteps * bandWaitStep
+	// noteOwnerPublishSteps bounds how long a note producer waits for a read loop
+	// to PUBLISH its identity before concluding that no loop is in prospect.
+	//
+	// WHY THIS EXISTS (measured 2026-11-27, task 01a219b3). A zero `loopGoid` is
+	// NOT only "the loop has not been scheduled yet" — it is also a state a long
+	// TURN can sit in. cmd/agent's feeder goroutine calls `ReadLine` (which IS
+	// `Editor.Run`) and sends the line on a 1-buffered channel; when the REPL is
+	// already inside a turn and the operator has typed ahead, that send BLOCKS, so
+	// the feeder is parked OUTSIDE Run and no loop exists until the turn ends.
+	// `waitNoteWrite` used to read that zero as "a loop is coming, give it the
+	// whole budget", so a caller row produced in that state spent all 4000 steps
+	// and then printed "(the read loop is stalled?)" — a sentence blaming a loop
+	// that does not exist. Measured on this package's harness, exactly that state:
+	// `Note() = true, waited 4.389434975s (budget 4s), loopGoid=0`.
+	//
+	// THE COMMON CASE IS NOT THIS ONE, and the earlier version of this comment
+	// claimed it was ("for the WHOLE duration of a turn loopGoid is 0"). CORRECTED
+	// by reading the feeder (cmd/agent/cli_chat.go:4323): after the send it loops
+	// straight back into `ReadLine`, so an ordinary turn HAS a live read loop and
+	// the ordinary note is drawn in microseconds. The zero-identity state is the
+	// CONDITIONAL one — typed-ahead input, a queued prompt, a paste that produced a
+	// second line — and its cost is the full budget every time it happens.
+	//
+	// The grace stays because a loop that IS starting publishes its id
+	// microseconds after its goroutine is launched, and a producer that arrived in
+	// that window must still wait for the draw (the ordering property: a caller's
+	// rows are on screen before it queues the next one). 50ms is two orders of
+	// magnitude above that handshake and two below the budget, so neither a slow
+	// host nor a busy one turns it into a false conclusion.
+	noteOwnerPublishSteps = 50
 )
 
 // loopGoid is the goroutine id of the read loop while it is inside Run, and 0
@@ -100,7 +130,19 @@ func CurrentGoroutineID() int64 { return goid() }
 func (e *Editor) waitBandWrite() bool {
 	owner := e.loopGoid.Load()
 	for i := 0; i < bandWaitSteps; i++ {
-		if owner == 0 && !e.answerPending() && !e.answer.Noting() {
+		// THE LEVEL ASKED HERE IS THIS WAIT'S OWN — the BAND FRAME level, never
+		// the note queue. This branch is the ZERO-IDENTITY state (the loop has
+		// not published its id yet, or has just cleared it on its way out), and
+		// it was lifted from waitNoteWrite, where `!answerPending() &&
+		// !answer.Noting()` is the RIGHT question because a note IS an answer
+		// op. Here it answered "is some OTHER producer's note drawn?" to the
+		// question "is MY frame drawn?", and both wrong directions are
+		// measurable: a frame queued with no note in flight returned true as if
+		// the row were on the grid, while nothing but a foreign note queued made
+		// the caller spend the whole budget on a row it never handed over and
+		// then report a stall that had not happened. bandPending is the same
+		// level the rest of this function waits on, one branch below.
+		if owner == 0 && !e.bandPending() {
 			return e.BandActive()
 		}
 		if owner == 0 {
@@ -160,10 +202,17 @@ func (e *Editor) awaitForeignNote() {
 	// id at Run's start and clears it on the way out, and this caller can arrive
 	// in between — measured in this package's own harness, where the FIRST
 	// foreign call after Run was launched saw loopGoid=0, skipped the wait, and
-	// put the blank row back above the block. So a zero identity waits too,
-	// bounded, and gives up the same way a stalled loop does. It never waits when
-	// no level shows anything pending (waitNoteWrite's first check), so a region
-	// with no loop at all still costs nothing.
+	// put the blank row back above the block. So a zero identity waits, bounded
+	// by noteOwnerPublishSteps — and then concludes that NO loop is in prospect.
+	//
+	// THAT CONCLUSION IS THE FIX OF 2026-11-27, and the grace is what makes it
+	// safe. A zero identity means nothing is draining — reachable whenever the
+	// feeder is parked OUTSIDE `Run` (typed-ahead input while a turn runs: its
+	// send on the 1-buffered channel blocks), and in that state the old code
+	// waited the full bandWaitBudget and blamed a stalled loop that did not exist
+	// (see noteOwnerPublishSteps, which also records why this is NOT every turn).
+	// A row queued in that state is a LEVEL the next Run drains, in queue order,
+	// so the caller's ordering property still holds without any wait.
 	e.waitNoteWrite()
 }
 
@@ -173,13 +222,30 @@ func (e *Editor) awaitForeignNote() {
 // (AnswerRenderer.Noting for notes, bandPending for frames).
 func (e *Editor) waitNoteWrite() bool {
 	owner := e.loopGoid.Load()
+	grace := 0
 	for i := 0; i < bandWaitSteps; i++ {
-		if owner == 0 && !e.answerPending() && !e.answer.Noting() {
+		if !e.answerPending() && !e.answer.Noting() {
 			return e.BandActive()
 		}
 		if owner == 0 {
 			owner = e.loopGoid.Load()
 			if owner == 0 {
+				// NO LOOP HAS PUBLISHED ITS IDENTITY. Give the handshake
+				// noteOwnerPublishSteps to arrive, then conclude there is no
+				// loop in prospect — and do NOT report a stall.
+				//
+				// THIS IS THE 2026-11-27 FIX. A turn's whole duration is this
+				// state (`Run` returns per line), so the old code spent the
+				// entire bandWaitBudget here and printed "(the read loop is
+				// stalled?)" about a loop that does not exist. A row queued in
+				// this state is a LEVEL the next Run drains in queue order, so
+				// the caller's ordering property holds with no wait at all, and
+				// the layout still owns the screen (BandActive stays the honest
+				// answer to "should the caller keep its historic write").
+				grace++
+				if grace > noteOwnerPublishSteps {
+					return e.BandActive()
+				}
 				time.Sleep(bandWaitStep) //stylegate:allow-sleep bounded wait for the read loop to publish its identity
 				continue
 			}

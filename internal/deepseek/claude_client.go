@@ -12,6 +12,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/nickhuang99/gopi/internal/config"
 	"github.com/nickhuang99/gopi/internal/rawlogfmt"
 	"github.com/nickhuang99/gopi/internal/thinkmode"
 )
@@ -710,16 +711,50 @@ func BuildClaudeRequest(model string, msgs []Message, systemPrompt, projectConte
 // api_key > error. The Anthropic-compatible endpoint uses the same DeepSeek
 // key, so DEEPSEEK_API_KEY is a valid fallback.
 func ResolveClaudeAPIKey(cfg *Config) (string, error) {
-	if k := os.Getenv("ANTHROPIC_AUTH_TOKEN"); k != "" {
+	if k := os.Getenv(config.APIKeyEnv); k != "" {
+		if err := refusePlaceholderCredential(config.APIKeyEnv, k); err != nil {
+			return "", err
+		}
 		return k, nil
 	}
-	if k := os.Getenv("DEEPSEEK_API_KEY"); k != "" {
+	if k := os.Getenv(config.APIKeyFallbackEnv); k != "" {
+		if err := refusePlaceholderCredential(config.APIKeyFallbackEnv, k); err != nil {
+			return "", err
+		}
 		return k, nil
 	}
 	if cfg != nil && cfg.APIKey != "" {
+		if err := refusePlaceholderCredential("settings.json "+config.APIKeySettingsKey, cfg.APIKey); err != nil {
+			return "", err
+		}
 		return cfg.APIKey, nil
 	}
 	return "", fmt.Errorf("deepseek: ANTHROPIC_AUTH_TOKEN not set (env, DEEPSEEK_API_KEY, or ~/.gopi/settings.json)")
+}
+
+// refusePlaceholderCredential stops a DOCUMENTED EXAMPLE from being sent as a
+// credential.
+//
+// WHY IT IS A REFUSAL AND NOT A WARNING (measured 2026-11-24): a settings.json
+// whose api_key held `PUT-YOUR-OWN-DEEPSEEK-KEY-HERE` produced a REAL request —
+// the API answered HTTP 401 `Authentication Fails, Your api key: ****HERE is
+// invalid`, i.e. the placeholder reached the server. An example value is not a
+// credential, and the honest place to stop is before the socket: a caller that
+// gets an error naming the placeholder can fix the file, while a caller that
+// gets a 401 is told its KEY is wrong when the truth is that there IS no key.
+//
+// The predicate is config's own (CredentialValueIsPlaceholder), the same one
+// `gopi config setup` asks before it claims "run-ready" — one question, one
+// answer (Rule 14), so the report and the client cannot disagree.
+func refusePlaceholderCredential(where, value string) error {
+	placeholder, marker := config.CredentialValueIsPlaceholder(value)
+	if !placeholder {
+		return nil
+	}
+	return fmt.Errorf(
+		"deepseek: %s holds a PLACEHOLDER (%s), not an API key — refusing to send it to the API; "+
+			"put a real key there (or export %s)",
+		where, marker, config.APIKeyEnv)
 }
 
 // ResolveClaudeBaseURL returns the base URL for the Claude-compatible

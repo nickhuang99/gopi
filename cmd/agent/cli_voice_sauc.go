@@ -235,6 +235,11 @@ type saucCredentialSource struct {
 	// decision (the same contract voiceDoubaoKeySource carries).
 	modeNote    string
 	modeProblem string
+	// origin is WHERE the pair resolved from — this engine's own block, the
+	// sibling `streaming` block (inherited, announced), or the environment. It
+	// is carried rather than recomputed so the announcement and the value came
+	// from ONE resolution (Rule 2).
+	origin config.AudioSaucCredentialOrigin
 }
 
 // voiceSaucCredentialSource resolves the v3 credential's location. It DOES NOT
@@ -255,11 +260,18 @@ func voiceSaucCredentialSource(opts *voiceOptions) saucCredentialSource {
 		// THE SETTINGS AND ENV RUNGS COME FROM ONE READER (Rule 2):
 		// config.ResolveAudioSauc applies env > nested block. Nothing here
 		// re-implements the order or reads the same variable a second time.
-		sauc := config.ResolveAudioSauc(cfg)
+		sauc, origin := config.ResolveAudioSaucWithOrigin(cfg)
+		src.origin = origin
 		src.inlineAppID = strings.TrimSpace(sauc.AppID)
 		src.inlineToken = strings.TrimSpace(sauc.Token)
 		if src.inlineAppID != "" || src.inlineToken != "" {
 			src.inlineFrom = voiceSaucInlineSettingsLabel()
+			if origin.Inherited() {
+				// The pair came out of the SIBLING block: the label must say so,
+				// or every message that quotes the origin would point the
+				// operator at a block this run did not read.
+				src.inlineFrom = voiceStreamInlineSettingsLabel()
+			}
 			// The VALUES already carry the environment (ResolveAudioSauc applies
 			// it above the block); what the environment changes is only what the
 			// message may CLAIM about where they came from — a note that pointed
@@ -330,11 +342,14 @@ func (s saucCredentialSource) halfStated() string {
 	}
 	return fmt.Sprintf("the %s credential pair is half-stated: %s is set while %s is not. "+
 		"The two halves are ONE credential, and mixing a stated half with another channel's half "+
-		"authenticates as neither application — set both (%s, or %s) or neither",
+		"authenticates as neither application — set both (%s, or %s) or neither. "+
+		"A complete pair already in %s is NOT used to fill the gap on purpose: the two halves would belong "+
+		"to different applications",
 		config.AudioEngineSauc,
 		config.AudioParamSettingsPath(config.AudioEngineSauc, stated),
 		config.AudioParamSettingsPath(config.AudioEngineSauc, missing),
-		voiceSaucInlineSettingsLabel(), voiceSaucInlineEnvLabel())
+		voiceSaucInlineSettingsLabel(), voiceSaucInlineEnvLabel(),
+		voiceStreamInlineSettingsLabel())
 }
 
 // resolve loads the credential this source resolves to: the pair, the ORIGIN
@@ -385,6 +400,20 @@ func (s saucCredentialSource) resolve() (doubaostream.Credential, string, error)
 // disagree about whether the inline rung answered (Rule 2).
 func (s saucCredentialSource) inlinePairComplete() bool {
 	return s.inlineAppID != "" && s.inlineToken != ""
+}
+
+// inheritedNote is the announcement owed when the pair this source resolved
+// came out of the sibling `streaming` block, and "" when it did not. It defers
+// the WORDING to the config layer (AudioSaucCredentialOrigin.InheritedNote) so
+// the paths it names are the same ones the resolution used (Rule 2/13), and it
+// stays silent unless the inherited pair is actually the one that will be used:
+// a named key FILE outranks the pair, and announcing an inheritance that a file
+// is about to override would be a true sentence about the wrong thing.
+func (s saucCredentialSource) inheritedNote() string {
+	if s.file != "" && !s.inlinePairComplete() {
+		return ""
+	}
+	return s.origin.InheritedNote()
 }
 
 // inlineCredential is the pair in the transport's vocabulary.
@@ -461,6 +490,55 @@ func voiceSaucEffectiveEndpoint() string {
 	return doubaosauc.DefaultEndpoint
 }
 
+// voiceSaucFileEndpoint is the URL the FILE arm opens, and it is NOT
+// voiceSaucEffectiveEndpoint — that difference is the whole point.
+//
+// THE COUPLING THIS BREAKS (measured on this host, 2026-11-24): the settings
+// document carries `audio_engine_param.sauc.endpoint` = …/bigmodel_async,
+// which is the LIVE arm's own default. A configured endpoint wins VERBATIM on
+// BOTH arms, so the FILE arm was running on a bidirectional endpoint whose
+// contract it does not satisfy — and the measurement is unambiguous at 110 s of
+// the same recording:
+//
+//	async     endpoint →  60 chars   (18.3 s wall)
+//	nostream  endpoint → 556 chars   (24.2 s wall)
+//	recording engine   → 518 chars of text (the truth anchor)
+//
+// So "a configured endpoint wins verbatim" is not a decision the operator can
+// be said to have made for the file arm: the sentence they wrote is about the
+// LIVE arm, and applying it here produced a silent 11% transcript. The file arm
+// therefore uses the FILE-semantics default whenever the configured value is the
+// bidirectional one, and SAYS SO on stderr (voiceSaucFileEndpointNote) — a
+// silent override would be the same class of defect in the other direction.
+//
+// Every OTHER configured value is still honoured verbatim: a self-hosted URL, a
+// future nostream variant and a deliberate non-default all pass through.
+func voiceSaucFileEndpoint() string {
+	ep := voiceSaucEffectiveEndpoint()
+	if ep == doubaosauc.EndpointBidirectional {
+		return doubaosauc.DefaultEndpoint
+	}
+	return ep
+}
+
+// voiceSaucFileEndpointNote says, in one sentence, that the file arm IGNORED a
+// configured endpoint and why — the announcement half of the rule above. It is
+// "" when nothing was overridden.
+func voiceSaucFileEndpointNote() string {
+	if voiceSaucEffectiveEndpoint() != doubaosauc.EndpointBidirectional {
+		return ""
+	}
+	return fmt.Sprintf("[voice] sauc file arm IGNORES the configured endpoint %q (settings %q): that is the "+
+		"BIDIRECTIONAL endpoint, which the file arm cannot complete on — it was measured returning 11%% of the "+
+		"transcript at 110 s of audio. This run opens the file-semantics %q instead. Set %q to %q to make the "+
+		"live and file arms agree, or leave it empty",
+		doubaosauc.EndpointBidirectional,
+		config.AudioParamSettingsPath(config.AudioEngineSauc, config.AudioParamKeyEndpoint),
+		doubaosauc.DefaultEndpoint,
+		config.AudioParamSettingsPath(config.AudioEngineSauc, config.AudioParamKeyEndpoint),
+		doubaosauc.DefaultEndpoint)
+}
+
 // voiceSaucEffectiveResourceID is the product line the request is billed
 // against, resolved the same ONE way.
 func voiceSaucEffectiveResourceID() string {
@@ -499,7 +577,7 @@ func voiceSaucOpts(opts *voiceOptions) (doubaosauc.Options, string, error) {
 		AppKey:         cred.AppID,
 		AccessKey:      cred.Token,
 		CredentialFile: credentialFile,
-		Endpoint:       voiceSaucEffectiveEndpoint(),
+		Endpoint:       voiceSaucFileEndpoint(),
 		ResourceID:     voiceSaucEffectiveResourceID(),
 		AudioFile:      opts.audio,
 	}, label, nil
@@ -557,6 +635,18 @@ func voiceSaucDepsReady(opts *voiceOptions) string {
 	// reaches, so a note that only the request path printed would arrive after
 	// the operator had already been told the run was fine (Rule 15).
 	voiceReportSaucCredentialMode(src)
+	// WHO SUPPLIED THE PAIR, when the answer is the sibling `streaming` block
+	// rather than this engine's own. It is printed HERE — before the resolve
+	// below can refuse the run — because it is the sentence the operator needs
+	// most in that case: the inheritance is why the refusal (if any) is about a
+	// block they never wrote. It names settings paths and never a value.
+	if note := src.inheritedNote(); note != "" {
+		// The sentence already carries the "[voice]" prefix (it is composed in
+		// the config layer, which is the ONE place its wording lives), so this
+		// line prints it as it stands — a second prefix here printed
+		// "[voice] [voice] …" on a real run (measured 2026-11-25).
+		fmt.Fprintf(os.Stderr, "%s\n", note)
+	}
 	if _, _, err := src.resolve(); err != nil {
 		// The refusal is the resolver's own sentence (Rule 15): it names the
 		// half that is missing, or the path that could not be read, and never a
@@ -622,11 +712,33 @@ func (s saucCredentialSource) substitutedNote() string {
 // voiceSaucCredentialShapeHint is the sentence that turns the vendor's 403 into
 // a one-line fix. It is written once (Rule 13) because three surfaces owe it:
 // the pre-flight refusal above, the privacy notice, and the report.
+//
+// IT CARRIES THE COPY-INSTRUCTION BECAUSE THAT IS THE FIX A REAL OPERATOR
+// NEEDS, and its absence was the measured defect: a host that had already
+// configured the same vendor pair in the `streaming` block got a refusal
+// listing the paths to WRITE and the env names to EXPORT — neither of which is
+// what that operator is looking at — while the two lines they already have sat
+// one block away, unmentioned. The sentence therefore ends with the copy, spelled
+// as paths, which is a fix a reader can perform without knowing anything else
+// about this file.
 func voiceSaucCredentialShapeHint() string {
 	return fmt.Sprintf("the v3 endpoint takes the LEGACY CONSOLE PAIR — %s + %s — carried as the "+
 		"APPID and TOKEN lines of a KEY=VALUE file; the single-key shape answers HTTP 403 "+
-		"\"requested resource not granted\", which reads like a missing entitlement and is not one",
-		doubaosauc.HeaderAppKey, doubaosauc.HeaderAccessKey)
+		"\"requested resource not granted\", which reads like a missing entitlement and is not one. "+
+		"If you have already configured %s, copy those two lines to %s — the two blocks are two transports "+
+		"of ONE vendor pair, and the v3 engine reads its own block first",
+		doubaosauc.HeaderAppKey, doubaosauc.HeaderAccessKey,
+		voiceStreamInlineSettingsLabel(),
+		voiceSaucInlineSettingsLabel())
+}
+
+// voiceStreamInlineSettingsLabel is the sibling block's pair, spelled by the
+// SAME rule as voiceSaucInlineSettingsLabel (its block's own path helper), so
+// the copy-instruction above and the refusal that carries it cannot drift apart
+// when a knob is renamed.
+func voiceStreamInlineSettingsLabel() string {
+	return "settings " + config.AudioParamSettingsPath(config.AudioEngineStreaming, config.AudioParamKeyAppID) +
+		"/" + config.AudioParamKeyToken
 }
 
 // voiceSaucLegacyFallbackNote is the ANNOUNCEMENT a run owes when the vendor's
@@ -721,6 +833,12 @@ func transcribeFileSauc(opts *voiceOptions, audioPath string, runClock *voiceRun
 		fmt.Fprintf(os.Stderr, "%s\n", note)
 	}
 	voiceReportSaucStart(path)
+	// The FILE arm's own decision about the endpoint, stated where a reader of
+	// the run will see it: which URL was used and, when one was overridden, why
+	// (voiceSaucFileEndpoint).
+	if note := voiceSaucFileEndpointNote(); note != "" {
+		fmt.Fprintf(os.Stderr, "%s\n", note)
+	}
 
 	started := time.Now()
 	res, err := doubaosauc.Transcribe(context.Background(), saucOpts)
@@ -752,8 +870,8 @@ func voiceReportSaucSummary(res *doubaosauc.Result) {
 		return
 	}
 	fmt.Fprintf(os.Stderr,
-		"[voice] %s: %d chars, %d ms audio, %d packets, first text %s, logid %s\n",
-		config.AudioEngineSauc, len([]rune(res.Text)), res.AudioMS, res.Packets,
+		"[voice] %s: %d chars, %d ms audio, %d ms the service consumed, %d packets, first text %s, logid %s\n",
+		config.AudioEngineSauc, len([]rune(res.Text)), res.AudioMS, res.ProcessedAudioMS(), res.Packets,
 		res.FirstTextAt.Round(time.Millisecond), res.LogID)
 }
 
@@ -777,6 +895,18 @@ func voiceSaucError(audioPath string, err error) error {
 	// a payload that did not decode) plus the frame counts, the last msgType, the
 	// peer's close reason AND this client's own measurement of the audio
 	// (internal/doubaosauc/audio_level.go). The refusal keeps all of it verbatim.
+	// AN INCOMPLETE TRANSCRIPT IS A FAILURE, NOT A RESULT (Rule 15). The package
+	// refuses it before this point; what the CLI owes is the two numbers the
+	// operator can act on — how much text arrived and how long the audio was —
+	// because "it exited non-zero" without them is indistinguishable from a
+	// credential problem.
+	var incomplete *doubaosauc.IncompleteTranscriptError
+	if errors.As(err, &incomplete) {
+		return fmt.Errorf("%s engine: %s. Nothing was written as a transcript — re-run with --%s %s to get the whole "+
+			"recording in one request, or split the audio",
+			config.AudioEngineSauc, incomplete.Error(),
+			voiceFlagEngine, config.AudioEngineRecording)
+	}
 	var noTranscript *doubaosauc.NoTranscriptError
 	if errors.As(err, &noTranscript) {
 		return voiceNoTranscriptVerdict(voiceEngineLabel(&voiceOptions{engine: config.AudioEngineSauc}), noTranscript)

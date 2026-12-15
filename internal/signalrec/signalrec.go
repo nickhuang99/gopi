@@ -1281,12 +1281,14 @@ func classifySignal(sig os.Signal) string {
 			return "SIGINT"
 		case syscall.SIGHUP:
 			return "SIGHUP"
-		case syscall.SIGUSR1:
-			return "SIGUSR1"
-		case syscall.SIGUSR2:
-			return "SIGUSR2"
 		case syscall.SIGQUIT:
 			return "SIGQUIT"
+		}
+		// gopi's own control spellings are a PER-PLATFORM fact (they do not exist
+		// on windows at all): platform_posix.go names them, platform_windows.go
+		// answers "none", so this switch stays platform-free.
+		if name, ok := classifyControlSignal(s); ok {
+			return name
 		}
 		return fmt.Sprintf("signal-%d", int(s))
 	}
@@ -1646,7 +1648,15 @@ func OwningModeNames() []string {
 // watchedSignals is what the recorder takes: the terminating set plus gopi's own
 // two control spellings (Rule 13: composed from the one definition above, never
 // re-typed).
-var watchedSignals = append(GracefulStopSignals(), syscall.SIGUSR1, syscall.SIGUSR2)
+// watchSignals composes the set ONCE: the terminating set (shared) plus the
+// platform's control spellings (controlSignals(), empty where they do not exist
+// — see platform_posix.go / platform_windows.go).
+func watchSignals() []os.Signal {
+	return append(GracefulStopSignals(), controlSignals()...)
+}
+
+// watchedSignals is what the recorder actually registers.
+var watchedSignals = watchSignals()
 
 // WatchedSignals returns the recorder's own registration as a COPY. It exists so
 // a guard can assert the relationship it depends on — that what the recorder
@@ -1670,7 +1680,7 @@ func snapshot(sigName, sessionLog string) record {
 		Signal:      sigName,
 		PID:         pid,
 		PPID:        ppid,
-		PGID:        syscall.Getpgrp(),
+		PGID:        processGroupID(), // per-platform: getpgrp(2) on POSIX, the unmeasured sentinel where there is no such id
 		SID:         sidOf(pid),
 		Cgroup:      procCgroup(pid),
 		Role:        label,
@@ -2740,7 +2750,9 @@ func reRaise(sig os.Signal) {
 	ReleaseSignalHandlers()
 	//stylegate:ignore the deliberate re-raise IS the feature (default-
 	// disposition fidelity); ESRCH here means we already died, which is fine.
-	if err := syscall.Kill(os.Getpid(), s); err != nil {
+	// raiseSignal is the per-platform kill(2) primitive (platform_posix.go /
+	// platform_windows.go): a target that cannot re-raise reports it by name.
+	if err := raiseSignal(s); err != nil {
 		fmt.Fprintf(os.Stderr, "[gopi] signal provenance: re-raising %v: %v\n", sig, err)
 		return
 	}

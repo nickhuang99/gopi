@@ -44,7 +44,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/nickhuang99/gopi/internal/config"
 	"github.com/nickhuang99/gopi/internal/devworkspace"
 	"github.com/nickhuang99/gopi/internal/fullid"
@@ -260,133 +259,6 @@ type TaskGroundResolution struct {
 	Detail string
 }
 
-// TaskRunGroundFor resolves the ground an executor for taskID must be spawned// in, CREATING it (linked worktree + branch) when the row is repo-aware and no
-// ground exists yet. It returns an error ONLY for the shapes that must REFUSE
-// the run (the briefing's item 3): a repo-aware row whose ground cannot be
-// made. A row that merely names no repo is not an error — it resolves to ""
-// and the caller keeps the pre-existing launch directory.
-//
-// THE ORDER THAT HOLDS, and why it is this order:
-//
-//  1. A ground the row ALREADY RECORDS wins, if it still exists and is
-//     usable. This is what makes the resolution additive: a run that created
-//     its own worktree (Rule 6a) and was recorded by one of the existing
-//     seams keeps exactly that directory, and a resumed run returns to the
-//     ground its predecessor left behind rather than minting a second one.
-//  2. The DETERMINISTIC ground (taskGroundDirFor) is considered next. It
-//     exists already ⇒ reuse (a previous attempt of the same row). It does
-//     not ⇒ create it.
-//  3. Only if creation is impossible does this REFUSE. There is deliberately
-//     NO fallback to the main checkout: a silent fallback is exactly what made
-//     the defect invisible for a day.
-//
-// The return value is never the main checkout for a repo-aware row (item 4):
-// the only path that could produce it is a row that itself RECORDS the main
-// checkout as its worktree, and that is refused loudly rather than used.
-func TaskRunGroundFor(taskID string) (TaskGroundResolution, error) {
-	taskID = taskIDNormalize(taskID)
-	if taskID == "" {
-		return TaskGroundResolution{}, fmt.Errorf("task ground: task_id must not be empty")
-	}
-	repo, branch, worktree := taskRowDeliverable(taskID)
-	repo = strings.TrimSpace(repo)
-	if repo == "" {
-		// Not repo-aware: the pre-existing behaviour, and the caller reports
-		// the fallback. Never an error (rows are submitted without --repo all
-		// the time, and they run in the launcher's directory by design).
-		return TaskGroundResolution{}, nil
-	}
-	// A ground name is DERIVED from the row's id, so a row that needs one
-	// DERIVED cannot have a row id that is not a full uuid: refuse LOUDLY, by
-	// name, before anything is created (Rule 15 — a silent slug-shaped ground
-	// is exactly the ambiguity this epic removes).
-	//
-	// THE GATE SITS AT THE DERIVATION and nowhere earlier, which is what keeps
-	// it from over-reaching. A row that RECORDS its own worktree (#1 below)
-	// never mints a name, so its id is none of this rule's business — and a
-	// legacy ledger id (`t-1788387314`) is a fact about history, not a name
-	// this code would derive. Only the two DERIVING paths (#2, #3) depend on
-	// the id being a full uuid, and those are exactly the paths guarded here.
-	if !fullid.IsUUID(taskID) && liveDir(strings.TrimSpace(worktree)) == "" {
-		return TaskGroundResolution{}, taskGroundNameRefusal(taskID, repo)
-	}
-	main := taskGroundMainCheckout(repo)
-	if main == "" {
-		// The row names a repo that git cannot answer for. Refuse loudly:
-		// this is the "repo is configured but the ground cannot be created"
-		// shape (item 3), and starting the child in the main checkout would
-		// be the silent fallback this epic removes.
-		return TaskGroundResolution{}, fmt.Errorf(taskGroundUnresolvableFmt, taskID, repo,
-			"the repo is not a git work tree (or git cannot be read), so its main checkout cannot be told from a task ground")
-	}
-	// (1) An already recorded ground wins — including its BRANCH, which is
-	// what makes the reuse additive rather than a re-mint.
-	if wt := liveDir(strings.TrimSpace(worktree)); wt != "" {
-		if SameDir(wt, main) {
-			// A row that records the MAIN CHECKOUT as its worktree is the
-			// exact shape this epic forbids: its child would start in the
-			// shared master checkout (item 4).
-			return TaskGroundResolution{}, fmt.Errorf(taskGroundUnresolvableFmt, taskID, repo,
-				fmt.Sprintf("the row records the repo's MAIN checkout %s as its worktree — a repo-aware row must work in "+
-					"a workspace of its own (a clone ground, or a linked worktree), never in the shared checkout", main))
-		}
-		return TaskGroundResolution{
-			Dir: wt, Branch: strings.TrimSpace(branch), Repo: repo, MainCheckout: main,
-			Detail: fmt.Sprintf("reused the recorded ground %s (branch %s)", wt, groundBranchOrDash(branch)),
-		}, nil
-	}
-	// (2) The deterministic ground: derived from the row, so a second run of
-	// the same row lands on the same directory instead of a sibling. The name
-	// is the row's own (uuid-first); a name another row already holds is a
-	// COLLISION and falls back to a fresh uuid-named branch (see
-	// taskGroundBranchUnowned).
-	dir := taskGroundDirFor(repo, taskID)
-	branch = taskGroundBranchFor(taskID, branch, repo)
-	if liveDir(dir) != "" {
-		// The directory exists but the row does not record it — either an
-		// earlier attempt of this row whose stamp was lost, or a directory git
-		// does not know. Reuse it only when it is a registered ground of THIS
-		// repo on the right branch; otherwise refuse (item 3 — a path taken by
-		// a foreign checkout is a refusal, never an overwrite).
-		got, err := taskGroundBranchAt(repo, dir)
-		if err != nil || got == "" {
-			return TaskGroundResolution{}, fmt.Errorf(taskGroundUnresolvableFmt, taskID, repo,
-				fmt.Sprintf("the ground path %s is taken by a directory that is not a registered linked worktree of this repo", dir))
-		}
-		if got != branch {
-			return TaskGroundResolution{}, fmt.Errorf(taskGroundUnresolvableFmt, taskID, repo,
-				fmt.Sprintf("the ground path %s is taken by a worktree on branch %s, not the row's branch %s", dir, got, branch))
-		}
-		stampTaskGround(taskID, dir, branch)
-		return TaskGroundResolution{
-			Dir: dir, Branch: branch, Repo: repo, MainCheckout: main,
-			Detail: fmt.Sprintf("reused the derived ground %s (branch %s)", dir, branch),
-		}, nil
-	}
-	// (3) Create it. Nothing is written to the ledger before this succeeds, so
-	// a refusal leaks no half-stamped row.
-	//
-	// THE BASE COMMIT (epic worktree-base-align, 2026-09-26): a new ground is
-	// cut from the PEER's integration-branch tip when this host declares a peer
-	// and can reach it, so the run starts aligned instead of N commits behind.
-	// When the peer is declared but unreachable the run STILL STARTS (a down
-	// peer must not stop local work) and the degradation is stated in the
-	// resolution's Detail — see taskGroundPeerBaseline.
-	base, baseNote := taskGroundPeerBaseline(repo)
-	if err := taskGroundCreateFrom(repo, dir, branch, base); err != nil {
-		return TaskGroundResolution{}, fmt.Errorf(taskGroundUnresolvableFmt, taskID, repo, err.Error())
-	}
-	stampTaskGround(taskID, dir, branch)
-	detail := fmt.Sprintf("CREATED the ground %s on branch %s", dir, branch)
-	if baseNote != "" {
-		detail += taskGroundBaselineNoteSeparator + baseNote
-	}
-	return TaskGroundResolution{
-		Dir: dir, Branch: branch, Repo: repo, MainCheckout: main, Created: true,
-		Detail: detail,
-	}, nil
-}
-
 // TaskRunGroundRefusal renders the ONE operator-facing refusal for a ground that
 // cannot be resolved or created (Rule 1b: the message shape lives here, not at
 // the call site). The child is NOT spawned on this path, and the text is what
@@ -565,28 +437,6 @@ func taskGroundDirFor(repo, taskID string) string {
 	return filepath.Join(root.Path, TaskGroundDirPrefix+taskGroundIDStem(taskID))
 }
 
-// taskGroundBranchFor is the branch a NEW ground carries: the row's DERIVED
-// name, TaskGroundBranchPrefix + the row's own stem — i.e. the task id itself,
-// so task ↔ branch ↔ worktree stay cross-comparable from the names alone.
-//
-// A RECORDED branch is honoured only when it IS that derived name (a re-claim
-// of this row's own ground) or is EXEMPT (master/main/archive-*, which is no
-// deliverable at all and is replaced). A DESCRIPTIVE recorded name — fix/…,
-// feat/…, task/crelease (the rename Rule 6a used to bless and no longer does)
-// — is NOT inherited: inheriting it is what let a run's ref drift away from
-// its row, so no ledger lookup could read the row off the branch.
-//
-// (A run RESUMED onto an existing ground keeps that ground's branch verbatim —
-// that is the step-1 reuse path in TaskRunGroundFor, which runs before this
-// function; resume is the one case the operator excepted.)
-func taskGroundBranchFor(taskID, recorded, repo string) string {
-	// The recorded name is deliberately NOT the input: whether a row records a
-	// descriptive name or its own uuid, a MINTED ground carries the row's
-	// derived name (or the fallback a taken name forces). See the doc above.
-	_ = recorded
-	return taskGroundBranchUnowned(taskID, repo, taskGroundBranchDerived(taskID))
-}
-
 // taskGroundBranchDerived is the row's own uuid-derived ground branch name —
 // the ONE spelling, so the minting path, the existing-directory probe and the
 // tests agree on what "this row's name" is.
@@ -619,62 +469,6 @@ func TaskGroundBranchName(taskID string) string {
 		return ""
 	}
 	return taskGroundBranchDerived(taskID)
-}
-
-// taskGroundBranchUnowned returns branch when a new ground may TAKE that ref
-// name. The ref does not exist ⇒ take it (the ordinary case). The ref exists
-// and the LEDGER says it is THIS row's ⇒ take it too: that is a re-claim of the
-// row's own deliverable (its previous ground directory is gone but its ref
-// survived), and re-attaching to your own branch inherits nothing foreign.
-//
-// Every OTHER shape is the operator's conflict case — "if conflict, i.e. name
-// exists, then fallback to create new uuid": another row owns the ref, the
-// ledger cannot be read to tell, or (no row names it at all) the ref carries
-// content nobody can vouch for. In all three, the run mints a FRESH uuid-named
-// branch rather than attaching to it, because `git worktree add <dir>
-// <existing-branch>` would start this run on a base that is not its own and
-// finish-cleanup's push-back would then fast-forward that ref with this run's
-// commits. The cost of the fallback is a longer name; the cost of guessing is
-// somebody else's deliverable.
-//
-// The verdict is the claim seam's own ownership predicate (taskBranchRowOwner —
-// a ledger scan, no repo state), so the two seams cannot disagree about who
-// holds a ref.
-func taskGroundBranchUnowned(taskID, repo, branch string) string {
-	if strings.TrimSpace(repo) == "" || !taskGroundBranchExists(repo, branch) {
-		return branch // no repo to ask, or the name is free: take the row's name
-	}
-	fresh := TaskGroundBranchPrefix + taskGroundFallbackStem()
-	owner, err := taskBranchRowOwner(taskID, repo, branch)
-	switch {
-	case err != nil:
-		taskNotifyLog(taskGroundBranchUnprovenFmt, taskID, branch, err, fresh)
-	case owner == taskID:
-		return branch // this row's own ref — a re-claim, not a conflict
-	case owner == "":
-		taskNotifyLog(taskGroundBranchOrphanFmt, taskID, branch, fresh)
-	default:
-		taskNotifyLog(taskGroundBranchTakenFmt, taskID, branch, owner, fresh)
-	}
-	return fresh
-}
-
-// taskGroundFallbackStem mints the stem of a COLLISION fallback branch: a fresh
-// uuid v7, run through the same sanitiser the row stem uses, so the fallback
-// carries the same path- and ref-safe shape without being any row's id.
-//
-// The generation error is REPORTED, never swallowed (Rule 15): uuid v7 fails
-// only when the kernel's randomness/clock is unreadable, and the caller still
-// needs a NAME no existing ref can already hold, so the fallback is the pid
-// plus the wall clock — not derived from any row, which is the property that
-// matters here.
-func taskGroundFallbackStem() string {
-	id, err := uuid.NewV7()
-	if err == nil {
-		return taskGroundIDStem(id.String())
-	}
-	taskNotifyLog(taskGroundFallbackUuidFailedFmt, err)
-	return fmt.Sprintf("%d%09d", os.Getpid(), time.Now().UnixNano())
 }
 
 // The collision fallback's two lines (Rule 1b: one spelling, read by the
@@ -793,7 +587,7 @@ func GroundShapeSentence(dir, branch string) string {
 // THE MEASURED CONSEQUENCE OF A FENCE WITH NOWHERE TO PUT THINGS (2026-09-26,
 // row 01a0dbe4-ac93-74f6-8afe-e740669c9532, HP main checkout): the run's row
 // carried `deliverable.repo` = the shared checkout, its briefing rendered
-// "Repo: /home/user/work/GoPi", and the announcement above told it that its
+// "Repo: /home/user/work/gopi", and the announcement above told it that its
 // worktree was the ONLY tree it writes. Rule 22 forbids the `/` partition for
 // temp data, `.gitignore` entries and reapers were ruled out, and no evidence
 // directory existed anywhere in the run's text — so the run INVENTED
@@ -848,6 +642,59 @@ const taskGroundEvidenceFmt = "\n[Where your evidence goes — the legal destina
 	"Anything a run must write that is NOT part of the branch — pixel captures, screenshots, dumps, logs, scrape output, throwaway measurements — goes in YOUR run's evidence directory:\n%s\n" +
 	"It is outside every git work tree (so no `git status`, no `git add` and no merge path ever sees it), it already exists, and it is yours alone: nothing in it can collide with a sibling run, and nothing in it is a deliverable. Your environment names the same directory: %s lives there, and its directory IS this one.\n" +
 	"Do NOT invent a destination inside a checkout — in particular NOT `%s/scratch/`, not a temp directory under it, and not anything else a git repository would report as yours. A run that invents one leaves untracked residue in a tree it does not own, and it is recorded as such."
+
+// TaskGroundArtifactDeliverableClause renders the DELIVERABLE half for a row
+// that DECLARED the artifact shape (TaskDeliverableKindArtifacts): where its
+// files must go, and the one sentence that keeps this clause from fighting the
+// evidence clause above it.
+//
+// WHY IT MUST EXIST (row 01a242f6, 2026-12-05 — the same row the shape was built
+// for). The evidence clause above ends "nothing in it is a deliverable", which is
+// TRUE for the default shape and exactly false for this one: an artifact row's
+// deliverable IS the files in that tree. Left unsaid, the two sentences would be
+// read as a contradiction and the run would put its real output somewhere the
+// close-out does not measure — the failure the shape exists to remove. So the
+// exception is stated explicitly, in the same seam, right after the clause it
+// qualifies.
+//
+// The directory is resolved through the SAME taskArtifactsDirForTask the
+// delivery proof measures (Rules 13/14), so the briefing and the measurement
+// cannot name different trees. "" for every other row — the default stays
+// silent, which is what keeps this clause from being read as a general licence
+// to treat scratch output as a deliverable.
+func TaskGroundArtifactDeliverableClause(taskID string) string {
+	row := taskIDNormalize(taskID)
+	if row == "" {
+		return ""
+	}
+	if taskRowDeliverableKind(row) != TaskDeliverableKindArtifacts {
+		return ""
+	}
+	dir, err := taskArtifactsDirForTask(row)
+	if err != nil {
+		taskNotifyLog("ground announcement: artifact deliverable destination for %s unresolved (the announcement renders without it): %v", row, err)
+		return ""
+	}
+	return fmt.Sprintf(taskGroundArtifactDeliverableFmt, dir)
+}
+
+// taskGroundArtifactDeliverableFmt is the clause's ONLY spelling: it names the
+// resolved directory ONCE, and every later sentence in it refers back to that
+// one path — a second interpolation would be a second chance for the two halves
+// to disagree.
+const taskGroundArtifactDeliverableFmt = "\n[The deliverable of THIS row is FILES, not a commit]\n" +
+	"This row DECLARED the artifact deliverable shape, so the sentence above has one exception — the files in:\n%s\n" +
+	"ARE the deliverable. Put the run's real output there (they may be big, loose, or have no business in a " +
+	"repository), and leave them in place: the close-out counts the non-empty files in that directory whose " +
+	"modification time falls inside this row's own execution window, and REFUSES a success claim when it " +
+	"counts none — the same refusal a git row gets for producing no commit. A file written before this row " +
+	"began, a zero-byte marker, a subdirectory or a dotfile does NOT count. Do not commit them to a repository " +
+	"and do not delete them; the merge path never sees this directory."
+
+// TaskGroundArtifactDeliverableLabel is the clause's leading marker (the
+// TaskGroundEvidenceLabel precedent: a test or a reader finds it without
+// re-typing the body).
+const TaskGroundArtifactDeliverableLabel = "[The deliverable of THIS row is FILES, not a commit]"
 
 // TaskGroundEvidenceLabel is the clause's leading marker, spelled once so a
 // reader (and a test, in the tools package and in cmd/agent alike) can find it in
@@ -1097,85 +944,6 @@ const (
 	taskGroundRedashGroup3 = 16
 	taskGroundRedashGroup4 = 20
 )
-
-// taskGroundCreate materialises the ground: a LINKED worktree of repo at dir,
-// checked out on branch. The branch is created when it does not exist yet and
-// otherwise attached to the existing ref (a second attempt of the same row
-// finds its branch already there), so the operation is idempotent by shape
-// rather than by special-casing the second call.
-//
-// Cut from the repo's currently checked-out HEAD: the worktree follows the
-// repo, and a repo on its integration branch (the ordinary shape) therefore
-// gives the task a ground branched from the integration branch. `-C repo` keeps
-// the command anchored on the repo regardless of the caller's cwd.
-//
-// This is the LOCAL-BASELINE spelling of the operation (taskGroundCreateFrom
-// with an empty base), kept because it is the documented shape of the
-// non-peer path and of the fresh-path fixture.
-func taskGroundCreate(repo, dir, branch string) error {
-	return taskGroundCreateFrom(repo, dir, branch, "")
-}
-
-// taskGroundCreateFrom is the ONE `git worktree add -b <branch>` of the ground
-// (epic worktree-base-align, 2026-09-26): identical to taskGroundCreate in
-// every respect except the COMMIT the new branch starts at —
-//
-//	base == ""    → HEAD, the repo's currently checked-out commit (the
-//	                pre-epic behaviour, and what a host with no declared
-//	                peer or an unreachable one falls back to),
-//	base == <sha> → that commit (the peer's integration-branch tip as
-//	                SyncPeerFetch just read it).
-//
-// The path, the branch name, the fresh-path guard and the idempotency probe
-// are untouched: only the base commit moves (Rule 6a — a "descriptive" rename
-// of anything here would break the task ↔ branch ↔ worktree addressability).
-//
-// WHY THE BASE MATTERS (the measured defect this closes). A ground cut from a
-// stale local integration branch starts the run N commits behind the peer, and
-// every one of those N commits is a potential conflict the run pays for twice:
-// once resolving it, and once again in the merge machinery downstream. Cutting
-// from the peer's own tip removes the lag at its source, BEFORE the run has
-// written anything — the cheapest place there is to fix it.
-//
-// It writes nothing to the main checkout: the base is a COMMIT-ish, resolved
-// from a remote-tracking/mirror ref this repo already holds (Rule 29).
-func taskGroundCreateFrom(repo, dir, branch, base string) error {
-	// FRESH PATH FIRST (worktree_fresh_path.go): git reuses an existing EMPTY
-	// directory silently, and this ground's path is DERIVED from the row — so a
-	// leftover empty directory at exactly this path would silently become this
-	// row's ground, shared with whatever put it there. The caller has already
-	// established that `dir` holds no USABLE ground (TaskRunGroundFor step 2
-	// probes it and refuses a foreign checkout); this is the strictly stronger
-	// claim that nothing at all occupies the path before we create it.
-	if err := worktreeFreshPath(dir); err != nil {
-		return err
-	}
-	base = strings.TrimSpace(base)
-	if base == "" {
-		base = taskGroundHeadArg
-	}
-	args := []string{finishCleanupWorktreeVerb, taskGroundWorktreeAddVerb, dir}
-	if !taskGroundBranchExists(repo, branch) {
-		args = append(args, "-b", branch, base)
-	} else {
-		args = append(args, branch)
-	}
-	out, err := taskGroundGit(repo, args...)
-	if err != nil {
-		return fmt.Errorf("git worktree add %s -b %s in %s: %w: %s", dir, branch, repo, err, strings.TrimSpace(out))
-	}
-	return nil
-}
-
-// taskGroundBranchExists reports whether branch already exists in repo — the
-// idempotency probe of taskGroundCreate. A probe that cannot answer (no such
-// branch) is false, which is the creating direction: `git worktree add -b`
-// fails loudly on a real branch collision instead of attaching to a ref the
-// caller did not expect.
-func taskGroundBranchExists(repo, branch string) bool {
-	out, err := taskGroundGit(repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
-	return err == nil && strings.TrimSpace(out) != ""
-}
 
 // taskGroundBranchAt reports the branch a directory registered as a worktree of
 // repo currently carries ("" when dir is not a registered worktree of repo, or

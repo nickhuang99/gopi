@@ -180,6 +180,15 @@ const (
 // "｜DSML｜" -%}`), a single added token in the V4.1 vocabulary.
 const dsml = "｜DSML｜"
 
+// DSMLMarker is dsml EXPORTED, for the one reader outside this package that has
+// to RECOGNIZE the marker rather than render it: internal/agent's tool-protocol
+// leak detector (tool_protocol_leak.go), which refuses to call a call-block
+// written as message text an answer. It is an alias of the same constant — not a
+// second spelling — so the rendered template and the detector cannot disagree
+// about what the namespace IS (Rule 13/14: a constant that exists to be
+// referenced, defined once in the package that owns the value).
+const DSMLMarker = dsml
+
 // cacheControlKey is the request-side caching hint the endpoint's own tokenizer
 // never sees (measured: identical server totals with and without it). It is
 // named so the reshape below can drop it deliberately rather than by accident.

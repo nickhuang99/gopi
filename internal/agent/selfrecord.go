@@ -62,6 +62,12 @@ const (
 	// position-blind scan this replaced).
 	selfRecordLineIndent = " \t\r"
 
+	// selfRecordSearchSpaceAnswer / selfRecordSearchSpaceReasoning are the two
+	// spaces a round's block is looked for, in order (Rule 1: the names the
+	// refusal report prints come from here, not from inline literals).
+	selfRecordSearchSpaceAnswer    = "its answer"
+	selfRecordSearchSpaceReasoning = "its reasoning"
+
 	// selfRecordFindingSeparator separates the mandatory round summary from the
 	// optional finding inside the block, exactly as documented to the model.
 	selfRecordFindingSeparator = " | "
@@ -236,6 +242,36 @@ const (
 	maxSelfRecordNotes = 2000
 )
 
+// selfRecordAnchorRule is the FINDING CRITERION, and it is ONE definition
+// because BOTH self-record contracts carry it verbatim (selfRecordRule for the
+// task path, chatSelfRecordRule for the chat path) — a criterion stated twice
+// in two strings is a criterion that drifts (Rule 14).
+//
+// WHAT IT REPLACES, and why the old criterion was the wrong axis. The finding
+// used to be selected by SEMANTIC weight: "add a finding ONLY if losing it would
+// be dangerous or expensive — a constraint, a failure diagnosis, an
+// environment fact, a decision". Every one of those is a self-healing class: a
+// constraint or a diagnosis paraphrased a little short can be reconstructed from
+// the surrounding context, because its VALUE is its meaning. The classes that
+// cannot be reconstructed are the ones whose value is their CHARACTERS — a
+// session id, a commit, an absolute path, a port. One wrong character and the
+// identifier addresses nothing, and no amount of surrounding prose gets it back
+// (operator's ruling: measure a note by its fault tolerance, not by its
+// importance).
+//
+// SO THE AXIS IS TOLERANCE, and the two arms are the two extremes of it: what
+// dies when a character moves is copied VERBATIM, what survives being shortened
+// is COMPRESSED. The last clause settles the case the two arms collide in — a
+// note is rendered within maxSelfRecordNoteChars (500, a RENDER budget; the
+// durable copy is stored in full), so under pressure the anchors are kept and
+// the prose is what shrinks.
+//
+// It is deliberately stated as a RULE ABOUT THE FINDING rather than a new
+// record format: the block stays ONE line (shape unchanged, so every reader —
+// selfnotecapture, the carrier, the fold — is untouched), and an anchor that
+// belongs in the record is simply an anchor that belongs in the finding.
+const selfRecordAnchorRule = "Choose a finding by fault tolerance, not importance. Zero-tolerance anchors — session id, task id, UUID, absolute path, URL, full command, port, token, version, exact config value — go in VERBATIM: never summarised, paraphrased or shortened, because one wrong character kills them. Compress process prose instead; under pressure anchors stay whole and the prose shrinks."
+
 // selfRecordRule is the model-facing contract: HOW to record, and WHAT the
 // harness does with the block.
 //
@@ -258,7 +294,8 @@ var selfRecordRule = harnessMessagePrefix + "SELF-RECORDING: end EVERY response 
 	selfRecordOpenMarker + "\n" +
 	selfRecordPlaceholderShape + selfRecordFindingSeparator + "<significant finding — optional>\n" +
 	selfRecordCloseMarker + "\n" +
-	"One line: what this round accomplished and the current status, plain prose. After \" | \" add a finding ONLY if losing it would be dangerous or expensive — a constraint, a failure diagnosis, an environment fact, a decision. Nothing significant → the summary alone. Keep it under " +
+	"One line: what this round accomplished and the current status, plain prose. After \" | \" add a finding when this round produced one. " +
+	selfRecordAnchorRule + " Nothing significant → the summary alone. Keep it under " +
 	fmt.Sprint(maxSelfRecordNoteChars) + " characters; no other formatting inside the block; do not repeat a finding you already recorded.\n" +
 	"The harness copies the block into this session's own record file every round and REPLAYS it after any context compaction, so the block survives the history being folded away — it is the one place your own summary is guaranteed to outlive the round. Write it every round; a round without it records nothing."
 
@@ -293,7 +330,8 @@ var chatSelfRecordRule = harnessMessagePrefix + "SELF-RECORDING: end EVERY respo
 	selfRecordOpenMarker + "\n" +
 	selfRecordPlaceholderShape + selfRecordFindingSeparator + "<significant finding — optional>\n" +
 	selfRecordCloseMarker + "\n" +
-	"One line: what this round accomplished and the current status, plain prose. After \" | \" add a finding ONLY if losing it would be dangerous or expensive — a constraint, a failure diagnosis, an environment fact, a decision. Nothing significant → the summary alone. Keep it under " +
+	"One line: what this round accomplished and the current status, plain prose. After \" | \" add a finding when this round produced one. " +
+	selfRecordAnchorRule + " Nothing significant → the summary alone. Keep it under " +
 	fmt.Sprint(maxSelfRecordNoteChars) + " characters; no other formatting inside the block; do not repeat a finding you already recorded.\n" +
 	"The harness copies the block into this session's own record file (`" + selfRecordFileName + "`, beside this run's transcript) every round, so the block outlives the turn that wrote it. Write it every round; a round without it records nothing."
 
@@ -395,6 +433,15 @@ func (a *Agent) recordSelfNotes(content, reasoning string) []string {
 		notes = extractSelfNotes(reasoning)
 	}
 	if len(notes) == 0 {
+		// A ROUND THAT CARRIED THE OPEN MARKER AND RECORDED NOTHING MUST SAY SO
+		// (Rule 15). This branch used to be silent, and the measured cost is the
+		// whole epic: 174 rounds of session f8a1a660 wrote a block, recorded
+		// nothing, and left not one line anywhere — no file append, no index row,
+		// no log — so the file simply stopped at t47 and nobody could date it.
+		// The refusal is still a refusal (a mention-only answer is not a record);
+		// what changes is that it is now REPORTED, with the reason the extractor
+		// can state from the text alone.
+		a.logSelfRecordRefusal(content, reasoning)
 		return nil
 	}
 	var recorded []string
@@ -478,11 +525,30 @@ func (a *Agent) recordSelfNotes(content, reasoning string) []string {
 // may precede a marker on its line is horizontal whitespace only
 // (selfRecordLineIndent) — an indented block is still a block.
 //
-// A block whose closer is MISSING is not extracted — a half-written block is far
-// more likely to be the model narrating the instructions than a real record, and
-// inventing one would put the harness's guess into the durable file. The anchor
-// rule makes that refusal stricter in the honest direction: a mention-only
-// answer now records NOTHING instead of a fragment.
+// A block whose closer is MISSING OR NOT ANCHORED is still that round's record,
+// and that half was WRONG until this change (measured, 2026-12-07).
+//
+// The refusal above was written on the theory that an unclosed block is "the
+// model narrating the instructions". Measurement says otherwise: on session
+// f8a1a660-63cb-456a-9c06-6b92fb71bb5a, 174 consecutive rounds after
+// 2026-12-05T17:15:34 carried a LINE-ANCHORED open and wrote their own summary,
+// and 173 of them lost it — 163 ended the answer right after the note (no closer
+// at all) and 10 had the closer glued to leaked streaming tool-parameter tags
+// (`…。</arg_value:6124c78e><arg_key:6124c78e>[/IMPORTANT]`). The file stopped at
+// t47 and 174 rounds recorded nothing, silently.
+//
+// So the position rule now decides what OPENS a block and where a block ENDS
+// when it can end cleanly; it does not decide whether the round is allowed to
+// have a record:
+//
+//   - an anchored open followed by an anchored closer: the block is the span
+//     (the taught shape, unchanged);
+//   - an anchored open with NO anchored closer before the next anchored open (or
+//     at EOF): the rest of the text IS the body, minus a glued closer and the
+//     leaked streaming tags (selfRecordBlockBody);
+//   - a mention-only round (no anchored open at all) still records NOTHING —
+//     that half of the rule needed no change and still carries its measured
+//     fixture.
 func extractSelfNotes(text string) []string {
 	if text == "" || !strings.Contains(text, selfRecordOpenMarker) {
 		return nil
@@ -496,17 +562,65 @@ func extractSelfNotes(text string) []string {
 		}
 		bodyAt := open + len(selfRecordOpenMarker)
 		closeAt := selfRecordMarkerAt(text, selfRecordCloseMarker, bodyAt)
-		if closeAt < 0 {
-			return notes
+		nextOpen := selfRecordMarkerAt(text, selfRecordOpenMarker, bodyAt)
+		// A closer that arrives after the NEXT anchored open does not close THIS
+		// block: the next open supersedes it (the model started a new record),
+		// and the nearer one is what the tail belongs to.
+		if closeAt >= 0 && (nextOpen < 0 || closeAt < nextOpen) {
+			// The taught shape: two anchored delimiters, body between them.
+			if body := strings.TrimSpace(text[bodyAt:closeAt]); body != "" {
+				notes = append(notes, body)
+			}
+			from = closeAt + len(selfRecordCloseMarker)
+			continue
 		}
-		// The extracted body. A block is opened on its own line in the taught
-		// form, so the text between the delimiters starts with that line's
-		// newline — trimmed along with any indentation.
-		if body := strings.TrimSpace(text[bodyAt:closeAt]); body != "" {
+		// The unclosed shape: this open owns everything up to the next anchored
+		// open (or EOF), with a glued closer and leaked protocol tags removed.
+		end := len(text)
+		if nextOpen >= 0 {
+			end = nextOpen
+		}
+		if body := selfRecordBlockBody(text[bodyAt:end]); body != "" {
 			notes = append(notes, body)
 		}
-		from = closeAt + len(selfRecordCloseMarker)
+		if nextOpen < 0 {
+			return notes
+		}
+		from = nextOpen
 	}
+}
+
+// selfRecordLeakedTagOpeners are the streaming-protocol fragments measured INSIDE
+// an answer body: the tail of a tool_use argument frame the transport leaked into
+// the text stream. They are never note text, so a body that carries one is cut at
+// the first one and closed there.
+//
+// The set is deliberately narrow (a table, not a pattern): a note is prose, and a
+// rule that stripped anything tag-shaped would eat a note that legitimately
+// discusses HTML or XML.
+var selfRecordLeakedTagOpeners = []string{"</arg_value:", "<arg_key:"}
+
+// selfRecordBlockBody turns the tail of an UNCLOSED block into the note: drop a
+// close marker glued to the end of the text, cut at the first leaked protocol
+// tag, and trim. It is the ONE place an unclosed body is decided (Rule 14) — the
+// extractor reads it, and nothing else reconstructs this shape.
+//
+// A glued CLOSER is removed only when it is the last non-space text: a closer in
+// the MIDDLE of an unclosed body is prose about the contract (the measured round
+// #225 the position rule was written for), and cutting there would re-introduce
+// exactly the fragment that rule removed.
+func selfRecordBlockBody(raw string) string {
+	body := raw
+	if at := strings.LastIndex(body, selfRecordCloseMarker); at >= 0 &&
+		strings.TrimSpace(body[at+len(selfRecordCloseMarker):]) == "" {
+		body = body[:at]
+	}
+	for _, tag := range selfRecordLeakedTagOpeners {
+		if at := strings.Index(body, tag); at >= 0 {
+			body = body[:at]
+		}
+	}
+	return strings.TrimSpace(body)
 }
 
 // selfRecordMarkerAt returns the offset of the first occurrence of marker at or
@@ -650,7 +764,47 @@ func (a *Agent) logSelfRecordRenderBudget(stored, kept, dropped int) {
 		stored, kept, dropped, maxSelfRecordNoteChars, selfRecordTruncationMark(dropped))
 }
 
-// selfRecordDir resolves (once) and creates the run's record directory: the
+// logSelfRecordRefusal reports ONE round that carried the open marker and still
+// recorded nothing — the round's own answer and reasoning both refused.
+//
+// IT IS SILENT WHEN NOTHING WAS ATTEMPTED. A round that never wrote a marker is
+// the ordinary case (a tool round, a one-word answer) and logging it would flood
+// the run log with 174 lines of noise for one real refusal — the same trap in the
+// other direction. The trigger is therefore "the open marker is present in what
+// the model actually produced", which is exactly the condition under which the
+// missing record is a DEFECT rather than an absence.
+//
+// It names the marker's position, because that is the half the extractor can
+// still measure: a marker that is NOT at the start of its line is a mention (the
+// round talked about the contract), while an anchored one with no closable body
+// can only mean an empty block. Both are stated; neither is guessed at.
+func (a *Agent) logSelfRecordRefusal(content, reasoning string) {
+	if a == nil || a.Logger == nil {
+		return
+	}
+	for _, space := range []struct{ name, text string }{
+		{selfRecordSearchSpaceAnswer, content},
+		{selfRecordSearchSpaceReasoning, reasoning},
+	} {
+		if !strings.Contains(space.text, selfRecordOpenMarker) {
+			continue
+		}
+		reason := selfRecordRefusalReason(space.text)
+		a.Logger.Printf("⚠️ self-record: this round carried %s but recorded NOTHING (%s) — no line in %s, no search index row",
+			selfRecordOpenMarker, reason, selfRecordFileName)
+		return
+	}
+}
+
+// selfRecordRefusalReason names WHY a text that contains the open marker yielded
+// no note, from the text alone.
+func selfRecordRefusalReason(text string) string {
+	if selfRecordMarkerAt(text, selfRecordOpenMarker, 0) < 0 {
+		return "every marker was mid-sentence, which is a mention of the contract and not a block"
+	}
+	return "the anchored block's body was empty after trimming"
+}
+
 // SAME per-run session directory the session JSONL and the raw log live in
 // (sessionDirForID — one resolution, Rule 14), so the record is swept by
 // whatever already owns that tree and adds no new reclaimer (Rule 35).
@@ -936,6 +1090,10 @@ func (a *Agent) ensureSelfRecordPresent() bool {
 		return false
 	}
 	carrier := a.selfRecordCarrier()
+	// A PREPEND SHIFTS EVERY COVERED MESSAGE DOWN by one, so the API's count — taken
+	// over messages[0:PromptTokensIndex] as they were — no longer covers the same
+	// prefix (context.go's invalidatePromptMeasurementFrom states the rule).
+	a.Ctx.invalidatePromptMeasurement()
 	a.Ctx.Messages = append([]deepseek.Message{{Role: "user", Content: carrier}}, a.Ctx.Messages...)
 	if a.SessionLog != nil {
 		a.SessionLog.LogUser(newUUIDv4(), carrier)

@@ -15,6 +15,10 @@ gopi-screen - read a recorded screen as the bytes that painted it
 ```
   gopi screen replay <session-id>
         Write the recorded render bytes to stdout, unchanged.
+  gopi screen replay <session-id> --from N --pace MS
+        Write them FROM frame N, MS milliseconds apart — the way to WATCH one.
+  gopi screen replay <session-id> --step
+        Write ONE frame per keypress on stdin (ENTER next, q to stop).
   gopi screen replay <session-id> --verify OTHER
         Compare two recordings frame by frame, and print where they differ.
   gopi screen -h

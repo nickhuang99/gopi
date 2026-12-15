@@ -10,7 +10,7 @@ package tools
 //
 // The per-repo build contract comes from settings.json "repos":
 //
-//	"repos": {"/home/user/work/GoPi": {"build": "make build"}}
+//	"repos": {"/home/user/work/gopi": {"build": "make build"}}
 //
 // Declared, never discovered (same philosophy as compute_nodes/sync_peers).
 // A repo with NO entry has no build contract — the server skips the
@@ -257,7 +257,7 @@ func RebuildAfterMerge(repo string) *RebuildResult {
 // used to read `<repo>/bin/gopi` and trust that it was the file the just-run
 // build wrote. It had no way to know that, and the ONE recorded build-failed
 // alarm on this host came from exactly that gap: the declared command
-// `CGO_ENABLED=0 go build -o <build-dir>/gopi ./cmd/agent/`
+// `CGO_ENABLED=0 go build -o /home/user/workspace/gopi-export-build ./cmd/agent/`
 // put its artifact OUTSIDE the repo, while `bin/gopi` still held the PREVIOUS
 // build. The probe read that stale file and answered `version mismatch:
 // expected 3d843130, binary reports "v0.5.3-41-gb541370c…"` — a true sentence
@@ -274,6 +274,12 @@ func RebuildAfterMerge(repo string) *RebuildResult {
 // no shell understanding: it answers "did this build produce this file?" for
 // every possible command, including one that writes through a Makefile, a
 // wrapper script or several outputs.
+//
+// The two assertions stay SEPARATE on purpose (never collapse them): a stale
+// file is refused as "not written by this build", and a FRESH file whose report
+// names another revision is still a `version mismatch`. A freshness check that
+// swallowed the revision comparison would pass a build that produced the wrong
+// commit, which is the defect the close loop exists to catch.
 func (r *RebuildResult) verifyBuiltVersion(tip string, buildStart time.Time) (ok bool, display string, errText string) {
 	bin := filepath.Join(r.Repo, rebuildBinDirName, rebuildBinName)
 	st, statErr := os.Stat(bin)
@@ -441,6 +447,31 @@ func binaryVersion(repo string) (display, revision string, dirty bool) {
 // /home/user/work/gopi/bin/gopi, so a run started in a task ground measured that
 // ground's bin/gopi and reported a DIFFERENT artifact than the one the machine
 // runs (measured 2026-10-28, the false "follows the ref" this seam fixes).
+//
+// THE IDENTITY TRADE-OFF, stated HERE because row 01a22f65 requires the readers
+// of "what revision is this process running?" to decide it ONCE rather than each
+// judging for itself. This function measures A FILE, from outside, and it
+// deliberately carries NO (device, inode) gate:
+//
+//   - its first caller, binaryVersion, is the post-merge REBUILD VERIFIER: it
+//     asks about <repo>/bin/gopi — a file nobody is executing yet — so an
+//     identity check against THIS process's /proc/self/exe would refuse every
+//     correct answer (the verifier's own binary is never that gopi).
+//   - its second caller, runArtifactIdentityOf (run_artifact.go), has ALREADY
+//     decided identity before calling: the same resolved path as os.Executable
+//     answers out of buildinfo, and everything else — by construction not this
+//     process — is probed here.
+//
+// The ONE caller whose subject IS the file that answers is RunningDeployDrift,
+// and that is where the gate lives: it applies SelfImageIdentity
+// (image_inode.go — os.SameFile of /proc/self/exe against the path, the SAME
+// criterion runningArtifactRevision in dispatch_self_revision.go uses) BEFORE
+// calling this function, and on failure computes no distance at all
+// (deploy_drift.go's deployDriftAt, DeployDrift.Replaced). So there is ONE
+// criterion, checked at the seam that owns the subject, and this probe stays a
+// pure "what does the file at this path say": a probe that refused here would
+// break the verifier, and one that answered about the process instead of the
+// path would answer a different question than the one it is asked.
 func binaryVersionAt(repo, bin string) (display, revision string, dirty bool) {
 	if _, err := os.Stat(bin); err != nil {
 		return "", "", false
@@ -541,7 +572,7 @@ func runBuild(repo, cmdLine string, timeoutSec int) (int, string) {
 
 	cmd := exec.CommandContext(ctx, "sh", "-c", cmdLine)
 	cmd.Dir = repo
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = childGroupSysProcAttr()
 	cmd.Env = buildVCSStatusEnv()
 
 	out, err := cmd.CombinedOutput()
@@ -549,8 +580,8 @@ func runBuild(repo, cmdLine string, timeoutSec int) (int, string) {
 		if ctx.Err() == context.DeadlineExceeded {
 			if cmd.Process != nil {
 				// The group id is RE-VERIFIED before delivery: it is this child's pid, and the
-		// kernel may have recycled that number to an unrelated group (see killGroupGuard.go).
-		_, _ = signalProcessGroup(cmd.Process.Pid, cmd.Process.Pid, syscall.SIGKILL) //stylegate:ignore signal to a process group we are already abandoning; ESRCH is the expected error
+				// kernel may have recycled that number to an unrelated group (see killGroupGuard.go).
+				_, _ = signalProcessGroup(cmd.Process.Pid, cmd.Process.Pid, syscall.SIGKILL) //stylegate:ignore signal to a process group we are already abandoning; ESRCH is the expected error
 			}
 			return -1, "build timed out after " + buildItos(timeoutSec) + "s: " + outputTail(string(out))
 		}

@@ -4,7 +4,7 @@ package tools
 //
 // INCIDENT: at 21:04 on 2026-09-16 nine `refs/tags/archive/<branch>` refs
 // appeared within ONE second (the loose-ref mtimes are identical to the
-// millisecond) for nine branches in /home/user/work/GoPi — five of them
+// millisecond) for nine branches in /home/user/work/gopi — five of them
 // carrying `completed` task rows — with no ledger row and no reason recorded
 // anywhere. Every in-code archive lane (the park lane, the merge-time compile
 // gates) writes an ANNOTATED record next to the ref; these nine had none, and
@@ -126,6 +126,26 @@ const (
 	// 4×). The tag is the durable half of the refusal; the refusal itself is
 	// unchanged (no --allow-unrelated-histories lane).
 	ArchiveReasonUnrelatedHistory = "unrelated-history"
+	// ArchiveReasonMergedElsewhere — the branch's WORK is already on the
+	// integration branch even though the branch itself was never merged: the
+	// patch reached master by a DIFFERENT path (a cherry-pick, a manual redo).
+	// Written by the landed-residue arm (`gopi task archive --reclaim-landed`,
+	// archive_landed_refs.go) — the lane for a branch nobody ever DECIDED about
+	// and that no merge path will ever take because the work is already there.
+	//
+	// WHY IT IS NOT `superseded`: superseded says "a later branch/commit
+	// carries the INTENT"; this one says the very PATCHES are upstream, and the
+	// difference is the evidence — a reviewer asking "was this work lost?" gets
+	// a different answer from a tag written with this code (the recorded detail
+	// carries the seam's own sentence: ancestry, or patch-equivalence, or the
+	// lines being present). The measured case (2026-12-11): six `task/<id>`
+	// branches left behind by finished rows, each with
+	// `git reflog show master | grep -c <tip>` = 0 — never merged — whose work
+	// was on master anyway because a run redid it by hand.
+	//
+	// It is the SIXTH automatic lane and sits with its siblings: a lane writes
+	// it, no operator chooses it.
+	ArchiveReasonMergedElsewhere = "merged-elsewhere"
 	// ArchiveReasonReclaimCarried — the archive tag ALREADY recorded the
 	// decision; this code says the head ref was then RECLAIMED, i.e. the arm
 	// that removes a decided branch's ref carried the existing decision through
@@ -163,6 +183,9 @@ var ArchiveReasons = []string{
 	// The fifth automatic lane (merge-time published-anchor gate): a lane writes
 	// it, so it sits with the other four and no operator chooses it.
 	ArchiveReasonPublishedAnchor,
+	// The sixth automatic lane (the landed-residue arm, 2026-12-11): a lane
+	// writes it, so it sits with the other five and no operator chooses it.
+	ArchiveReasonMergedElsewhere,
 	// The reclaim arm's code (epic archive-reclaim-reason). It is written by a
 	// LANE, not chosen by an operator — but it is deliberately LAST in this
 	// automatic group, because it is the code a decision acquires when the tag
@@ -192,6 +215,8 @@ func ArchiveReasonDoc(code string) string {
 		return "the merge result would write a manifest row key twice (two sides added the same key at different positions and git unioned them); refused by the merge-time manifest gate"
 	case ArchiveReasonPublishedAnchor:
 		return "the merge result would carry a document of record whose published anchors no longer match the sources it publishes (the generator was not re-run after the anchor sources moved); refused by the merge-time published-anchor gate"
+	case ArchiveReasonMergedElsewhere:
+		return "the branch's work is already on master even though the branch was never merged — the patch (or its lines) reached master by another path, so the branch carries a finished deliverable nobody decided about; written by the landed-residue arm (gopi task archive --reclaim-landed)"
 	case ArchiveReasonFailedVerify:
 		return "the branch's post-merge verification failed and the work is not being repaired"
 	case ArchiveReasonSuperseded:

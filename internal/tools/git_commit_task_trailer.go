@@ -38,7 +38,7 @@ package tools
 // ── THE SECOND REFERENCE: WHICH MACHINE MADE IT ─────────────────────────────
 //
 // `git log` says nothing about the HOST that produced a commit, so across the
-// fleet (the host / hp / peer1) review and triage are blind on that axis: a
+// fleet (this host / hp / peer1) review and triage are blind on that axis: a
 // commit is visible but its author-machine is not. The same seam carries a
 // second trailer, `<HostTrailerKey>: <local hostname>`.
 //
@@ -125,6 +125,12 @@ const (
 	// gitCommitVerb is git's commit-creating verb. It is the ONE subcommand the
 	// injection recognises, and it is read from this constant everywhere.
 	gitCommitVerb = "commit"
+
+	// gitRemoveVerb is git's index-and-worktree removal verb. It is spelled here,
+	// beside gitCommitVerb, for the same reason: an operator-visible git
+	// vocabulary word has ONE definition site (Rules 1/13/14), and the
+	// clone-ground guard's path-scoped table must not type it inline.
+	gitRemoveVerb = "rm"
 
 	// gitCommitTrailerFlag is the command-line spelling that appends a trailer
 	// (git >= 2.32). It is spelled once so the injection and the "a caller

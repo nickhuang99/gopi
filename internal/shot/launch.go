@@ -48,7 +48,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/nickhuang99/gopi/internal/scratch"
@@ -426,11 +425,11 @@ func chromeMemoryMaxMB() int {
 // addressSpaceClamped reports whether THIS process's soft RLIMIT_AS is small
 // enough to forbid chrome's startup reservation.
 func addressSpaceClamped() bool {
-	var lim syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_AS, &lim); err != nil {
+	soft, ok := addressSpaceSoftLimit()
+	if !ok {
 		return false
 	}
-	return addressSpaceTooSmall(lim.Cur)
+	return addressSpaceTooSmall(soft)
 }
 
 // addressSpaceTooSmall is the pure predicate behind addressSpaceClamped: a soft

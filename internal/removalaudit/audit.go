@@ -176,6 +176,16 @@ const (
 	// a fix that never landed, because the delivery state was in no ledger).
 	FieldSha           = "sha"
 	FieldDeliveryPoint = "delivery_point"
+	// FieldGroundRepo is the PROVENANCE of `sha`: the repository whose HEAD the
+	// recorded tip was read out of. It is a field of its own rather than a
+	// second meaning for FieldRepo because the two answer different questions
+	// — `repo` is the directory the REMOVAL ran in, `ground_repo` is the
+	// repository the SHA BELONGS TO — and a cross-repository row (Rule 40: a
+	// row delivered into an export repository, whose ground was cloned from
+	// that repository) makes them different values. A reader that has to decide
+	// "may this sha be compared with the commit graph I am standing in?" cannot
+	// answer it from `repo`; it can from this field, or not at all.
+	FieldGroundRepo = "ground_repo"
 	// FieldBytes / FieldReason are the sandbox-reclaim record's payload: the
 	// measured size of the directory that was removed and the criterion that
 	// authorised it, verbatim. They are constants for the same reason as every
@@ -432,6 +442,29 @@ type Record struct {
 	// answerable by grep on ONE host.
 	Sha           string `json:"sha,omitempty"`
 	DeliveryPoint string `json:"delivery_point,omitempty"`
+	// GroundRepo is WHICH repository Sha belongs to: the recorded tip is the
+	// HEAD of the removed directory's own repository, and that repository is
+	// identified by the remote it was cloned from (its `origin`), captured by
+	// the caller while the directory still exists.
+	//
+	// WHY IT IS OPTIONAL AND WHY "" IS NOT A PASS (measured 2026-11-30). A tip
+	// without provenance is a commit in SOME repository, and a reader that
+	// compares it against a different repository's commit graph answers a
+	// question nobody asked. On this host the mixed pool was measurable: 556
+	// `kind=worktree-removal` records carrying a sha, 556 of them on `branch:
+	// master` (every clone ground stands on master), so a reader keyed on the
+	// branch alone picked a STRANGER's tip — row 01a22db6 was judged against
+	// 01a22dce's a02ba711. Filtering by `task_id` removes that, and this field
+	// removes the second half: row 01a22db6's own record carries
+	// 6fb44508 (its ground's HEAD) while the delivery is judged in the repo the
+	// row declares, so the sha is evidence only if the two repositories are the
+	// same one.
+	//
+	// A record written before this field existed carries no provenance. That is
+	// an honest "unknown", never a licence to assume the reader's repository:
+	// see tools.deliveryProofGroundRemovalTip, which refuses such a record and
+	// says so.
+	GroundRepo string `json:"ground_repo,omitempty"`
 	// The anchor's holder identity (KindWorktreeGround only). Kept as their own
 	// fields rather than folded into Evidence so a reader decides liveness from
 	// VALUES — a (pid, start-ticks) pair and a session id — and never by parsing
@@ -516,16 +549,42 @@ func WorktreeRemove(arm Arm, repo, worktree, branch, taskID, evidence string) {
 // caller did not resolve a tip", omitted rather than faked: an invented sha is
 // worse than an absent one (the same contract BranchDeleteAt's fields carry).
 func WorktreeRemoveAt(arm Arm, repo, worktree, branch, taskID, tip, evidence string) {
+	WorktreeRemoveAtGround(arm, repo, worktree, branch, taskID, tip, "", evidence)
+}
+
+// WorktreeRemoveAtGround is WorktreeRemoveAt WITH the PROVENANCE of the tip:
+// the repository the recorded sha belongs to, captured before the directory
+// went away.
+//
+// WHY THE PROVENANCE IS A PARAMETER OF ITS OWN AND NOT DERIVED FROM `repo`
+// (measured 2026-11-30, row 01a22db6). `repo` is where the REMOVAL ran; the sha
+// was read out of the DIRECTORY'S own repository. For a clone-channel ground the
+// two are the same repository most of the time, and for the Rule 40 shape — a
+// row whose deliverable is an EXPORT repository, cloned ground and all — they
+// are not: the ground's HEAD was 6fb44508 in `/home/user/work/github/gopi`,
+// while the row's delivery is judged against `/home/user/work/github/gopi`
+// declared as its deliverable repo from a DIFFERENT clone. A reader comparing
+// 6fb44508 with the wrong commit graph judges a commit that has nothing to do
+// with the delivery (that sha was an ancestor of the export repository's master
+// and the row was judged `delivered` for someone else's commit — the false green
+// this field exists to prevent).
+//
+// "" IS THE HONEST UNKNOWN, not a pass: a caller that could not resolve the
+// ground's origin writes nothing rather than the removal's own repo (an invented
+// provenance is worse than an absent one, the same contract FieldSha carries),
+// and the reader treats a record without provenance as unusable and says so.
+func WorktreeRemoveAtGround(arm Arm, repo, worktree, branch, taskID, tip, groundRepo, evidence string) {
 	emit(Record{
-		Kind:     KindWorktreeRemoval,
-		Arm:      string(arm),
-		Op:       OpWorktreeRemove,
-		Repo:     repo,
-		Target:   worktree,
-		Branch:   branch,
-		TaskID:   taskID,
-		Evidence: evidence,
-		Sha:      tip,
+		Kind:       KindWorktreeRemoval,
+		Arm:        string(arm),
+		Op:         OpWorktreeRemove,
+		Repo:       repo,
+		Target:     worktree,
+		Branch:     branch,
+		TaskID:     taskID,
+		Evidence:   evidence,
+		Sha:        tip,
+		GroundRepo: groundRepo,
 	})
 }
 
@@ -807,6 +866,50 @@ func BranchDeleteRecords(path string) (map[string][]Record, error) {
 // existed. `WorktreeRemoveAt` now writes the tip; this is its reader.
 func WorktreeRemovalRecords(path string) (map[string][]Record, error) {
 	return RecordsByBranch(path, KindWorktreeRemoval)
+}
+
+// WorktreeRemovalRecordsByTask is the SAME read as WorktreeRemovalRecords,
+// keyed by the LEDGER ROW a record names instead of by the branch the removed
+// directory stood on.
+//
+// WHY THE BRANCH KEY WAS THE WRONG QUESTION (measured 2026-11-30, this host's
+// sink). Every clone ground stands on `master`: of the 556 `kind=worktree-
+// removal` records carrying a sha, 556 name `branch: master`, so "the newest
+// record for master" answers with whichever row's ground was reclaimed most
+// recently — the delivery proof for 01a22db6 was handed 01a22dce's a02ba711, a
+// commit from a completely different row. The row id is the address that is
+// unique by construction, and it is already on the record.
+//
+// A record with NO task_id is SKIPPED, never used as a branch-level fallback:
+// falling back would reinstate exactly the mixing this reader removes, and the
+// caller cannot tell the two apart once the fallback has answered. Records keep
+// FILE ORDER inside each key, so the newest is the last one.
+func WorktreeRemovalRecordsByTask(path string) (map[string][]Record, error) {
+	if strings.TrimSpace(path) == "" {
+		resolved, why := SinkPath()
+		if resolved == "" {
+			return nil, fmt.Errorf("no removal-audit sink to read: %s", why)
+		}
+		path = resolved
+	}
+	recs, err := Records(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return map[string][]Record{}, nil
+		}
+		return nil, err
+	}
+	out := map[string][]Record{}
+	for _, rec := range recs {
+		if rec.Kind != KindWorktreeRemoval {
+			continue
+		}
+		if strings.TrimSpace(rec.TaskID) == "" {
+			continue
+		}
+		out[rec.TaskID] = append(out[rec.TaskID], rec)
+	}
+	return out, nil
 }
 
 // RecordsByBranch reads the sink once and groups the records of ONE kind by

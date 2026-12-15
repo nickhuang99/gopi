@@ -13,7 +13,7 @@ gopi-chat - an interactive, multi-turn chat session on the gopi CLI
 <!-- BEGIN SYNOPSIS (copied verbatim from `gopi <verb> -h` by internal/standards/mancensus) -->
 
 ```
-gopi chat [--tools] [--no-editor] [--no-color] [-v|--verbose] [--dump-screen[=PATH]|--no-dump-screen] [--screen-stream[=PATH]|--no-screen-stream] [--screen-replay SESSION|FILE] [--voice-audio FILE] [--resume SESSION] [--replay SESSION [--from-turn N]] [--policy POSTURE] [--film DIR [--out FILE.gif]] [chat-ideal-geometry COLSxROWS] [ambiguous-width wide|narrow] [chat-surface-turns N] [raw-log-path|session-id]
+gopi chat [--tools] [--no-editor] [--no-notify|--no-events] [--no-color] [-v|--verbose] [--dump-screen[=PATH]|--no-dump-screen] [--screen-stream[=PATH]|--no-screen-stream] [--screen-replay SESSION|FILE] [--voice-audio FILE] [--resume [SESSION]] [--replay SESSION [--from-turn N]] [--policy POSTURE] [--film DIR [--out FILE.gif]] [chat-ideal-geometry COLSxROWS] [ambiguous-width wide|narrow] [chat-surface-turns N] [raw-log-path|session-id]
        gopi chat --once [-p|--prompt PROMPT] [--tools] [--max-turns N]
                         [--max-seconds S] [--stop-on TEXT]
 ```
@@ -199,8 +199,24 @@ until the sentence closes. `audio_engine_param.sauc.endpoint` overrides the
 choice, on both arms. The `recording` and `local` engines keep the six-second
 window loop.
 
-`--resume SESSION`
-: continue a session named by the seed argument.
+`--resume [SESSION]`
+: continue a session named by the seed argument, restoring the options that
+session was started with.
+
+  **With no session, the flag CHOOSES one:** it continues the MOST RECENT chat
+session — the one whose own record (`session.jsonl`) was written last — and it
+NAMES the one it picked, with its directory and last turn, on stderr before
+entering it. The scan covers chat sessions only (a `gopi "<prompt>"` run records
+no conversation to continue), and it SKIPS every session a live process holds:
+`runlock.LiveHolderOf` reads `/proc/locks` without taking the lock, so a chat
+running in another terminal is never stolen out from under it.
+
+  **Every refusal exits non-zero and names its own cause** — the root cannot be
+read, no chat session exists, or every candidate is excluded (the message
+carries the per-class counts and reasons). A bare `--resume` therefore NEVER
+falls back to a fresh conversation: an operator who typed it asked to continue
+something. `--resume=` with an EMPTY value stays a USAGE error — an operand was
+typed and left empty, which is a different command line from the bare flag.
 
 `--replay SESSION`
 : re-run a RECORDED session on this very surface.

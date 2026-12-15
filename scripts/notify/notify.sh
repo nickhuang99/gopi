@@ -178,6 +178,40 @@ readonly PEER_TMP_PREFIX=".peer-pull"
 readonly STATE_DIR_ENV="GOPI_NOTIFY_STATE_DIR"
 readonly CURSOR_STALE_SEC_ENV="GOPI_NOTIFY_CURSOR_STALE_SEC"
 readonly PEER_LIMIT_ENV="GOPI_NOTIFY_PEER_LIMIT"
+
+# ---- THE PULL SCHEDULE: automatic (default) or on demand -------------------
+# WHY THIS KNOB EXISTS (task 01a2485a, 2026-12-06). The peer pull used to be
+# UNCONDITIONAL: every local event fired one ssh leg per declared peer, and a
+# peer's new events were fanned out to every chat slot. On a machine whose
+# anchor carries thousands of lifecycle events that is the second half of the
+# noise problem — the first half is the event allow-list (internal/tools/
+# tasknotify.go), and this is the half that decides WHEN other machines' events
+# arrive here at all.
+#
+# THE TWO SETTINGS, and neither is a new dependency (Rule 35): both are read by
+# the single script that already runs, they start no timer, spawn no daemon and
+# schedule nothing. A host that sets neither behaves EXACTLY as it did before.
+#
+#   GOPI_NOTIFY_PEER_PULL=0   automatic pull OFF for this run. The local event
+#                             is still delivered and still anchored; only the
+#                             ssh legs and the peer fan-out are dropped, and the
+#                             run SAYS SO on stderr (a silent skip would be the
+#                             Rule-15 defect: "no peer events" and "peer reading
+#                             is off" would look identical).
+#   <this script> --pull-peer  the MANUAL one-shot: read every declared peer
+#                             once, deliver what is new, and exit — no stdin
+#                             payload is read, nothing is anchored, no chat
+#                             slot's own event is delivered. This is what makes
+#                             "平时不自动拉、偶尔手动拉" a real state instead of
+#                             a gap: the cursor files are the same ones the
+#                             automatic pull uses, so a manual pull advances the
+#                             same position and no event is delivered twice.
+readonly PEER_PULL_ENV="GOPI_NOTIFY_PEER_PULL"
+readonly PEER_PULL_MANUAL_FLAG="--pull-peer"
+# The accepted OFF spellings. Anything else (unset, "", 1, yes, true, a typo) is
+# ON, because the DEFAULT is the historic behaviour and a knob that silently
+# read a typo as "off" would quiet the operator's alarms on a guess.
+readonly PEER_PULL_OFF_VALUES=" 0 no off false disabled "
 # 6 hours: long enough that a quiet night is not a stall, short enough that a
 # broken pull is visible the same working day.
 readonly CURSOR_STALE_SEC_DEFAULT=21600
@@ -346,7 +380,50 @@ fi
 
 
 
-payload="$(cat)"
+# ---- 1b. THE MODE: one-shot event on stdin, or a MANUAL peer pull ----------
+# The two modes differ in what they touch, so the split happens HERE, before the
+# payload is read: an automatic run's input is the event the producer wrote on
+# stdin (a pipe — read exactly once), and a manual pull has NO producer, so
+# reading stdin would block forever on a terminal or swallow whatever happened to
+# be attached. The ordering is the whole safety property.
+#
+#   (default)      payload on stdin → deliver to every slot → pull peers (unless
+#                  GOPI_NOTIFY_PEER_PULL says otherwise) → anchor the payload
+#   --pull-peer    no stdin at all → pull every declared peer once → exit. It
+#                  writes NO anchor row (this machine produced no event) and
+#                  delivers NO local event (there is none). The cursor files are
+#                  the SAME ones the automatic path advances, so a manual pull
+#                  cannot cause a double delivery of an event already seen.
+manual_pull=0
+for _mp_arg in "$@"; do
+	case "$_mp_arg" in
+	"$PEER_PULL_MANUAL_FLAG") manual_pull=1 ;;
+	*)
+		printf 'notify.sh: unknown argument %q (the only one is %s — automatic runs take their event on stdin)\n' \
+			"$_mp_arg" "$PEER_PULL_MANUAL_FLAG" >&2
+		exit 2
+		;;
+	esac
+done
+
+# THE AUTOMATIC PULL SWITCH. Unset/empty is ON (the historic behaviour, so a
+# host that configures nothing is unchanged); the OFF spellings are the named
+# list above and nothing else, because reading a typo as "off" would quiet the
+# operator's alarms on a guess. A refusal is never silent: the skip is reported
+# with the knob's name so the reader can tell "off" from "nothing arrived".
+peer_pull_auto=1
+case "$PEER_PULL_OFF_VALUES" in
+*" ${!PEER_PULL_ENV:-} "*)
+	peer_pull_auto=0
+	;;
+esac
+if [ "$manual_pull" -eq 1 ]; then
+	peer_pull_auto=1
+fi
+
+if [ "$manual_pull" -eq 0 ]; then
+	payload="$(cat)"
+fi
 
 # ---- 2. extract one string field from a payload ----------------------------
 # The delivery target is a chat CONSOLE, so what it needs is the fact, not the
@@ -1429,7 +1506,9 @@ if [ -z "$gopi_bin" ]; then
 	printf 'notify.sh: no `gopi` on PATH — skipping chat delivery (the event is still appended to %s)\n' "$SINK_FILE" >&2
 fi
 
-deliver_all "$(build_message "$payload" "")"
+if [ "$manual_pull" -eq 0 ]; then
+	deliver_all "$(build_message "$payload" "")"
+fi
 
 # The cursor files and the spools live in the anchor directory, so it has to
 # exist before the peer pull. A failure here is REPORTED and skips the pull; the
@@ -1477,7 +1556,19 @@ if [ "$sink_ready" -eq 1 ]; then
 			"$NOTIFY_DELIVER_MULTI_FLAG" >&2
 	fi
 	sweep_stale_spools
-	pull_peer_events
+	if [ "$peer_pull_auto" -eq 1 ]; then
+		pull_peer_events
+	else
+		printf 'notify.sh: peer pull OFF for this run (%s=%s) — no peer was read; the manual form is `%s %s`\n' \
+			"$PEER_PULL_ENV" "${!PEER_PULL_ENV:-}" "$NOTIFY_SCRIPT_NAME" "$PEER_PULL_MANUAL_FLAG" >&2
+	fi
+fi
+
+# THE MANUAL PULL ENDS HERE. It has no payload to anchor and no local event to
+# deliver — the exit status is its whole report, and the peer health records
+# written by pull_peer_events are what a later reader consults.
+if [ "$manual_pull" -eq 1 ]; then
+	exit 0
 fi
 
 if ! mkdir -p "$SINK_DIR"; then

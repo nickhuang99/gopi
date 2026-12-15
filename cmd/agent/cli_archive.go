@@ -2,7 +2,7 @@
 // the decided-exclusion namespace (refs/tags/archive/<branch>) from a shell.
 //
 // WHY THIS VERB EXISTS (epic hand-archive-gate, 2026-09-16): at 21:04 nine
-// branches in /home/user/work/GoPi were archived by hand — `git tag
+// branches in /home/user/work/gopi were archived by hand — `git tag
 // archive/<branch> <branch>`, nine loose refs written inside one second, five
 // of them over task rows the ledger calls `completed` — with no ledger row
 // and no reason recorded anywhere. The tag is the project's decided-exclusion
@@ -69,10 +69,20 @@ task/<id> branch is reclaimed like any other.
 
 Usage:
   gopi task archive <branch> --reason <code> [--detail TEXT] [--override-completed]
-  gopi task archive --check [--repo PATH]        classify EVERY archive tag,
-                                            and name the decided-but-not-landed
-                                            set a re-dispatch can act on
+  gopi task archive --check [--repo PATH]        classify EVERY branch this repo
+                                            can name — the ARCHIVED ones
+                                            (refs/tags/archive/) AND the LIVE
+                                            ones (refs/heads/, minus the
+                                            integration refs) — and name the
+                                            decided-but-not-landed set a
+                                            re-dispatch can act on
   gopi task archive --reclaim [--repo PATH]      remove the decided branches' refs
+  gopi task archive --reclaim-landed [--repo PATH]
+                                            judge every UNDECIDED task/* branch:
+                                            archive + reclaim the ones whose
+                                            work is already on master (reason
+                                            merged-elsewhere), keep the ones a
+                                            merge would rewrite
   gopi task archive --verify-commit <rev> [--repo PATH]
                                             is <rev> usable as evidence that
                                             master ALREADY implements something?
@@ -91,16 +101,51 @@ Flags:
   --reason CODE        Why the branch is being archived (required).
   --detail TEXT        Free text recorded under the reason (who/what context).
   --override-completed Acknowledge archiving a completed/verified task's branch.
-  --check              Classify EVERY archived branch, not only the decided
-                       ones: reason (recorded/absent) × owner row
-                       (decided/open/none) × LANDING (is the tag's work on the
-                       integration ref? — the tag's tip ancestry, and for a
-                       tip that is not an ancestor, whether the paths the
-                       branch ADDED are present). Then name the
-                       decided-but-NOT-LANDED set: a row that says the work
-                       finished over a branch whose work is nowhere. The
+  --check              Classify EVERY branch of the repo, from BOTH namespaces:
+                       the ARCHIVED ones (refs/tags/archive/ — a branch that was
+                       decided and deleted) and the LIVE ones (refs/heads/,
+                       minus the integration refs the criterion names) — by
+                       reason (recorded/absent) × owner row (decided/open/none)
+                       × LANDING (is the branch's work on the integration ref?
+                       — its tip ancestry, and for a tip that is not an
+                       ancestor, whether the paths it added are present). Then
+                       name the decided-but-NOT-LANDED set: a row that says the
+                       work finished over a branch whose work is nowhere. The
                        reason-less tags over a completed/verified row are
-                       reported first, unchanged. Exit 1 on either finding.
+                       reported first, unchanged.
+                       THE COVERAGE SENTENCE IS A CLAIM, NOT A HEADER: "every
+                       branch accounted for" prints only when BOTH namespaces
+                       were read and the live population is non-empty. An
+                       unreadable refs/heads/, an empty one, an unparsable ref
+                       line, or an empty population each print the honest
+                       variant naming the cause — and are a FINDING (exit 1).
+                       ONE shape is the exception, and it is this command's own
+                       end state: a repo whose refs/heads/ carries nothing but
+                       the trunk. Archiving a branch REMOVES the head it
+                       decided, so "no live branch" is what a fully remediated
+                       repo looks like. It still prints the honest variant
+                       naming the namespace it accounts for (the claim is
+                       refused — that sentence is about coverage, never about
+                       the exit code), but it is NOT a finding: a clean repo is
+                       not an operator action item.
+  --reclaim-landed     The SECOND reclaim arm, for the branches NOBODY decided
+                       about. It looks at refs/heads/task/* only, and only at
+                       branches that carry no archive tag, are held by no
+                       registered worktree and are tracked by no non-terminal
+                       ledger row. For each it asks the package's delivery seam
+                       whether the WORK is already on master (ancestry, then
+                       git cherry patch-id equivalence — the cherry-pick path —
+                       then the line-content leg). LANDED: the fact becomes a
+                       decision through the one archive writer (reason
+                       merged-elsewhere) and the head ref is removed through
+                       the one deletion arm, so archive/<branch> and its
+                       refs/gopi/archive-reason/<branch> record survive the
+                       removal. NOT LANDED: the branch is KEPT and the row says
+                       what merging it would cost — merge-tree --write-tree is
+                       run with no working tree touched, and the paths the
+                       merge result differs from master by are counted. An
+                       unmeasurable question KEEPS the ref. Exit 0 with the
+                       report; a scan that could not run exits 1.
   --verify-commit REV  ONE COMMAND that falsifies "X is already on master": it
                        peels REV to a commit, asks git merge-base --is-ancestor
                        <c> master (the EXIT STATUS is the verdict), and lists
@@ -132,6 +177,7 @@ Examples:
   gopi task archive fix/broken --reason compile-failure
   gopi task archive feat/forgotten --reason hand-mistake --override-completed
   gopi task archive --check
+  gopi task archive --reclaim-landed
   gopi task archive --verify-commit e1701ac8
   gopi task archive --unreachable
   gopi task archive --rescue-tip 00fb325abef8 --reason hand-mistake --detail "orphaned tip from task/01a10e23"
@@ -155,7 +201,7 @@ func archiveReasonUsageLines() string {
 var archiveFlagMembers = map[string]bool{
 	"reason": true, "detail": true, "override-completed": true,
 	"check": true, "reclaim": true, "repo": true, "verify-commit": true,
-	"unreachable": true, "rescue-tip": true,
+	"unreachable": true, "rescue-tip": true, "reclaim-landed": true,
 }
 
 // archiveOptions is the parsed archive command line.
@@ -179,6 +225,11 @@ type archiveOptions struct {
 	// mode's PARAMETER: the subject is a commit, not a branch name, so the
 	// positional slot stays the branch archive's.
 	RescueTip string
+	// ReclaimLanded is the landed-residue mode: judge every UNDECIDED
+	// `task/*` branch, archive-and-reclaim the ones whose work is already on
+	// the integration branch, and keep (with the cost of a merge spelled out)
+	// every one whose work is not. Its parameter is --repo, like --check.
+	ReclaimLanded bool
 }
 
 // archiveProgTopLevel is the top-level spelling this verb's error lines name.
@@ -214,6 +265,9 @@ func archiveOperandlessModes(opts archiveOptions) []string {
 	if opts.RescueTip != "" {
 		modes = append(modes, archiveRescueTipFlag)
 	}
+	if opts.ReclaimLanded {
+		modes = append(modes, archiveReclaimLandedFlag)
+	}
 	return modes
 }
 
@@ -225,12 +279,48 @@ func archiveOperandlessModes(opts archiveOptions) []string {
 const archiveReasonNamespaceLabel = "archive reason namespace"
 
 const (
-	archiveCheckFlag        = "--check"
-	archiveReclaimFlag      = "--reclaim"
-	archiveVerifyCommitFlag = "--verify-commit"
-	archiveUnreachableFlag  = "--unreachable"
-	archiveRescueTipFlag    = "--rescue-tip"
+	archiveCheckFlag         = "--check"
+	archiveReclaimFlag       = "--reclaim"
+	archiveVerifyCommitFlag  = "--verify-commit"
+	archiveUnreachableFlag   = "--unreachable"
+	archiveRescueTipFlag     = "--rescue-tip"
+	archiveReclaimLandedFlag = "--reclaim-landed"
 )
+
+// archiveOperandlessRefusal decides WHICH reason the zero-positional dispatch arm
+// prints, and it is the one place that decision lives (cmd/agent/cli_tasks.go asks
+// it; the branch parser's own error is never reinterpreted anywhere else).
+//
+// THE TWO SHAPES BOTH END "no operand", AND THEY ARE DIFFERENT INSTRUCTIONS:
+//
+//	`gopi task archive`                   — no mode at all: the historical
+//	                                        "missing task_id" refusal, unchanged
+//	`gopi task archive --check --reclaim`  — two modes: the parser's OWN sentence
+//
+// The second used to reach the operator as the first: the dispatch arm probed the
+// parse for a boolean and dropped its reason, so `--check --reclaim` answered
+// "missing required parameter: task_id (positional)" and the operator was sent to
+// add an operand to a command line whose actual defect was a misread flag. That is
+// Rule 15's most expensive shape — an error rewritten into an UNRELATED error —
+// because the fix it invites makes the next attempt worse, not better.
+//
+// The discriminator is FLAG PRESENCE, never the text of aerr: a caller matching the
+// wording would go silently green the day the sentence is reworded (Rule 1 — a
+// meaning-carrying string has one home, and a substring test is not it). The flag
+// names are the constants beside this function (Rule 1b), so a renamed flag cannot
+// leave this test looking for a spelling nothing emits.
+//
+// ok is false when no operand-less flag was given at all, and when the refusal is
+// merely "no operand" for some other reason (a flag missing its value, a blank or
+// unknown --reason, `no branch given`) — those keep the historical task_id
+// refusal, because naming a mode is what makes the parser's reason the operator's
+// business.
+func archiveOperandlessRefusal(opts archiveOptions, aerr error) (error, bool) {
+	if aerr == nil || len(archiveOperandlessModes(opts)) == 0 {
+		return nil, false
+	}
+	return aerr, true
+}
 
 // parseArchiveArgs parses the archive flags without touching the process
 // (unit-testable, per the parseShotArgs pattern).
@@ -246,15 +336,16 @@ func parseArchiveArgs(args []string) (archiveOptions, error) {
 		}
 	}
 	opts := archiveOptions{
-		Reason:       strings.TrimSpace(fs.get("reason")),
-		Detail:       strings.TrimSpace(fs.get("detail")),
-		Override:     fs.seen["override-completed"],
-		Check:        fs.seen["check"],
-		Reclaim:      fs.seen["reclaim"],
-		Repo:         strings.TrimSpace(fs.get("repo")),
-		VerifyCommit: strings.TrimSpace(fs.get("verify-commit")),
-		Unreachable:  fs.seen["unreachable"],
-		RescueTip:    strings.TrimSpace(fs.get("rescue-tip")),
+		Reason:        strings.TrimSpace(fs.get("reason")),
+		Detail:        strings.TrimSpace(fs.get("detail")),
+		Override:      fs.seen["override-completed"],
+		Check:         fs.seen["check"],
+		Reclaim:       fs.seen["reclaim"],
+		Repo:          strings.TrimSpace(fs.get("repo")),
+		VerifyCommit:  strings.TrimSpace(fs.get("verify-commit")),
+		Unreachable:   fs.seen["unreachable"],
+		RescueTip:     strings.TrimSpace(fs.get("rescue-tip")),
+		ReclaimLanded: fs.seen["reclaim-landed"],
 	}
 	// THE OPERAND-LESS MODES ARE MUTUALLY EXCLUSIVE, and the refusals are
 	// spelled here rather than left to whichever arm happens to run first: a
@@ -284,9 +375,9 @@ func parseArchiveArgs(args []string) (archiveOptions, error) {
 	if opts.Check && opts.Reclaim {
 		return opts, fmt.Errorf("%s and %s are two different sweeps; pass one", archiveCheckFlag, archiveReclaimFlag)
 	}
-	if opts.Check || opts.Reclaim {
+	if opts.Check || opts.Reclaim || opts.ReclaimLanded {
 		if len(positional) > 0 {
-			return opts, fmt.Errorf("--check/--reclaim take no branch argument (got %q)", positional[0])
+			return opts, fmt.Errorf("--check/--reclaim/%s take no branch argument (got %q)", archiveReclaimLandedFlag, positional[0])
 		}
 		return opts, nil
 	}
@@ -339,6 +430,10 @@ func runArchiveSubcommand(progName string, args []string) {
 	}
 	if opts.Reclaim {
 		runArchiveReclaim(opts.Repo)
+		return
+	}
+	if opts.ReclaimLanded {
+		runArchiveReclaimLanded(opts.Repo)
 		return
 	}
 	if opts.Unreachable {
@@ -429,14 +524,17 @@ func formatArchiveResult(res tools.ArchiveBranchResult) string {
 
 // runArchiveCheck runs the backlog check and exits 1 on findings (a check
 // whose failure mode is silent is not a check). The report itself is the
-// deliverable — it names the tags AND their owning rows.
+// deliverable — it names the branches AND their owning rows.
 //
 // TWO SECTIONS, ONE EXIT CODE. The backlog report answers the 21:04 question
 // (a reason-less tag over a decided row) and prints FIRST, unchanged, so a
 // reader's existing grep keeps working. The classification report answers the
-// question the backlog's own narrowing left open — EVERY archived branch,
-// classified by reason × owner row × landing — and names the re-dispatchable
-// set inside it. Either section finding something is a non-zero result.
+// question the backlog's own narrowing left open — EVERY branch the repo can
+// name, from BOTH namespaces (refs/tags/archive/ and refs/heads/), classified by
+// reason × owner row × landing — and names the re-dispatchable set inside it.
+// Either section finding something is a non-zero result, and so is an
+// INCOMPLETE COVERAGE: a census that cannot say what it counted is a finding
+// independent of what it counted (epic 01a262ef constraint 8).
 func runArchiveCheck(repoPath string) {
 	repo, err := archiveTargetRepo(repoPath)
 	if err != nil {
@@ -625,4 +723,31 @@ func runArchiveVerifyCommit(opts archiveOptions) {
 		return
 	}
 	os.Exit(1)
+}
+
+// runArchiveReclaimLanded is the `--reclaim-landed` face: the landed-residue
+// sweep alone, with no branch argument.
+//
+// THE TWO VERDICTS ARE ASYMMETRIC ON PURPOSE, and that is the whole safety shape
+// of this mode. An `archived` row means the decision was recorded AND the head
+// was removed; a `kept` row means a FACT (a tag, a worktree, a live row), an
+// unmeasurable question, or a measured merge cost stood the branch up — and its
+// sentence names which, with the file count when the probe answered.
+//
+// Exit status follows the `--reclaim` face's rule, not an invented one: rows the
+// sweep REFUSED are reported and exit 0 (a refusal is a decision, not a failure
+// of the command that asked), while a SCAN failure exits 1, because the sweep
+// could not answer at all (Rule 15 — a scan that could not run must never render
+// as a clean zero).
+func runArchiveReclaimLanded(repoPath string) {
+	repo, err := archiveTargetRepo(repoPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gopi task archive %s: %v\n", archiveReclaimLandedFlag, err)
+		os.Exit(1)
+	}
+	res := tools.ArchiveLandedResidueRefs(repo)
+	fmt.Print(tools.ArchiveLandedReport(res))
+	if res.Err != "" {
+		os.Exit(1)
+	}
 }

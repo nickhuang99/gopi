@@ -31,6 +31,29 @@ const (
 	// freshness verdict says so instead of guessing.
 	RevisionLdflagPath = "github.com/nickhuang99/gopi/internal/version.Revision"
 
+	// VersionLdflagPath is the same `importpath.name` shape for the VERSION the
+	// binary reports (internal/version's package-level `var Version`). It exists
+	// because a self-built binary's version is DERIVED, not compiled in: measured
+	// on a fresh clone (epic 01a20a34), `make build && ./bin/gopi --version`
+	// answered v0.5.0 — the compile-time default, full stop — while
+	// `git describe --tags --always --dirty` answered v0.5.0-23-g629241a2b-dirty
+	// for the very same tree, because only CI passed a `-X` operand. (The report
+	// that opened the epic put the tree at v0.5.3; no such tag exists in any
+	// reachable object store — see the Makefile's header. The defect stands on the
+	// measurement above, which needs no release tag to be true.) Makefile now
+	// derives the value from the tree and stamps it through this operand.
+	//
+	// ONE spelling, held against the Makefile's literal by
+	// internal/standards/version_ldflags_gate_test.go — the same guard the
+	// revision operand gets, for the same reason: the linker checks NEITHER
+	// half, so a typo here is a silent no-op at exit 0 (memory #16068/#16070).
+	VersionLdflagPath = "github.com/nickhuang99/gopi/internal/version.Version"
+
+	// VersionVarName is VersionLdflagPath's variable half on its own, so a
+	// checker can assert the halves agree instead of pattern-matching the whole
+	// string (the same shape RevisionVarName has).
+	VersionVarName = "Version"
+
 	// LdflagXKey is the linker flag that writes a string variable; with its
 	// operand it reads `-X <importpath>.<name>=<value>`.
 	LdflagXKey = "-X"

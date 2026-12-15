@@ -376,6 +376,18 @@ var verbAliases = []verbAlias{
 		reason:    "the ONE standard agent sandbox (create/run/show); `gopi tool sandbox` is the command",
 	},
 	{
+		// The bare word the group serves and the top level does not — the SAME
+		// class as `tokens` below, and it was found by the group's own gate rather
+		// than by an incident: `TestToolGroupWordsAreTheOnlyDoor` refuses a leaf
+		// that is refused nowhere at argv[0], because `gopi canvas` would fall
+		// through to the bare-prompt path and buy a real agent run. Every leaf of
+		// this group carries such a row for exactly that reason.
+		alias:     CliVerbCanvas,
+		canonical: toolHome(CliVerbCanvas),
+		retired:   true,
+		reason:    "draw a character canvas from a script (cells, layers, CJK-safe); `gopi tool canvas` is the command",
+	},
+	{
 		// The bare word the group serves and the top level does not (task
 		// 01a19be7…, 2026-11-02). `gopi tool tokens` is its one door, and until
 		// this row existed the bare word was in NO vocabulary — measured in an

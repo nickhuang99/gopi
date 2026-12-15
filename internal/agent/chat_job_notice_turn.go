@@ -88,6 +88,19 @@ func jobNoticeInjectionMessage(n tools.JobNotice) string {
 func (a *Agent) injectJobNotice(n tools.JobNotice) {
 	msg := jobNoticeInjectionMessage(n)
 	a.Ctx.AddUserMessage(msg)
+	// AN INBOUND MESSAGE IS AN INPUT, so the request that first carries it is a
+	// TURN OPENING and carries the turn stamp (clock.go openTurn) — this is the
+	// one arm where the input arrives mid-turn, which is exactly why the
+	// decision lives at the append site rather than in a reader looking at the
+	// conversation later.
+	//
+	// A JOB COMPLETION IS NOT AN INPUT: it reports the model's OWN work coming
+	// back, so it opens nothing — the same reading the session record's turn
+	// counter applies (tools.JobNotice documents the two shapes on one field:
+	// exactly one of External and JobID is ever populated).
+	if n.External != nil {
+		a.openTurn()
+	}
 	if a.SessionLog != nil {
 		a.SessionLog.LogUser(newUUIDv4(), msg)
 	}

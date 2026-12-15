@@ -8,10 +8,8 @@ import (
 	"os/signal"
 	"sync"
 	"sync/atomic"
-	"syscall"
-	"time"
 
-	"golang.org/x/sys/unix"
+	"time"
 
 	"github.com/nickhuang99/gopi/internal/sgr"
 	"github.com/nickhuang99/gopi/internal/signalrec"
@@ -32,19 +30,19 @@ const (
 	// (CR→NL translation — cleared so Enter arrives as CR and can be told
 	// apart from a pasted NL), BRKINT (break → SIGINT), plus the parity and
 	// framing handling (INPCK/ISTRIP/PARMRK/IGNBRK).
-	rawInputFlags = unix.IXON | unix.ICRNL | unix.BRKINT | unix.INPCK | unix.ISTRIP | unix.PARMRK | unix.IGNBRK
+	rawInputFlags = termInputFlags
 	// rawOutputFlags are cleared on output: OPOST (all output
 	// post-processing, so our LF means LF and our CR means "column 0").
-	rawOutputFlags = unix.OPOST
+	rawOutputFlags = termOutputFlags
 	// rawLocalFlags are cleared locally: ECHO/ECHONL/ICANON (we own the line
 	// buffer and draw it ourselves), ISIG (Ctrl+C arrives as a byte — the chat
 	// REPL finalizes its session on it itself), IEXTEN.
-	rawLocalFlags = unix.ECHO | unix.ECHONL | unix.ICANON | unix.ISIG | unix.IEXTEN
+	rawLocalFlags = termLocalFlags
 	// rawControlFlags are reset and then set to rawControlValue: 8-bit
 	// characters, no parity.
-	rawControlFlags = unix.CSIZE | unix.PARENB
+	rawControlFlags = termControlFlags
 	// rawControlValue is the control-flag value raw mode installs: CS8.
-	rawControlValue = unix.CS8
+	rawControlValue = termControlValue
 	// rawVMIN makes read(2) return as soon as one byte is available; rawVTIME
 	// leaves no inter-byte timer (we do our own paste-burst timing).
 	rawVMIN  = 1
@@ -294,6 +292,14 @@ type Terminal struct {
 	// Open, before the editor's read loop exists), so the lock is what makes that
 	// a property of the code rather than of the wiring.
 	probeMu sync.Mutex
+	// evacuatedAnswers counts the ANSWER bytes this terminal DISCARDED instead
+	// of leaving them on the tty input queue — the probe tails (probe.go,
+	// keyprotocol.go) plus Close's own evacuation. It is a measurement, not a
+	// statistic: a non-zero value is the evidence that the terminal answered
+	// after the probe had stopped asking, which is the shape of the defect this
+	// counter exists for (task 01a25195-f595). Guarded by probeMu, read by
+	// EvacuatedAnswers.
+	evacuatedAnswers int
 }
 
 // Open puts in into raw mode (saving the snapshot first) and starts watching
@@ -372,8 +378,8 @@ func rawState(snap termiosState) termiosState {
 	next.raw.Lflag &^= rawLocalFlags
 	next.raw.Cflag &^= rawControlFlags
 	next.raw.Cflag |= rawControlValue
-	next.raw.Cc[unix.VMIN] = rawVMIN
-	next.raw.Cc[unix.VTIME] = rawVTIME
+	next.raw.Cc[termCCIndexVMIN] = rawVMIN
+	next.raw.Cc[termCCIndexVTIME] = rawVTIME
 	return next
 }
 
@@ -402,7 +408,19 @@ func (t *Terminal) startWinch() error {
 	t.winchSig = make(chan os.Signal, winchPipeBytes)
 	t.stopSig = make(chan struct{})
 	t.winchDone = make(chan struct{})
-	signal.Notify(t.winchSig, syscall.SIGWINCH)
+	// winchSignal is the platform's resize signal, or nil where the platform has
+	// none (port_unixless.go). A nil signifier means this terminal cannot report
+	// a resize; startWinch says so and continues, because reading keystrokes
+	// does not depend on being told about geometry.
+	sig := winchSignal()
+	if sig == nil {
+		t.winchSig = nil
+		t.stopSig = make(chan struct{})
+		t.winchDone = make(chan struct{})
+		close(t.winchDone)
+		return nil
+	}
+	signal.Notify(t.winchSig, sig)
 	go func() {
 		defer close(t.winchDone)
 		for {
@@ -412,7 +430,7 @@ func (t *Terminal) startWinch() error {
 			case <-t.winchSig:
 				// deliberately ignored: a full pipe already holds an unread
 				// resize notification, which is all the reader needs.
-				_, _ = unix.Write(t.winchPipeWriteFD, []byte{0})
+				_, _ = fdWrite(t.winchPipeWriteFD, []byte{0})
 			}
 		}
 	}()
@@ -463,11 +481,11 @@ func (t *Terminal) Width(fallback int) int {
 
 // Size reads the terminal geometry; a zero value means "unknown".
 func (t *Terminal) Size() winSize {
-	ws, err := unix.IoctlGetWinsize(int(t.in.Fd()), unix.TIOCGWINSZ)
+	ws, err := getWinsize(int(t.in.Fd()))
 	if err != nil {
 		return winSize{}
 	}
-	return winSize{Rows: ws.Row, Cols: ws.Col, X: ws.Xpixel, Y: ws.Ypixel}
+	return winSize{Rows: ws.Rows, Cols: ws.Cols, X: ws.X, Y: ws.Y}
 }
 
 // ReadEvent waits up to timeoutMS milliseconds (-1 blocks) for input or a
@@ -493,15 +511,15 @@ func (t *Terminal) InputPending() bool {
 	if len(t.prefetch) > 0 {
 		return true
 	}
-	fds := []unix.PollFd{{Fd: int32(t.inputFD), Events: unix.POLLIN}}
-	n, err := unix.Poll(fds, inputReadyTimeoutMS)
+	fds := []pollFd{{Fd: int32(t.inputFD), Events: pollIn}}
+	n, err := poll(fds, inputReadyTimeoutMS)
 	if err != nil {
 		// A failed probe is "no input to report", not a read error: the read
 		// loop's own read still surfaces any real failure (Rule 15 — the only
 		// thing a false positive here could cost is one extra read attempt).
 		return false
 	}
-	return n > 0 && fds[0].Revents&(unix.POLLIN|unix.POLLHUP) != 0
+	return n > 0 && fds[0].Revents&(pollIn|pollHup) != 0
 }
 
 func (t *Terminal) ReadEvent(buf []byte, timeoutMS int) (Event, error) {
@@ -525,9 +543,9 @@ func (t *Terminal) ReadEvent(buf []byte, timeoutMS int) (Event, error) {
 	if t.stopped.Load() {
 		return t.closeEvent(), nil
 	}
-	fds := []unix.PollFd{
-		{Fd: int32(t.inputFD), Events: unix.POLLIN},
-		{Fd: int32(t.winchPipeReadFD), Events: unix.POLLIN},
+	fds := []pollFd{
+		{Fd: int32(t.inputFD), Events: pollIn},
+		{Fd: int32(t.winchPipeReadFD), Events: pollIn},
 	}
 	// The wake pipe joins the poll set only when it exists: its read end is
 	// where a publish from another goroutine (the REPL's status refresh, the
@@ -536,7 +554,7 @@ func (t *Terminal) ReadEvent(buf []byte, timeoutMS int) (Event, error) {
 	wakeIdx := -1
 	if t.wake != nil {
 		wakeIdx = len(fds)
-		fds = append(fds, unix.PollFd{Fd: int32(t.wake.readFD), Events: unix.POLLIN})
+		fds = append(fds, pollFd{Fd: int32(t.wake.readFD), Events: pollIn})
 	}
 	for {
 		// A STOP RAISED WHILE THIS READ WAS PARKED IS OBSERVED HERE, before any
@@ -546,9 +564,9 @@ func (t *Terminal) ReadEvent(buf []byte, timeoutMS int) (Event, error) {
 		if t.stopped.Load() {
 			return t.closeEvent(), nil
 		}
-		n, err := unix.Poll(fds, timeoutMS)
+		n, err := poll(fds, timeoutMS)
 		if err != nil {
-			if err == unix.EINTR {
+			if errIsEINTR(err) {
 				return Event{Kind: EventNone}, nil
 			}
 			return Event{}, fmt.Errorf("lineedit: poll stdin: %w", err)
@@ -568,7 +586,7 @@ func (t *Terminal) ReadEvent(buf []byte, timeoutMS int) (Event, error) {
 		if closedPollFd(fds) {
 			return t.closeEvent(), nil
 		}
-		if fds[1].Revents&unix.POLLIN != 0 {
+		if fds[1].Revents&pollIn != 0 {
 			t.drainWinchPipe()
 			return Event{Kind: EventWinch}, nil
 		}
@@ -582,20 +600,20 @@ func (t *Terminal) ReadEvent(buf []byte, timeoutMS int) (Event, error) {
 		// wake: the wake pipe is level-triggered and only drained below, so the
 		// publish is never lost — its byte keeps POLLIN set and is reported as
 		// an EventWake on the next round.
-		if fds[0].Revents&(unix.POLLIN|unix.POLLHUP) != 0 {
+		if fds[0].Revents&(pollIn|pollHup) != 0 {
 			got, err := t.in.Read(buf)
 			if err != nil {
 				if err == io.EOF {
 					return Event{Kind: EventInput, Bytes: got, EOF: true}, nil
 				}
-				if err == unix.EINTR {
+				if errIsEINTR(err) {
 					return Event{Kind: EventNone}, nil
 				}
 				return Event{}, fmt.Errorf("lineedit: read stdin: %w", err)
 			}
 			return Event{Kind: EventInput, Bytes: got}, nil
 		}
-		if wakeIdx >= 0 && fds[wakeIdx].Revents&unix.POLLIN != 0 {
+		if wakeIdx >= 0 && fds[wakeIdx].Revents&pollIn != 0 {
 			// A notification from inside the process (a status publish or
 			// completion candidates). It carries no information beyond "look
 			// again", so the pipe is simply drained — the read loop then asks
@@ -613,9 +631,9 @@ func (t *Terminal) drainWinchPipe() { drainPipe(t.winchPipeReadFD) }
 // poll(2) answers POLLNVAL for a closed fd, and POLLNVAL is NOT POLLIN/POLLHUP:
 // a loop that inspects only the latter two re-polls a dead descriptor for ever
 // (measured after Close, before ReadEvent consulted the stop).
-func closedPollFd(fds []unix.PollFd) bool {
+func closedPollFd(fds []pollFd) bool {
 	for i := range fds {
-		if fds[i].Revents&unix.POLLNVAL != 0 {
+		if fds[i].Revents&pollNval != 0 {
 			return true
 		}
 	}
@@ -662,6 +680,28 @@ func (t *Terminal) addPrefetch(p []byte) {
 	t.prefetch = append(t.prefetch, p...)
 }
 
+// recordEvacuation records bytes discarded from the input queue, so
+// EvacuatedAnswers can report how much of the terminal's answer burst the run
+// had to take away rather than let the next reader see.
+func (t *Terminal) recordEvacuation(n int) {
+	if n <= 0 {
+		return
+	}
+	t.probeMu.Lock()
+	defer t.probeMu.Unlock()
+	t.evacuatedAnswers += n
+}
+
+// EvacuatedAnswers reports how many probe-answer bytes this terminal discarded
+// rather than leaving them in the tty input queue. Zero on a terminal that never
+// answered after a probe stopped asking — which is the healthy case, and the one
+// that makes a non-zero value diagnostic.
+func (t *Terminal) EvacuatedAnswers() int {
+	t.probeMu.Lock()
+	defer t.probeMu.Unlock()
+	return t.evacuatedAnswers
+}
+
 // drainPipe empties a notification pipe so the next poll blocks again.
 //
 // It loops until the pipe reports "nothing left", which requires the read end
@@ -682,7 +722,7 @@ func drainPipe(fd int) {
 	}
 	var scratch [winchPipeBytes]byte
 	for {
-		n, err := unix.Read(fd, scratch[:])
+		n, err := fdRead(fd, scratch[:])
 		if n <= 0 || err != nil {
 			// EAGAIN (now empty) and any real error both end the drain: the
 			// notification's only content is "look again", and the next poll
@@ -690,6 +730,36 @@ func drainPipe(fd int) {
 			return
 		}
 	}
+}
+
+// closeEvacuationBudgetMS is the ONE decision about how long Close may spend
+// taking the terminal's own answers off the input queue, and it is a function of
+// what the probe MEASURED — never a flat number.
+//
+// The two cases are different defects with different evidence:
+//
+//   - No probe ran (its zero value names no question) or it answered
+//     everything: no reply is still owed, so the budget is one liveness poll
+//     (closeEvacuateMS) and the exit path costs nothing.
+//   - A probe ran and its answer set is INCOMPLETE — which covers BOTH "some
+//     answers arrived" and "none arrived yet", the slow-terminal shape. The replies that
+//     never arrived are still owed and arrive when the terminal gets round to it
+//     — measured 2026-12-08 (task 01a25195-f595): a pty answering 250ms late left
+//     `ESC[?1;2c ESC P 1+r…` in the queue when the chat exited on the very next
+//     keystroke, and the operator's shell ran it as a command. The budget is then
+//     the probe's own window, so an exit never waits longer for these answers
+//     than the probe itself would have.
+func (t *Terminal) closeEvacuationBudgetMS() int {
+	m := t.measured
+	if m.Queries == "" || probeAnswersComplete(m) {
+		// No probe ran (nothing was asked, so nothing is owed), or every
+		// question has its answer (nothing is still travelling).
+		return closeEvacuateMS
+	}
+	// A probe ran and its measurement is INCOMPLETE — including the case where
+	// NOTHING has answered yet, which is exactly the slow terminal: the replies
+	// are owed and are on their way.
+	return closeEvacuatePendingMS
 }
 
 // Close restores the saved attributes and stops the resize watcher. It is
@@ -729,11 +799,33 @@ func (t *Terminal) Close() error {
 	if t.winchPipeW != nil {
 		// deliberately ignored: a full resize pipe already holds an unread
 		// notification, and either one is enough to end the park.
-		_, _ = unix.Write(t.winchPipeWriteFD, []byte{0})
+		_, _ = fdWrite(t.winchPipeWriteFD, []byte{0})
 	}
 	t.write(escBracketedOff)
 	t.write(escCursorShow)
 	t.stopWinchWatch()
+	// THE INPUT QUEUE IS EVACUATED BEFORE THE ATTRIBUTES ARE RESTORED, and that
+	// ORDER is the whole point: the terminal's attributes are what decide
+	// whether the NEXT reader sees raw bytes or line-edited ones, so the moment
+	// they are restored the queue belongs to somebody else.
+	//
+	// WHY ANYTHING IS THERE AT ALL (measured 2026-12-08, task 01a25195-f595).
+	// Open runs two probes on this descriptor — the keyboard negotiation and the
+	// capability probe — and both are BOUNDED. A pty echoes one question back in
+	// about SLICE_MS + 15ms (measured, evidence dir answer_phase.py), so the
+	// answers to four queries travel with a spread of tens of milliseconds. A
+	// run that ENDS inside that spread (Ctrl+C right after the first frame, a
+	// one-shot script, a crash) leaves the tail of the burst in the queue; bash
+	// then reads `\x1b[12;34R\x1b]11;rgb:…` and readline submits it as a
+	// command — the operator's `syntax error near unexpected token ';'`.
+	//
+	// WHY DISCARD AND NOT PREFETCH: the editor is closing. There is no line left
+	// for a replayed byte to be typed into, and this terminal's own answer bytes
+	// are exactly what must NOT reach the shell. Only bytes the answer grammar
+	// can claim are discarded (drainProbeAnswers); a keystroke still waiting is
+	// prefetched, so a user typing into the closing frame loses nothing that the
+	// caller can still ask for through Prefetched().
+	t.drainProbeAnswers(t.closeEvacuationBudgetMS())
 	if err := writeTermios(int(t.in.Fd()), t.snapshot); err != nil {
 		return fmt.Errorf("lineedit: restore termios on fd %d: %w", int(t.in.Fd()), err)
 	}
@@ -815,11 +907,11 @@ func (t *Terminal) CaptureSignals(sigs ...os.Signal) func() {
 			// nothing left that wants the signal.
 			signal.Stop(ch)
 			lineeditFatalSignal(sig)
-			if s, ok := sig.(syscall.Signal); ok {
-				// deliberately ignored: re-raising the fatal signal is the
-				// point; the process is expected to die here.
-				_ = syscall.Kill(syscall.Getpid(), s)
-			}
+			// deliberately ignored: re-raising the fatal signal is the point;
+			// the process is expected to die here. reraiseSelf signals THIS
+			// pid and nothing else (Rule 42), and answers a named error on a
+			// platform with no such mechanism.
+			_ = reraiseSelf(sig)
 		}
 	}()
 	return func() {
@@ -873,13 +965,9 @@ func (t *Terminal) CaptureSignals(sigs ...os.Signal) func() {
 // says so by name (Rule 15b), naming the mechanism that swallowed it.
 func lineeditFatalSignal(sig os.Signal) {
 	_ = signalrec.ReleaseSignalHandlers()
-	s, ok := sig.(syscall.Signal)
-	if !ok {
-		return
-	}
 	// deliberately ignored: re-raising the fatal signal is the point; the
 	// process is expected to die here.
-	_ = syscall.Kill(syscall.Getpid(), s)
+	_ = reraiseSelf(sig)
 	lineeditReportSurvivedFatal(sig)
 }
 

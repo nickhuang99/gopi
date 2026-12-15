@@ -121,9 +121,20 @@ const (
 	// operator's next action differs (wait vs look at the branch).
 	mergeConflictActionConcluded = "concluded"
 	mergeConflictActionError     = "error"
-	// mergeConflictActionConflict is the REPORT-ONLY outcome (no --submit):
-	// the conflict was measured and nothing was enqueued.
-	mergeConflictActionConflict = "conflict"
+	// mergeConflictActionStranded is the outcome of the face that has NO
+	// --submit (the clone channel's local delivery leg, and any other
+	// unattended caller): the conflict was measured and the branch is KEPT,
+	// and a CLAIMABLE ledger row was written so the work cannot be dropped
+	// silently.
+	//
+	// WHY THIS IS NOT "conflict" ANY MORE. The old spelling reported
+	// "report-only (no --submit): nothing enqueued" and wrote nothing at all —
+	// a log line, in a run whose exit status does not travel back to the
+	// pusher. Measured cost (epic 01a2323b's own briefing): row 01a23216's
+	// commit stayed on task/<id> with no row naming it and nobody to claim it.
+	// A persistent exit is the whole difference between "an unattended entry
+	// point reported something" and "an operator can find the work".
+	mergeConflictActionStranded = "stranded"
 	// mergeConflictActionReworkOwned is the outcome for a branch already owned
 	// by a LIVE branch-rework row: the rework lane holds the branch, so the
 	// merge-time conflict lane defers instead of minting a second, competing
@@ -339,8 +350,13 @@ type TaskMergeCounts struct {
 	ReworkOwned int
 	// Exempt counts hp-unique-* archive-ledger skips.
 	Exempt int
-	// Conflicted counts conflicts NOT dispatched (report-only face).
-	Conflicted int
+	// Stranded counts conflicts the NO-SUBMIT face hit: the branch is kept and
+	// a claimable ledger row was written for it (mergeConflictActionStranded).
+	// It is NOT a failure and NOT a silent no-op — the counter exists so the
+	// run's summary line tells the operator that N branches now wait in the
+	// queue, instead of leaving "nothing enqueued" to be read as "nothing to
+	// do" (Rule 15).
+	Stranded int
 	// ContractRefused counts branches the merge-time CLI contract gate
 	// refused: the branch newly wires a main.go dispatch predicate its
 	// cli_contracts_test.go does not track, so landing it would put a red
@@ -619,8 +635,8 @@ func taskMergeNamed(opts TaskMergeOptions, repo, master string, branches []strin
 			counts.Concluded++
 		case mergeConflictActionReworkOwned:
 			counts.ReworkOwned++
-		case mergeConflictActionConflict:
-			counts.Conflicted++
+		case mergeConflictActionStranded:
+			counts.Stranded++
 		case "exempt":
 			counts.Exempt++
 		case mergeContractGateActionRefused:
@@ -777,7 +793,7 @@ func taskMergeAddCounts(into, from *TaskMergeCounts) {
 	into.Concluded += from.Concluded
 	into.ReworkOwned += from.ReworkOwned
 	into.Exempt += from.Exempt
-	into.Conflicted += from.Conflicted
+	into.Stranded += from.Stranded
 	into.ContractRefused += from.ContractRefused
 	into.BuildRefused += from.BuildRefused
 	into.HeadOffIntegration += from.HeadOffIntegration
@@ -1075,8 +1091,8 @@ func taskMergeOne(opts TaskMergeOptions, repo, master, branch string) TaskMergeB
 		return fail(fmt.Errorf("merge %s failed (no conflict state to abort): %w", branch, mergeErr))
 	}
 	if !opts.Submit {
-		return TaskMergeBranchOutcome{Branch: branch, Action: mergeConflictActionConflict,
-			Detail: "merge conflict — report-only (no --submit): nothing enqueued"}
+		action, detail := taskMergeStrandConflict(opts, repo, master, branch)
+		return TaskMergeBranchOutcome{Branch: branch, Action: action, Detail: detail}
 	}
 	action, detail := taskMergeDispatchConflict(opts, repo, master, branch)
 	return TaskMergeBranchOutcome{Branch: branch, Action: action, Detail: detail}
@@ -1510,6 +1526,77 @@ func taskMergeDispatchConflict(opts TaskMergeOptions, repo, master, branch strin
 		return mergeConflictActionError, "submit: " + err.Error()
 	}
 	return mergeConflictActionDispatched, fmt.Sprintf("conflict → %s task (tip %s)", taskTagMergeConflict, tip)
+}
+
+// taskMergeStrandConflict is the NO-SUBMIT face's conflict arm — the one an
+// UNATTENDED caller reaches (the clone channel's local delivery leg,
+// task_merge_local_delivery.go, and any other caller of TaskMerge with
+// Submit=false). It replaces the old `mergeConflictActionConflict` arm, which
+// reported "report-only (no --submit): nothing enqueued" and wrote NOTHING.
+//
+// THE DEFECT IT CLOSES. That arm's only output was a line of the merge report,
+// in a process whose exit status the pusher never sees: measured for row
+// 01a23216-e53a, whose completed commit stayed on `task/<id>` with no ledger row
+// naming it and therefore nobody to claim it. A report line is not a persistent
+// exit; a ledger row is (Rule 15 — an unattended entry point that cannot finish
+// the work must leave something an operator can FIND).
+//
+// WHAT IT DOES, and every part of it is an existing mechanism (Rule 35 — no new
+// dependency, no resident process, no new config key):
+//
+//   - identity: resolveConflictRowIdentity, the SAME same-branch-once reader the
+//     --submit face consults, so the two faces cannot mint two rows for one
+//     branch: live → duplicate (wait), terminal → concluded (judged), neither →
+//     mint (F6 of devdoc/merge-resolve-effort-audit.md).
+//   - the row: TaskSubmit, the ONE submit funnel — so the row is a real pending
+//     ledger row with a self-contained briefing (taskMergeConflictPayload), the
+//     same tags the --submit face stamps, and the merge source role. It is
+//     CLAIMABLE by the ordinary worker lane: merger-owned is merge-conflict
+//     TOGETHER WITH auto-spawn (resolveRowIsMergerOwned), and auto-spawn is the
+//     one tag this face does not stamp.
+//   - the branch: untouched. Nothing in this function deletes a ref; deletion
+//     happens only on the clean-merge path above (④a). That is the epic's
+//     reverse guard — the work must stay fetchable after the run.
+//
+// Returns (action, detail) in taskMergeDispatchConflict's vocabulary plus the
+// new mergeConflictActionStranded; a ledger that cannot be written is an ERROR
+// with the reason attached, never a quiet downgrade to the old log line.
+func taskMergeStrandConflict(opts TaskMergeOptions, repo, master, branch string) (string, string) {
+	tip, err := taskMergeGit(repo, "log", "-1", "--format=%h", branch)
+	if err != nil {
+		return mergeConflictActionError, "resolve tip: " + err.Error()
+	}
+	ctx := context.Background()
+	live, terminal, err := resolveConflictRowIdentity(ctx, branch)
+	if err != nil {
+		return mergeConflictActionError, "dedup query: " + err.Error()
+	}
+	if terminal {
+		// A concluded decision is the answer this branch already received; the
+		// branch is kept either way, so a second row would queue the same
+		// resolution the ledger has already judged.
+		return mergeConflictActionConcluded, "concluded conflict task already judged " + branch + " (branch kept)"
+	}
+	if live {
+		return mergeConflictActionDuplicate, "live conflict task already queued for " + branch + " (branch kept)"
+	}
+	source := opts.Source
+	if source == "" {
+		source = taskMergeSourceAuto
+	}
+	summary := fmt.Sprintf(taskMergeSummaryVerb, branch)
+	_, taskID, err := TaskSubmitReturningID(TaskSubmitOptions{
+		Summary: summary,
+		Payload: taskMergeConflictPayload(repo, master, branch, tip),
+		Tags:    taskMergeTagMergeConflict + "," + taskMergeTagAutoDispatch,
+		Source:  source,
+		Repo:    repo,
+	})
+	if err != nil {
+		return mergeConflictActionError, "strand submit: " + err.Error()
+	}
+	return mergeConflictActionStranded, fmt.Sprintf(
+		"merge conflict — %s task %s queued (tip %s, branch kept)", taskTagMergeConflict, taskID, tip)
 }
 
 // taskMergeConflictPayload renders the self-contained briefing (the P2.5

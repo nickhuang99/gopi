@@ -75,3 +75,31 @@ func pushRecipient(ctx context.Context, dir string) string {
 	}
 	return strings.TrimSpace(out)
 }
+
+// The two sentences printed BESIDE `push accepted` (epic 01a2294b, measured
+// 2026-11-30). `push accepted` is a true statement about the GROUND's origin and
+// says nothing about which repository the declaration names — that gap is what
+// let a delivery "succeed" into this machine's own checkout while the declared
+// `peer1:` point stayed behind. The URL is read from the ground with the same
+// `git remote get-url origin` the rest of this package uses (pushRecipient — one
+// reader, Rule 13/14), so a reader of the log can compare the two in one line.
+// Arity of the first: the URL.
+const (
+	pushAcceptedRecipientFmt     = "this push moved %s — the GROUND's origin"
+	pushAcceptedRecipientUnknown = "the ground's origin URL could not be read, so the repository this push " +
+		"actually moved is not printed"
+)
+
+// pushAcceptedRecipientNote is the clause printed after `push accepted`: the URL
+// the push really moved, or a sentence saying the question could not be answered
+// (Rule 15 — silence is the defect, not the inconvenience).
+//
+// It is READ-ONLY and must never fail the delivery: this is evidence attached to
+// a measurement already taken, not a new gate. An unreadable origin downgrades the
+// sentence, never the result.
+func pushAcceptedRecipientNote(ctx context.Context, dir string) string {
+	if url := pushRecipient(ctx, dir); url != "" {
+		return fmt.Sprintf(pushAcceptedRecipientFmt, url)
+	}
+	return pushAcceptedRecipientUnknown
+}

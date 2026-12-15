@@ -90,6 +90,21 @@ const (
 	// never reached the peer, the WORK already had. A verdict word is a claim,
 	// and this is the one the observation supports.
 	TaskShowDeliveryMergedLocally = "MERGED-LOCALLY"
+	// TaskShowDeliveryProducedNothing is the FOURTH verdict, and it is the
+	// NEGATIVE conclusion this line was missing (measured 2026-11-25, row
+	// 01a21005). "The recorded repo's integration branch contains the tip" is a
+	// true sentence that proves NOTHING when the tip is the commit the ground
+	// was cut from: every run's cut point is an ancestor of the branch it was
+	// cut from, so the containment question answers YES by construction for a
+	// run that produced no commit at all. Rendering that as MERGED-LOCALLY ("the
+	// branch was never delivered, the WORK already is") asserted a delivery for
+	// a row whose repository held no commit of that run — the work described in
+	// its report never existed in any ref.
+	//
+	// It is its own word, not a shade of UNDELIVERED: UNDELIVERED says "the work
+	// exists here and has not left", which would send an operator to push a
+	// commit nobody made.
+	TaskShowDeliveryProducedNothing = "PRODUCED-NOTHING"
 	// TaskShowDeliveryUnchecked — an axis the verdict needs could not be read.
 	// It is NOT a soft "no" (Rule 15): the why names what was not readable, so
 	// a reader can tell an unreadable channel from an empty one.
@@ -99,6 +114,22 @@ const (
 // The WHY spellings of this file, named once (Rule 1b). Every sentence that a
 // test pins is addressed through its constant, never re-typed.
 const (
+	// taskShowDeliveryProducedNothingFmt — %s×4: the tip, the branch, the
+	// measurement that settled it, and the repo. The sentence states the
+	// MEASUREMENT it rests on (never "the run did nothing anywhere" — the scope
+	// clause rides inside the evidence string, task_produced_nothing_scope.go).
+	taskShowDeliveryProducedNothingFmt = "this row's branch %s is at %s, which is NOT a commit of this run (%s), " +
+		"so the containment question cannot be asked of it: the recorded repo %s would answer YES by the tip " +
+		"being an ancestor of itself (01a21005) — this line makes NO claim about where the run's work is, only " +
+		"that THIS branch does not carry it"
+	// taskShowDeliveryProducedNothingElsewhereFmt appends the channel's own
+	// landed record when it names a DIFFERENT commit: on the incident row the
+	// run's real commit was 67a207bb, sitting on the repo's `task/<id>` ref while
+	// the row's declared branch (`master`) stayed on its pre-run tip — so a
+	// reader must be told which commit was measured and which one the record
+	// names, or "produced nothing" reads as "the run did nothing".
+	taskShowDeliveryProducedNothingElsewhereFmt = "; the clone channel's own landed record names %s instead — " +
+		"THAT commit is the one the run pushed, and this line measured the declared branch"
 	// taskShowDeliveryDeliveredFmt — %s×3: target, branch, tip. It states the
 	// comparison it made rather than the word "delivered" alone: a peer that
 	// advertises the NAME at a different commit is not a delivery, and the two
@@ -134,6 +165,14 @@ const (
 	// the work, because nothing here asked the peer an ancestry question (that
 	// needs a fetch, and this reading writes nothing).
 	taskShowDeliveryMergedLocallyFmt = "the peer %s advertises no ref for %s, but this row's tip %s is already contained in %s of the recorded repo — the branch was never delivered, the WORK already is (a local ancestry reading; the peer's own integration branch was not asked, because that needs a fetch and this line writes nothing)"
+	// taskShowDeliverySelfBranchFmt — %s×3: the tip, the repo, the tip again
+	// (the name the containment question would compare it with). It says WHY no
+	// verdict can be given: the row's branch IS the integration branch, so the
+	// containment answer is the tip being an ancestor of itself.
+	taskShowDeliverySelfBranchFmt = "this row's branch is the integration branch itself, so the containment question " +
+		"(%s in %s's %s) would compare %s with itself and answer YES for a run that committed nothing — " +
+		"no delivery verdict can be read from it; consult the row's own trail and session directory"
+
 	// taskShowDeliveryRecordedLandingFmt — %s×2: the tip the record names, the
 	// integration ref that CONTAINS it. It is the clone channel's delivered
 	// shape: the channel publishes the INTEGRATION branch and reclaims the
@@ -263,6 +302,23 @@ func taskShowDeliveryReading(t *Task) string {
 		d.tip, d.recorded = taskGroundDeliveryRecordedTip(t.TaskID, branch)
 	}
 
+	// THE ZERO-COMMIT GATE, BEFORE ANY CONTAINMENT ARM. Both arms below answer a
+	// question about ARRIVAL, and arrival is not the fact a reader of this line
+	// needs first: a run that produced no commit has nothing for them to be
+	// about, and their YES is a tautology (the cut point is an ancestor of the
+	// branch it was cut from). The witness survives the ground's reclamation
+	// (commit stamps vs. the row's own execution clock), so it also answers on
+	// the reclaimed shape the incident was filed on.
+	if d.tip != "" {
+		if zero, evidence := taskShowDeliveryProducedNothing(ctx, t.TaskID, recRepo, recWT, branch, d.tip); zero {
+			d.status = TaskShowDeliveryProducedNothing
+			d.why = fmt.Sprintf(taskShowDeliveryProducedNothingFmt, branch, d.tip, evidence, recRepo)
+			if landed := deliveryProofLandedTip(t.TaskID, branch); landed != "" && landed != d.tip {
+				d.why += fmt.Sprintf(taskShowDeliveryProducedNothingElsewhereFmt, landed)
+			}
+			return TaskShowDeliveryLabel + " " + d.status + " — " + d.why
+		}
+	}
 	mainDir := finishCleanupMainRepoDir(recRepo)
 	if strings.TrimSpace(mainDir) == "" {
 		d.status, d.why = TaskShowDeliveryUnchecked, fmt.Sprintf(taskShowDeliveryNoRepoFmt, d.localText())
@@ -290,6 +346,37 @@ func taskShowDeliveryReading(t *Task) string {
 	d.peerTip = deliveryRetryPeerTip(ctx, mainDir, d.target, branch)
 	d.status, d.why = d.verdict()
 	return TaskShowDeliveryLabel + " " + d.status + " — " + d.why
+}
+
+// taskShowDeliveryProducedNothing asks whether this row's tip is a commit of
+// THIS RUN at all, and reports the evidence of whichever witness answered.
+//
+// THE TWO WITNESSES ARE THE SIBLING ARM'S (Rule 14 — one implementation of one
+// fact): `tipIsTheCutPoint` reads the branch's own reflog while the ground is
+// alive, and `deliveryProofProduced` compares the commit's stamps with the row's
+// execution clock afterwards. Both live in the delivery-proof files; this
+// function only ORDERS them for a reader that must answer the same question on
+// the show surface. An unreadable answer is `false`: a verdict is never built
+// from an abstention (Rule 15).
+func taskShowDeliveryProducedNothing(ctx context.Context, taskID, repo, ground, branch, tip string) (bool, string) {
+	if strings.TrimSpace(tip) == "" {
+		return false, ""
+	}
+	// THE WITNESS IS THE STAMPS, NOT THE REFLOG — a deliberate asymmetry with
+	// the delivery-proof axis, and it is the NARROWER claim of the two. A branch
+	// created at its ground's HEAD (`git checkout -b`) satisfies "HEAD is the
+	// cut point" for every row that has not committed YET, so that arm would
+	// deny a row whose work really was merged and whose clone simply stands on
+	// the merged tip (this suite's TestTaskShowDeliveryReadsMergedLocally… is
+	// exactly that fixture). The stamps witness answers the question that
+	// matters here — "was this commit made BEFORE this row ran" — and only says
+	// yes when the two clocks genuinely disagree. Both lines of evidence are
+	// read by ONE implementation (deliveryProofProduced, Rule 14); this surface
+	// asks the half that cannot over-claim.
+	if verdict, evidence := deliveryProofProduced(ctx, taskID, deliveryProofProducedDirs(repo, ground), tip); verdict == deliveryProofProducedNo {
+		return true, evidence
+	}
+	return false, ""
 }
 
 // taskGroundDeliveryRecordedTip names the row's tip from the CLONE CHANNEL's own
@@ -327,6 +414,23 @@ func taskGroundDeliveryTip(ctx context.Context, ref taskGroundBranchRef) string 
 // negative shapes cannot drift apart: DELIVERED requires the peer's tip to
 // EQUAL this row's own tip. Anything less is a debt or an unreadable axis.
 func (d taskGroundDeliveryReading) verdict() (status, why string) {
+	// THE SELF-COMPARISON GUARD, and it is STRUCTURAL rather than temporal.
+	// Every arm below that says MERGED-LOCALLY rests on "the row's tip is
+	// contained in the integration branch". When the row's own declared branch
+	// IS that integration branch (`repo=<x>, branch=master` — the pure-local
+	// shape, row 01a21005), that comparison measures the branch against
+	// ITSELF: it answers YES whether or not this run committed anything, so it
+	// is not evidence of delivery at all.
+	//
+	// The stamp witness above catches most of these, and it is NOT enough: a
+	// repository whose integration branch advances AFTER the run (every normal
+	// shared repo does) leaves the tip newer than the row's clock, the witness
+	// stops firing, and the tautology renders as MERGED-LOCALLY again —
+	// MEASURED on row 01a21005 between two runs of this same binary, whose
+	// `sudoku` master moved 08f74fab → 286bfabf. The structure does not move.
+	if d.tip != "" && strings.TrimSpace(d.branch) == IntegrationBranchName {
+		return TaskShowDeliveryUnchecked, fmt.Sprintf(taskShowDeliverySelfBranchFmt, d.tip, d.repo, d.branch, d.tip)
+	}
 	switch {
 	case d.tip != "" && d.peerTip == d.tip:
 		return TaskShowDeliveryDelivered, fmt.Sprintf(taskShowDeliveryDeliveredFmt, d.target, d.branch, d.tip)

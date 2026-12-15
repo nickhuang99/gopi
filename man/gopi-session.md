@@ -191,7 +191,7 @@ round 5 belongs to turn 1 — turn 1 covers rounds 1–6
 turn 2 covers rounds 7–26 (of 31 turns)
 ```
 
-Every number comes from the SAME boundaries the `show` page's `turns` row and the
+Every number comes from the SAME boundaries the `session stats` `turns` row and the
 `session context` export's TURN address are counted from — one algorithm, indexed
 rather than re-derived — so the lookup cannot disagree with either of them. The
 two refusals are deliberately different facts and say so: a round **no turn owns**
@@ -203,7 +203,8 @@ ROUND is the debug axis (one HTTP request/response) and appears only where it sa
 it is not a turn — `session context --round R` titles its page
 `ROUND R (debug axis: one HTTP request/response, NOT a turn)`. Every operator-facing
 surface names the TURN: the export's screen line and page title, `/context`, and
-`show`'s `turns` row.
+`session stats`'s `turns` row (on a run log — one with no `chats` row — `session
+show` prints no turn block at all, which is why the count is witnessed there).
 
 # RECLAIMING SESSIONS (`gopi session gc`)
 
@@ -262,7 +263,7 @@ measure, and the two turn quantities are deliberately NOT the same word:
 
 | key | quantity |
 |---|---|
-| `turns` | `chats.turn_count` — THE turn count: the turns the session ran, every input face equal (a line the person typed, a message an external process delivered, a line the model typed for itself). The same number the list row and `session show` print under the same bare word, and the unit `sessionevent.CounterUnitTurn` names. |
+| `turns` | `chats.turn_count` — THE turn count: the turns the session ran, every input face equal (a line the person typed, a message an external process delivered, a line the model typed for itself). The same number the list row and `session show` print under the same bare word **when the row HAS a `chats` row**; on a run log (`turns_provenance = no-chats-row`) the list row prints `turns none (no chats row)`, `session show` omits the turn block entirely, and the surface that does print a number is `session stats` — whose `turns` row is the run log's own opening count. The unit `sessionevent.CounterUnitTurn` names.
 | `turns_completed` | the turns that ENDED — the chat row's completed count. Omitted under the same rule as `turns` (below). |
 | `turns_provenance` | WHICH PRODUCER fed the turn block, and the key to branch on. `session-log-turn-openings` = the row has a `chats` row, so `turns` is a measurement (`0` included — a chat that ran no turn). `no-chats-row` = the row is a RUN LOG with no chats column behind it: `turns`, `turns_completed` and `deprecated_keys` are **omitted**, never published as `0`. |
 | `human_turns` | the PERSON-ONLY SUBSET of `turns` — the number `session log <id> --turns` tabulates. Omitted when unmeasured, with `human_turns_known` saying whether the key is a measurement and `human_turns_note` naming the reason it is absent. |

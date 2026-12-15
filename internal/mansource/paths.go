@@ -55,3 +55,24 @@ const (
 	// one is the drift this whole pipeline exists to make impossible.
 	RegenerateHint = "make man"
 )
+
+// The spellings this package's readers need to name things inside a generated
+// SYNOPSIS block (Rules 1/13/14: one definition, referenced by every consumer).
+// They live here, in the leaf package, because the producer of the block
+// (internal/standards/testdata/mancensus.go) and its two readers (the delivery
+// channel's man gate, and the agent's system-prompt synopsis section) are in
+// three different packages — a second spelling in any of them is how the block
+// and its readers would silently disagree about where a row is.
+const (
+	// SourceFileSuffix is the extension of a man source (`man/gopi-task.md`).
+	SourceFileSuffix = ".md"
+	// SourceFileStemPrefix is the `gopi` stem every man source file name begins
+	// with, so `gopi-task.md` names the verb `task` once it is stripped.
+	SourceFileStemPrefix = "gopi-"
+	// TopLevelSourceName is the file name of the TOP-LEVEL page — the one that is
+	// not a verb's own page (it carries the global flag list and the verb index).
+	TopLevelSourceName = "gopi" + SourceFileSuffix
+	// CommandName is the program name every usage row and every page title is
+	// spelled with.
+	CommandName = "gopi"
+)

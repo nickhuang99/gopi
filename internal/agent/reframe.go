@@ -373,6 +373,10 @@ func (a *Agent) applyReframe(in reframeInput) {
 			body += "\n\n" + kept
 		}
 		m.Content = reframedEpicMessage(body)
+		// The swap REWRITES a message the API's count was taken over (index 0 is
+		// inside every covered prefix), so the measurement no longer describes this
+		// array — the same rule context.go's invalidatePromptMeasurementFrom states.
+		a.Ctx.invalidatePromptMeasurementFrom(i)
 		a.reframeApplied = true
 		if a.Logger != nil {
 			a.Logger.Printf("🔄 reframe applied (verdict=%s): [EPIC GOAL] %d→%d chars — raw briefing out of per-round context (session log retains the original; %d char(s) of harness clauses kept verbatim)",
@@ -510,9 +514,12 @@ func reframeSubmitOptions(summary, payload, parentID, tag, sessionID, model, rep
 //	children 01a150cb/01a1510e/01a1513b  repo = /home/user/workspace/01a150cb-…
 //	                                             ^ the PARENT'S WORKSPACE
 //
-// so each child was refused at spawn by the clone channel — correctly — with
-// "repo … declares no build command in settings repos", because a per-run
-// workspace is a repository of its own and is declared nowhere.
+// so each child was refused at spawn by the clone channel — with "repo …
+// declares no build command in settings repos" — because a per-run workspace is
+// a repository of its own and is declared nowhere. (What that answer MEANS
+// changed on 2026-11-30: an undeclared build is now "no build step" and the run
+// proceeds UNBUILT, recorded. Inheriting the workspace is still wrong — it
+// delivers the wrong checkout — it is simply no longer fatal.)
 //
 // The previous resolution (epic 01a0d55b) asked DurableRepoForSubmit(cwd). That
 // is right for a LINKED WORKTREE — git's common-dir names the main checkout
@@ -561,7 +568,7 @@ func (a *Agent) reframeChildRepo(rowID string) string {
 		repo = repaired
 	}
 	if worktree, _ := tools.TaskDeliverableWorktreeFor(rowID); worktree != "" && tools.SameDir(repo, worktree) {
-		a.logReframeChildRepo("⚠ reframe TOO_BIG: the parent row %q names its own WORKSPACE %s as its repo — inherited verbatim (the clone channel will refuse it: a workspace declares no build)",
+		a.logReframeChildRepo("⚠ reframe TOO_BIG: the parent row %q names its own WORKSPACE %s as its repo — inherited verbatim (that workspace declares no build, so the child will deliver UNBUILT unless it is re-pointed at a real repository)",
 			rowID, repo)
 	}
 	return repo

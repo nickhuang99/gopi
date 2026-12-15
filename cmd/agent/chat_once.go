@@ -248,19 +248,14 @@ const chatOnceUsage = `
                      gopi chat --once ` + chatOnceMaxTurnsFlag + ` 10 ` + chatOnceStopFlag + ` "DONE" "work"
 
                    The cap is ` + chatOnceMaxTurnsFlag + `, NOT ` + chatOnceLegacyTurnsFlag + `:
-                   everywhere else in gopi ` + chatOnceLegacyTurnsFlag + ` is a LISTING
-                   word that prints the turns and plays nothing
-                   (` + "`gopi session log <id> " + chatOnceLegacyTurnsFlag + "`" + `,
-                   ` + "`gopi session replay <id> " + chatOnceLegacyTurnsFlag + "`" + `).
-                   One spelling, one meaning — so this face REFUSES
-                   ` + chatOnceLegacyTurnsFlag + ` BY NAME and points here, rather
-                   than reading it as a cap or ignoring it.
+                   everywhere else in gopi ` + chatOnceLegacyTurnsFlag + ` is a LISTING word that
+                   prints the turns and plays nothing, so one spelling means
+                   one thing — this face REFUSES it BY NAME and points here.
 
                    After each turn the answer is fed back as the next user
                    message, in THIS process, on ONE session — no shell loop,
-                   so the JSONL holds the whole run: session_start, user×N,
-                   assistant×N, session_end.exit_code. (A shell loop would make
-                   every turn its own session, with no shared history.)
+                   so the JSONL holds the whole run and every turn is durable
+                   before the next starts.
 
                    The loop stops at the FIRST of:
                      * ` + chatOnceMaxTurnsFlag + ` N    N turns done (0 = uncapped)
@@ -296,13 +291,7 @@ const chatOnceUsage = `
 
                    so a driver can split turns (` + "`awk -v RS='…'`" + `, ` + "`csplit`" + `, a
                    readline loop). The model's live reasoning stays on stderr,
-                   so the channel carries no half-answers: a driver that needs
-                   the reasoning too runs the same command with ` + "`2>&1`" + ` and still
-                   splits on the separator lines.
-
-                   Each turn of the loop is durable in the SESSION JSONL before
-                   the next one starts: session_start, then a user/assistant row
-                   per turn, then ONE session_end carrying the run's exit_code.
+                   so the channel carries no half-answers.
 `
 
 // chatOnceToolActivityOut, when non-nil, receives ONE line per tool call and

@@ -35,7 +35,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 const (
@@ -540,10 +539,7 @@ func lockTableHolds(lines []string, ino uint64) (bool, int) {
 // false-positive class we accept rather than pulling in the major/minor
 // decode for a status readout.
 func inodeOf(st os.FileInfo) uint64 {
-	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
-		return uint64(sys.Ino)
-	}
-	return 0
+	return fileInodeOf(st)
 }
 
 func lastOf(parts []string) string {

@@ -85,9 +85,16 @@ func LoadCheckpoint(rawLogPath string) (*deepseek.ClaudeRequest, []deepseek.Mess
 // which source answered, so every resume face (the verb face and the no-verb
 // `gopi --session <id>` face) shares the decision (Rules 13/14).
 func LoadCheckpointWithSource(rawLogPath string) (*deepseek.ClaudeRequest, []deepseek.Message, []string, CheckpointProvenance, error) {
-	rawBody, rawSize, err := scanRawLogCheckpoint(rawLogPath)
+	rawBody, rawSize, trunc, err := scanRawLogCheckpointTolerant(rawLogPath)
 	if err != nil {
 		return nil, nil, nil, CheckpointProvenance{}, err
+	}
+	if trunc != nil {
+		// A TOLERATED TRUNCATION IS ANNOUNCED, NEVER SWALLOWED (Rule 15). The
+		// resume is going to continue from a log whose tail was lost, so the
+		// operator learns it here — from the same place that decided the log could
+		// still answer — rather than from a silently shorter history.
+		log.Printf("\U0001f9f9 resume: %s: %s", rawLogPath, trunc.Detail())
 	}
 	if len(rawBody) == 0 {
 		recovered, dumpErr := loadCheckpointFromDump(rawLogPath)
@@ -156,15 +163,27 @@ func scanRawLogCheckpoint(rawLogPath string) ([]byte, int64, error) {
 	if ferr != nil {
 		return nil, size, fmt.Errorf("resume: read raw log: %w", ferr)
 	}
-	r := rawlogfmt.NewReaderFrom(f, format)
+	reqBody, rerr := scanRawLogRecords(f, format)
+	if rerr != nil {
+		return nil, size, rerr
+	}
+	return reqBody, size, nil
+}
+
+// scanRawLogRecords is the record walk itself — the ONE implementation shared by
+// the ordinary scan above and the truncated-tail recovery (see
+// resume_truncated_tail.go), so a recovered prefix is read by the same rules as a
+// whole file and no second copy of them can drift.
+func scanRawLogRecords(r io.Reader, format rawlogfmt.Format) ([]byte, error) {
+	rr := rawlogfmt.NewReaderFrom(r, format)
 	var reqBody []byte
 	for {
-		rec, rerr := r.Next()
+		rec, rerr := rr.Next()
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {
 				break
 			}
-			return nil, size, fmt.Errorf("resume: read raw log: %w", rerr)
+			return nil, fmt.Errorf("resume: read raw log: %w", rerr)
 		}
 		if rec.Tag != rawlogfmt.TagRequest && rec.Tag != rawlogfmt.TagProbeRequest {
 			continue
@@ -177,7 +196,7 @@ func scanRawLogCheckpoint(rawLogPath string) ([]byte, int64, error) {
 		}
 		reqBody = append(reqBody[:0], body...)
 	}
-	return reqBody, size, nil
+	return reqBody, nil
 }
 
 // checkpointFromBody parses a raw request body (already recovered from

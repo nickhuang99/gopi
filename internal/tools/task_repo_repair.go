@@ -35,7 +35,7 @@ import (
 
 // TaskRepairRepoVerb is the ONE spelling of the repair's flag surface, shared by
 // the usage page and the refusal text (Rule 1b/13).
-const TaskRepairRepoVerb = "--repo"
+const TaskRepairRepoVerb = cliverbs.TaskRepoFlag
 
 // TaskRepairRepointedFmt is the ONE shape of the repair's confirmation: the row,
 // the repo it carried before, and the durable repo it now names.

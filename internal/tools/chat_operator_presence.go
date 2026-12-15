@@ -2,60 +2,36 @@ package tools
 
 // chat_operator_presence.go — WHO is on the other end of a `prompt` decision.
 //
-// THE DEFECT THIS FILE EXISTS TO REMOVE (measured 2026-10-22, unattended chat
-// runs): a `prompt` decision's text ends "DO THIS NOW: ask the operator in the
-// conversation … and wait for their answer", and on a run that declared NO
-// OPERATOR (`gopi chat --once`, agent.Agent.Unattended) that instruction is
-// unsatisfiable — nobody will answer, so the model either waits for a turn that
-// never comes or spends its remaining turns re-spelling a call that meets the
-// same rule. The same run's own prompt already forbids exactly this ("do NOT ask
-// the operator — nobody will", chat_unattended.go), so the surface was
-// contradicting itself in two places a model reads in the same turn.
+// THE GATE THIS FILE SERVED IS RETIRED (operator ruling 2026-12-07, task
+// 01a24f56: "chat 实际上就是 personal assistant … 不应该有任何的限制"), and the
+// only thing kept is the FACT it published.
 //
-// It is worse than a deadlock, because the SAME message tells the model to keep
-// its artifacts in THIS run's own session directory (Rule 37: chat artifacts are
-// not committed; they live under [CURRENT SESSION]) — and that directory sits
-// OUTSIDE every git work tree, so no `write <tree>` rule mentions it, so the
-// POSTURE answers, and the default posture is `prompt *`. A run told "deliver to
-// your session directory" was refused by a rule that says "ask me first" to a
-// human who does not exist.
+// WHAT IT USED TO DO. A `prompt` decision's text ended "ask the operator in the
+// conversation and wait for their answer", which on a run that declared NO
+// OPERATOR (`gopi chat --once`, agent.Agent.Unattended) was unsatisfiable: nobody
+// would answer, so the model either waited for a turn that never came or spent
+// its turns re-spelling a call that met the same rule (measured 2026-10-22). Two
+// answers were built for it — an exemption for the run's own session directory,
+// and an unattended variant of the asking sentence. NEITHER CAN BE REACHED NOW:
+// there is no `prompt` verdict left to word, because no verdict stops a call
+// (internal/tools/chat_write_guard.go), so both were deleted rather than parked.
 //
-// THE TWO ANSWERS, and each is stated where it is decided:
-//
-//	1. A run's OWN SESSION DIRECTORY is exempt from a PROMPT decision
-//	   (chatWriteTargetIsOwnSessionArtifact). It is still refused when the rule
-//	   says `forbidden` — a forbidden rule is not a question, and this exemption
-//	   is not a hole in it. The directory is not the operator's file, not the
-//	   project's tree, and Rule 37 already made it THE place a chat's artifacts
-//	   belong, so "ask me first about MY OWN transcript directory" was never the
-//	   sentence the operator wrote.
-//
-//	2. When NO OPERATOR is on the run, a prompt decision is answered
-//	   DETERMINISTICALLY and does not ask (chatPromptWithoutOperator): the text
-//	   says the wait cannot end, names what to deliver instead, and names the
-//	   authorisation that would have to exist BEFORE the run started. Asking is
-//	   still what an ATTENDED console does — there a human really is there to
-//	   answer, and the approval channel (chat_approval_authorization.go) really
-//	   is that answer.
+// WHY THE FLAG SURVIVES ANYWAY. "Is a human reading this run?" is a property of
+// the run, not of a gate: `cmd/agent/cli_chat.go` reads it from the run's own
+// contract (`--once` declares it) and publishes it here, exactly as the agent
+// publishes the carrier and the turn's own text. A fact that no gate consumes is
+// still a fact worth publishing CORRECTLY, and deleting the setter would move the
+// knowledge of the contract into nothing at all.
 //
 // WHY PRESENCE IS IN-PROCESS STATE AND NOT AN ENV VAR (Rule 35): the fact is
-// already known in-process — cmd/agent reads it from the run's own contract
-// (`--once` declares it; cli_chat.go sets agent.Agent.Unattended from it) — so a
-// second channel would be a persistent artifact invented to carry a value the
-// process already holds, and an ambient one at that, which a child process could
-// inherit after the run it described had ended. The setter is called by the ONE
-// place that knows the contract, and the zero value is the ATTENDED reading: a
-// process that never declares the absence asks a human, which is what every
-// surface did before this file existed.
+// already known in-process, so a second channel would be a persistent artifact
+// invented to carry a value the process already holds — and an ambient one at
+// that, which a child could inherit after the run it described had ended. The
+// zero value is the ATTENDED reading: a process that never declares the absence
+// has an operator, which is what every surface did before this file existed.
 
 import (
-	"path/filepath"
-	"strings"
 	"sync"
-
-	"github.com/nickhuang99/gopi/internal/chatpolicy"
-	"github.com/nickhuang99/gopi/internal/cliverbs"
-	"github.com/nickhuang99/gopi/internal/signalrec"
 )
 
 // chatOperatorAbsent is the process-wide PRESENCE flag. It is a value under a
@@ -105,66 +81,3 @@ func ChatOperatorAbsent() bool {
 //
 // The caller applies it ONLY on the prompt branch: a `forbidden` rule still
 // forbids the directory, and the allow branch never needed the exemption.
-func chatWriteTargetIsOwnSessionArtifact(path string) bool {
-	dir := strings.TrimSpace(signalrec.SessionDir())
-	target := strings.TrimSpace(path)
-	if dir == "" || target == "" {
-		return false
-	}
-	if !filepath.IsAbs(target) {
-		// A relative target is measured against the process's own working
-		// directory, which is how the write tool resolves it. Its absolute
-		// spelling is therefore the only comparable form.
-		abs, err := filepath.Abs(target)
-		if err != nil {
-			return false
-		}
-		target = abs
-	}
-	return pathWithin(target, dir)
-}
-
-// chatUnattendedPromptBody is the TAIL both `prompt`-decision arms append on a
-// run that declared no operator: the part that would otherwise say "ask the
-// operator and wait". It keeps the ONE prefix the arms already wrote (still a
-// human decision, still nothing run/written) and replaces only the asking
-// sentence with what is actually true here.
-//
-// WHAT IT MUST NEVER SAY is the point of the function: "ask the operator", "wait
-// for their answer", "retry once they say yes" are instructions a run with no
-// operator cannot carry out, and a model told to do the impossible spends its
-// turns trying (measured: a `--once` run re-issued the same refused call until its
-// turn budget ran out). So the text NAMES the dead end, hands over the two routes
-// that exist on THIS run, and names the authorisation that is decided BEFORE the
-// run starts.
-func chatUnattendedPromptBody() string {
-	return "On this run NO OPERATOR IS READING: the process declared an unattended run, so there is nobody to " +
-		"answer a question and NOTHING IN THIS RUN WILL APPROVE IT — asking, waiting for a next turn, and " +
-		"re-issuing the same call all reach the same answer. It did NOT run.\n" +
-		"DO THIS INSTEAD, in this order: (1) deliver what the rules DO allow — a read, a target an `allow` rule names, " +
-		"or THIS run's own session directory (the one `[CURRENT SESSION]` names in your prompt), which is exempt from " +
-		"a `" + decisionPromptWord() + "` decision, so your report and your evidence go there and WILL be written. " +
-		"(2) State in your answer, in one clause each, which target was refused and which deliverable is missing " +
-		"because of it, so the operator acts on a real fact instead of a stall. (3) If the deliverable genuinely " +
-		"requires that target, the authorisation is decided BEFORE a run starts and is the operator's to give: an " +
-		"`allow` rule for it in the project's chat-policy fence, or a run started with `" + chatPolicyRerunSpelling() +
-		"`. Do not re-spell the target to slip past the rule."
-}
-
-// chatPolicyRerunSpelling is the flag spelling the unattended text hands its
-// reader: the ONE authorisation a run cannot give itself. It is composed from the
-// leaf constant (internal/cliverbs.PolicyFlag) so this text and the parser that
-// reads the flag cannot drift (Rule 1/13/14), and it names the widest posture
-// rather than inventing a bespoke approval verb for these two refusals.
-func chatPolicyRerunSpelling() string {
-	return cliverbs.Chat + " " + cliverbs.PolicyFlag + "=" + chatPolicyWidestPostureWord()
-}
-
-// chatPolicyWidestPostureWord is the posture word that runs everything, taken
-// from the posture vocabulary rather than typed (Rule 14) so a rename moves the
-// refusals with the parser that reads the flag.
-func chatPolicyWidestPostureWord() string { return chatpolicy.PostureYoloWord }
-
-// decisionPromptWord is the decision word the rules use, from the decision's own
-// String() so the text and the matcher cannot drift.
-func decisionPromptWord() string { return chatpolicy.DecisionPrompt.String() }

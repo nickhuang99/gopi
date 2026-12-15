@@ -95,9 +95,13 @@ const taskProgressIdleAfter = 10 * time.Minute
 // The render vocabulary of the axis (Rule 1b: the label constants live beside
 // the report that prints them, so a script greps one spelling).
 const (
-	taskStatusProgressLabel  = "progress:    "
-	taskStatusRunLockLabel   = "run_lock:    "
-	taskStatusLockStampLabel = "lock_stamp:  "
+	taskStatusProgressLabel = "progress:    "
+	taskStatusRunLockLabel  = "run_lock:    "
+	// taskStatusLockPidNoteLabel prefixes the SIDE EVIDENCE about the pid the
+	// kernel's lock row names — a second line on purpose, so a dead pid can never
+	// read as the reason the lock is held (bug epic 01a22eb8).
+	taskStatusLockPidNoteLabel = "lock_holder: "
+	taskStatusLockStampLabel   = "lock_stamp:  "
 	// taskStatusLockNoteLabel prefixes the RECONCILIATION line (taskLockScopeNote),
 	// printed only when the two axes above could be read as pulling apart.
 	taskStatusLockNoteLabel = "lock_note:   "
@@ -146,14 +150,20 @@ const (
 
 	// taskLockNoteFreeButVerdictHeldFmt is the MIRROR shape, and it is the
 	// dangerous one: a flock that is HELD while the verdict is anything but
-	// `running`. The flock cannot outlive its holder, so something IS executing
-	// this run directory at this instant even though the row's own recorded
-	// executor could not be confirmed as that process. %d is the flock's
-	// holder, %q the verdict.
-	taskLockNoteFreeButVerdictHeldFmt = "`run_lock:` reports a live flock held by pid %d while `verdict:` is %q — " +
-		"the flock cannot outlive its holder, so SOMETHING is executing this run directory right now even though the row's " +
-		"recorded executor could not be confirmed as that process. Treat the row as OCCUPIED until pid %d is identified " +
-		"(a worker between rounds holds this lock for another row only in the inverse case; here the directory itself is held)."
+	// `running`. The flock cannot outlive the OPEN DESCRIPTOR it lives on, so
+	// something holds this run directory at this instant even though the row's
+	// own recorded executor could not be confirmed as that process. %d is the pid
+	// the kernel's lock row names, %q the verdict.
+	//
+	// THE SENTENCE SAYS "a process", NOT "pid %d is executing it" (bug epic
+	// 01a22eb8): the namesake pid can be gone while the lock is still held —
+	// `fork` inherits the descriptor, and /proc/locks keeps naming its CREATOR.
+	// So the note asserts only what is measured (a held flock) and then states
+	// what the pid is, through runlock's own evidence sentence.
+	taskLockNoteFreeButVerdictHeldFmt = "`run_lock:` reports a FLOCK still held on this row's run directory while `verdict:` is %q — " +
+		"the kernel drops a flock only when its open descriptor closes, so SOME process holds this run directory right now " +
+		"even though the row's recorded executor could not be confirmed as it. Treat the row as OCCUPIED. " +
+		"The kernel's lock row names pid %d: %s."
 )
 
 // taskLockScopeNote is the reconciliation between the `verdict:` line and the
@@ -192,7 +202,13 @@ func taskLockScopeNote(st *TaskProcessStatus) string {
 		}
 		return fmt.Sprintf(taskLockNoteRunningButFreeFmt, pid)
 	case !running && st.RunLockState == runlock.LockStateHeld:
-		return fmt.Sprintf(taskLockNoteFreeButVerdictHeldFmt, st.RunLockPid, st.Verdict, st.RunLockPid)
+		// The pid's own sentence comes from runlock (Rule 14: one wording for the
+		// lock's two facts), so this renderer never re-describes the pid itself.
+		note := st.RunLockPidNote
+		if note == "" {
+			note = fmt.Sprintf("whether pid %d exists was NOT measured", st.RunLockPid)
+		}
+		return fmt.Sprintf(taskLockNoteFreeButVerdictHeldFmt, st.Verdict, st.RunLockPid, note)
 	}
 	return ""
 }
@@ -202,7 +218,36 @@ func taskLockScopeNote(st *TaskProcessStatus) string {
 // The flag is built from the ONE spelling constant (Rule 1b/13) rather than
 // typed here, so this sentence can never name a flag the parser stopped
 // accepting.
-const taskProgressIdleText = "no transcript advance for %s — the holder is OCCUPIED BUT IDLE (not working). Recover it with: gopi worker %s --" + TakeOverFlagSpelling
+const taskProgressIdleText = "no transcript advance for %s — the holder is OCCUPIED BUT IDLE (not working). %s"
+
+// taskProgressIdleRecoveryClaimed / …InProgress are the RECOVERY sentences, and
+// they differ because the two rows are recovered by DIFFERENT commands (bug epic
+// 01a248ec, measured on row 01a2484c-dcad, 2026-12-06).
+//
+// A `claimed` row is re-stamped by `--takeover`: the claim CAS admits `claimed`,
+// so the flag is a real escape. An `in_progress` row is NOT — the CAS pins
+// `status = claimed`, so `--takeover` cannot reach it (epic 01a1df52), and the
+// sentence printed here used to name it anyway. Measured: `gopi task status` on
+// that in_progress row printed "Recover it with: gopi worker <id> --takeover",
+// while `gopi worker <id> --resume --takeover` refuses the pair and the plain
+// `--takeover` cannot re-stamp an in_progress row. The road out for in_progress
+// is a MEASUREMENT — a holder provably gone AND a free run.lock make the row
+// claimable again, so the ORDINARY command picks it up — which is exactly what
+// the verdict line above it now says (`dead`).
+//
+// THE TWO SENTENCES ABOVE ARE ALSO THE 2026-12-06 ANSWER TO 「--takeover 是新增命令…
+// 凭什么记两个词」 (row 01a248e1): it was printed as THE recovery command on a row
+// whose own `run_lock:` line said `free`, so an operator following it reached for
+// the heavier verb instead of the plain resume that now admits the row. Naming
+// the CONDITION is what keeps the flag honest — it is the right choice in exactly
+// one situation (a claimed row whose holder is alive and idle), and on an
+// in_progress row it is not a choice at all.
+const (
+	taskProgressIdleRecoveryClaimed = "Recover it with: gopi worker %s --" + TakeOverFlagSpelling
+
+	taskProgressIdleRecoveryInProgress = "Recover it with: gopi worker %s — but ONLY once the holder verdict above " +
+		"reads dead AND run_lock reads free (both are measured here); --takeover cannot re-stamp an in_progress row"
+)
 
 // TaskProgress is the axis' answer, carried as its own fields (never folded
 // into Verdict): a row's holder can be alive AND idle, and collapsing the two
@@ -285,7 +330,11 @@ func taskProgressAxisFor(t *Task, pid int, now time.Time) TaskProgress {
 		return p
 	}
 	p.State = TaskProgressIdle
-	p.Why = fmt.Sprintf(taskProgressIdleText, taskFormatDuration(idle), t.TaskID) + cpu
+	recovery := taskProgressIdleRecoveryInProgress
+	if t.Status == taskStatusClaimed {
+		recovery = taskProgressIdleRecoveryClaimed
+	}
+	p.Why = fmt.Sprintf(taskProgressIdleText, taskFormatDuration(idle), fmt.Sprintf(recovery, t.TaskID)) + cpu
 	return p
 }
 

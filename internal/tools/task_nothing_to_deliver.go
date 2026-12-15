@@ -186,6 +186,17 @@ func NothingToDeliverOutcome(taskID, channelReason string) (status, summary stri
 	if channelReason == "" {
 		channelReason = taskNothingToDeliverNoMeasurement
 	}
+	// THE THIRD QUESTION, BEFORE THE ZERO CLAIM IS WRITTEN (row 01a20aa1-eee3,
+	// measured 2026-11-24). `channelReason` says the GROUND carries no commit to
+	// deliver, which is true and is not the same fact as "the run produced
+	// nothing": a run that committed into another repository the deltas below
+	// never see is reported as a false zero, indistinguishable from a true one.
+	// The probe measures the run's own `task:` trailer in the repositories this
+	// host declares; its `none` answer leaves this sentence UNTOUCHED (the
+	// counter-proof shape row 01a18244 protects), `found` names the repository
+	// and the commit, and `undetermined` says so instead of claiming a zero.
+	repo, _, ground := taskRowDeliverable(taskID)
+	channelReason = foreignDeliveryZeroClaim(taskID, repo, ground, channelReason)
 	verdict, declared := TaskReportDeclaresIncomplete(taskID)
 	if declared {
 		summary = nothingToDeliverDeclaredPrefix + verdict + " | " + channelReason

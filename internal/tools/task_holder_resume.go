@@ -50,7 +50,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/nickhuang99/gopi/internal/procname"
@@ -612,7 +611,7 @@ func spawnDeadHolderResume(repo, taskID, target string) (action, logPath string,
 	// the row's deliverable (cli_resume's worktree chdir).
 	_ = repo
 	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.SysProcAttr = childSessionSysProcAttr()
 	if f, ferr := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); ferr == nil {
 		cmd.Stdout = f
 		cmd.Stderr = f

@@ -385,23 +385,29 @@ func publishedBlobBlobSize(ctx context.Context, repoDir, blob string) (int64, er
 // refused, and it reports which form ran (Fetched is set by the caller from this
 // function's first return) so the fetch is never invisible.
 func publishedBlobFetchTip(ctx context.Context, repoDir, remote, tip, branch string) (bool, error) {
-	if _, shaErr := publishedBlobGit(ctx, repoDir, publishedBlobFetchVerb,
-		publishedBlobFetchNoTags, publishedBlobFetchDepthOne, remote, tip); shaErr == nil {
+	_, shaErr := publishedBlobGit(ctx, repoDir, publishedBlobFetchVerb,
+		publishedBlobFetchNoTags, publishedBlobFetchDepthOne, remote, tip)
+	if shaErr == nil {
 		return true, nil
-	} else if !publishedBlobHasCommit(ctx, repoDir, tip) {
-		// The sha form was refused AND did not land the object: try the branch
-		// name, and if that fails too report BOTH reasons — a single sentence
-		// would hide which of the two channels was closed.
-		if _, branchErr := publishedBlobGit(ctx, repoDir, publishedBlobFetchVerb,
-			publishedBlobFetchNoTags, publishedBlobFetchDepthOne, remote, publishedBlobRefsHeadsPrefix+branch); branchErr != nil {
-			return false, fmt.Errorf("fetching %s failed (%v) and fetching %s%s failed (%w)",
-				publishedBlobShortID(tip), shaErr, publishedBlobRefsHeadsPrefix, branch, branchErr)
-		}
-		if !publishedBlobHasCommit(ctx, repoDir, tip) {
-			return false, fmt.Errorf("the branch fetch of %s%s succeeded but the advertised tip %s still is not in this object store",
-				publishedBlobRefsHeadsPrefix, branch, publishedBlobShortID(tip))
-		}
+	}
+	// A refused sha form that STILL landed the object is a success: the remote
+	// can refuse the refspec form yet write the objects, and the question here
+	// is whether the tip is readable, not whether git liked the spelling.
+	if publishedBlobHasCommit(ctx, repoDir, tip) {
 		return true, nil
+	}
+	// The sha form was refused AND did not land the object: try the branch name,
+	// and if that fails too report BOTH reasons — a single sentence would hide
+	// which of the two channels was closed. Both errors are wrapped (%w each, not
+	// %v): a caller diagnosing an unreachable remote needs errors.Is to answer.
+	if _, branchErr := publishedBlobGit(ctx, repoDir, publishedBlobFetchVerb,
+		publishedBlobFetchNoTags, publishedBlobFetchDepthOne, remote, publishedBlobRefsHeadsPrefix+branch); branchErr != nil {
+		return false, fmt.Errorf("fetching %s failed (%w) and fetching %s%s failed (%w)",
+			publishedBlobShortID(tip), shaErr, publishedBlobRefsHeadsPrefix, branch, branchErr)
+	}
+	if !publishedBlobHasCommit(ctx, repoDir, tip) {
+		return false, fmt.Errorf("the branch fetch of %s%s succeeded but the advertised tip %s still is not in this object store",
+			publishedBlobRefsHeadsPrefix, branch, publishedBlobShortID(tip))
 	}
 	return true, nil
 }

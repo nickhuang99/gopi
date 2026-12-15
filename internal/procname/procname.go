@@ -59,7 +59,7 @@ const (
 // JUST spawned — one home for a value two packages need (Rule 14: a shared value
 // gets exactly one definition, in a leaf every consumer can import).
 //
-// WHY THE RETRY EXISTS AT ALL (measured 2026-10-12, host=the host):
+// WHY THE RETRY EXISTS AT ALL (measured 2026-10-12, host=this host):
 // exec.Command's Start() returns once the FORK is done, but the child may not
 // have reached execve yet. In that window /proc/<pid>/cmdline EXISTS and is 0
 // bytes, and the process reads state=R — so ONE read immediately after Start()
@@ -221,6 +221,27 @@ const (
 	TaskName = "task"
 	// ChildrenName is the children file inside a thread directory.
 	ChildrenName = "children"
+	// StatAggregateName is the kernel's aggregate STAT file — /proc/stat, the one
+	// record of the HOST's own scheduling: its "procs_running" line is the size
+	// of the whole runqueue at the instant of the read. It is the file a reader
+	// consults to ask "did this machine have a CPU to give, or was it
+	// oversubscribed?" — the question that separates a starved run from a
+	// deadlocked one.
+	StatAggregateName = "stat"
+	// StatAggregateProcsRunning is the label of /proc/stat's runnable-task line.
+	// The label is a STRING the kernel chose, so matching it is a comparison
+	// against one named value rather than a literal typed at the parser.
+	StatAggregateProcsRunning = "procs_running"
+	// StatAggregateFieldRunning is the ZERO-based word index of that line's COUNT
+	// (word 0 is the label itself, so the count is the word after it). Named for
+	// the same reason the per-process field numbers above are: a caller indexes
+	// it by name, never by hand — and the two numbering conventions are exactly
+	// why it is not spelled inline and measured once.
+	StatAggregateFieldRunning = 1
+	// LoadAvgName is /proc/loadavg — the three load-average windows. It is named
+	// beside the runqueue because the two are read together and a message quoting
+	// one without the other is not evidence.
+	LoadAvgName = "loadavg"
 	// StatFieldUTime and StatFieldStime are /proc/<pid>/stat's 1-based fields
 	// 14 and 15 — the CPU time the process itself has been scheduled for, in
 	// USER and in SYSTEM mode, both in clock ticks (ClockTicksPerSecond below).

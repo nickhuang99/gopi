@@ -63,6 +63,7 @@ import (
 
 	"github.com/nickhuang99/gopi/internal/config"
 	"github.com/nickhuang99/gopi/internal/devworkspace"
+	"github.com/nickhuang99/gopi/internal/scratch"
 	"github.com/nickhuang99/gopi/internal/worktreeroots"
 )
 
@@ -115,11 +116,11 @@ const (
 // performs ("stamp the source repository instead") and its refusal are answers
 // to a question only a real workspace asks.
 //
-// The DIRECT-CHILD test is deliberately not "contains a task-id-looking name":
-// an id-shape predicate would re-decide the naming rule here (Rule 1's second
-// copy) and would still mis-fire on an operator's own `<root>/<uuid>` checkout.
-// The depth is the channel's own invariant; the model check below supplies the
-// remaining discrimination.
+// The DIRECT-CHILD test is not "contains a task-id-looking name": it is the
+// DEPTH — the channel's own invariant. The IDENTITY rung is asked separately
+// (cloneGroundNamesARow below), because depth alone was measured to be too wide
+// a claim: it says "a directory of the right depth", never "a directory THIS
+// CHANNEL made".
 func cloneWorkspaceDirShape(dir, root string) bool {
 	dir, root = filepath.Clean(strings.TrimSpace(dir)), filepath.Clean(strings.TrimSpace(root))
 	if dir == "" || dir == "." || root == "" || root == "." || root == string(filepath.Separator) {
@@ -160,6 +161,15 @@ func cloneGroundSourceRepo(dir string) (repo, note string, applies bool, err err
 	if !st.Alive || st.Model != devworkspace.GroundModelClone {
 		return "", "", false, nil
 	}
+	// THE IDENTITY RUNG — and it comes BEFORE any question is asked about the
+	// origin, because a directory this channel did not name is not this arm's to
+	// judge AT ALL: an operator's project checkout one level under the root is
+	// identity, whatever its origin looks like (measured 2026-12-09: 100+ named
+	// repositories live beside the id-named grounds, and each one used to be
+	// refused).
+	if !cloneGroundNamesARow(dir) {
+		return "", "", false, nil
+	}
 	out, gerr := mergeExecGit(dir, "remote", "get-url", "origin")
 	if gerr != nil {
 		return "", "", true, fmt.Errorf(TaskDurableRepoCloneGroundRefusalFmt, dir, root,
@@ -174,4 +184,52 @@ func cloneGroundSourceRepo(dir string) (repo, note string, applies bool, err err
 			fmt.Sprintf("its origin %s is not a live git work tree either: %v", src, verr))
 	}
 	return src, fmt.Sprintf(TaskDurableRepoCloneGroundNoteFmt, dir, root, src), true, nil
+}
+
+// cloneGroundNamesARow is THE THIRD RUNG: does this directory carry a name this
+// system MINTS — i.e. is its leaf a row id, possibly with a minted ordinal?
+//
+// THE DEFECT THIS CLOSES (measured 2026-12-09 on this host, rows 01a2576f and the
+// operator's own project repository). Rungs ① and ② say "a clone-model repository
+// exactly one level under the workspace root", and that shape is NOT private to
+// this channel: the root is also where the operator keeps real project checkouts
+// (measured: 286 id-named run grounds beside 100+ NAMED repositories — homm3-maps,
+// h3m-i18n, llama.cpp, vcmi, ollama). Every one of them was announced as "the
+// clone channel's workspace for one run" and REFUSED as a row's deliverable.repo:
+//
+//	$ gopi task update <id> --repo /home/user/workspace/homm3-maps
+//	error: task repair: no durable repository for /home/user/workspace/homm3-maps:
+//	  it is the clone channel's workspace for one run (under the workspace root
+//	  "/home/user/workspace"), so it cannot be the row's deliverable.repo —
+//	  origin "nickhuang99/homm3-maps.git" names no local checkout path
+//
+// A REMOTE origin is exactly the shape a DURABLE project repository has, so the
+// very fact that ought to prove durability was the fact that produced the
+// refusal.
+//
+// THE PREDICATE IS THE NAME THE CHANNEL ITSELF BUILDS. `devworkspace.Dir` names a
+// ground `<root>/<the row's id>` and nothing else, so the LEAF is the
+// discriminator — asked through the ONE definition of "a name this system mints"
+// (scratch.IsMintedSessionContainerName: a canonical uuid, or a canonical uuid
+// carrying ONE minted ordinal, `<uuid>-r<N>` / `<uuid>-c<N>`), which is the same
+// predicate internal/tools/taskproc_cwd_row.go already uses to ask whether a
+// directory is named after a row of this system. No second naming rule, and no
+// re-spelled suffix vocabulary (Rule 13/14). The `<uuid>-r<N>` half is load-
+// bearing rather than decorative: a reissued ground really is named that way
+// (measured on this host: /home/user/workspace/01a16440-…-r1, a live clone whose
+// origin is `peer1:/home/user/work/gopi`), so an id-only predicate would stop
+// following reissued grounds to their source.
+//
+// A NAMED leaf was named by somebody else, so this arm has nothing to say about
+// it and the caller keeps its own resolution (identity) — never a refusal.
+//
+// Deliberately NOT a ledger read: the question is "did this SYSTEM name this
+// directory", which the filesystem answers, and a ledger read would make the
+// answer depend on a database the caller may not be able to open — a wider
+// failure than the one being fixed. The ledger is asked downstream anyway, by the
+// reclaim predicates that decide whether a ground may be REMOVED.
+//
+// cloneGroundNamesARow is read-only and spawns no process.
+func cloneGroundNamesARow(dir string) bool {
+	return scratch.IsMintedSessionContainerName(filepath.Base(filepath.Clean(strings.TrimSpace(dir))))
 }

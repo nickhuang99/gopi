@@ -134,6 +134,15 @@ const (
 	// could not judge. It is the loud half of Rule 15: the row closed
 	// unproven, and that fact is on its trail rather than in nobody's memory.
 	DeliveryProofUnverifiedEvent = "delivery-proof-unverified"
+	// DeliveryProducedNothingEvent is the trail record for a REFUSED close whose
+	// cause is the fourth value: the arm MEASURED that this run produced no
+	// commit, so there is nothing to deliver and the success terminal is
+	// refused. It is its own name on purpose — `delivery-proof-unverified`
+	// means "no proof was produced" (a waiver, an abstention) and a reader must
+	// be able to tell a measured zero from an unproven claim without parsing a
+	// sentence (Rule 15). It is a member of verdictTrailEventNames, so
+	// `task show` renders it.
+	DeliveryProducedNothingEvent = "delivery-proof-produced-nothing"
 	// deliveryProofAllowEnv is the operator's escape, in the same shape as
 	// GOPI_TASK_DIRTY_CLOSEOUT_ALLOW: the refusal becomes a loud RECORD, so
 	// "proven" and "let through by decision" stay distinguishable on the row.
@@ -187,6 +196,50 @@ const (
 	// times is not a question this arm answers, and the newest records are the
 	// ones that matter (the query orders by id DESC).
 	deliveryProofLandedRecordScanLimit = 32
+	// deliveryProofSchemelessUserBound is how far into a remote URL this arm
+	// looks for a `user@` prefix before deciding the string is a local PATH. A
+	// path may legitimately contain `@` (a home directory named after an
+	// address), and rewriting such a path would make two different repositories
+	// compare equal — the one direction of error this canonicaliser must not
+	// make. The bound is the same order as a host name, which is the only thing
+	// that can precede `@` in a spelling this arm recognises.
+	deliveryProofSchemelessUserBound = 64
+	// deliveryProofGroundDeclineNoTaskID / …NoSha / …NoRepo / …OtherRepo
+	// are the FOUR reasons the ground-removal witness refuses a record that
+	// names a tip. They are constants because the reader composes them into the
+	// note the operator reads (Rule 14), and a test asserts on WHICH refusal
+	// fired rather than on prose someone later rewords.
+	//
+	// NoSha is its own reason and not folded into NoTaskID: "this row's ground
+	// left NO record" and "it left a record that carries no tip" are different
+	// facts with different remedies (a re-run versus a look at why the recorder
+	// fired without a tip), and answering the first for the second sends a reader
+	// looking for a record that is already there.
+	deliveryProofGroundDeclineNoTaskID  = "no removal-audit record names this row's ground"
+	deliveryProofGroundDeclineNoSha     = "its removal-audit record carries no tip at all"
+	deliveryProofGroundDeclineNoRepo    = "its removal-audit record names no repository for the tip"
+	deliveryProofGroundDeclineOtherRepo = "the tip it records belongs to a DIFFERENT repository"
+	// deliveryProofLandingMergedIntoToken / …EngineActionToken are the two
+	// substrings the CLASS ② LANDING LEG appends to its landed record
+	// (cmd/agent/devworkspace_channel.go's landPushedTaskBranch, via
+	// deliveryProofLocalLandingMergedIntoFmt / …EngineActionFmt): the
+	// destination it merged into, its tip BEFORE, and the merge engine's own
+	// action word. A record carrying the arm row and a non-empty before-tip is
+	// the channel stating that the merge HAPPENED in a NAMED repository — which
+	// is the fact that justifies asking that repository's own integration ref
+	// (deliveryProofLocalLandingDestination). Rule 1b: the tokens are read by
+	// this arm and written by that leg, so they are spelled once, here.
+	deliveryProofLandingMergedIntoToken   = " — AND MERGED into "
+	deliveryProofLandingEngineActionToken = ", engine action \""
+	// deliveryProofLocalLandingBaseFieldSep separates the integration branch name
+	// from the destination path inside that record's landing clause.
+	deliveryProofLocalLandingBaseFieldSep = " ("
+	// deliveryProofLocalLandingPathFieldSep separates the destination path from
+	// the `<before> → <after>` pair inside the same clause.
+	deliveryProofLocalLandingPathFieldSep = ": "
+	// deliveryProofLocalLandingRefFieldSep separates the before-tip from the
+	// after-tip inside the same pair (the channel's own arrow spelling).
+	deliveryProofLocalLandingRefFieldSep = " → "
 )
 
 // THE THREE VALUES (row 01a183fa, measured 2026-10-29). They are the criterion's
@@ -223,6 +276,28 @@ const (
 	// deliveryProofUnknown is every non-answer: the arm's default, and what a
 	// row whose destination could not be read at all is left with.
 	deliveryProofUnknown = deliveryProofUnverified
+	// deliveryProofProducedNothing is the FOURTH value, and it exists because
+	// the first three cannot carry this fact without lying about one of them
+	// (epic 2026-11-25, row 01a21005-bc8d-7af6-8b55-03a143072645).
+	//
+	// IT IS PRODUCED BY A MEASUREMENT, NEVER BY AN ABSTENTION. The only writers
+	// are the two arms that MEASURE the zero — the cut-point gate (the ground's
+	// HEAD is the very commit its own reflog names as the cut) and the stamps
+	// witness (the tip's author AND committer stamps both predate the row's
+	// execution clock). Both are already in TaskDeliveryProof and both used to
+	// answer `unverified`, which is the value that LETS THE WRITE THROUGH
+	// (that pass-through is a deliberate earlier repair: refusing an
+	// unmeasurable claim wedged row 01a183fa). Folding "measured zero" into it
+	// made a measured conclusion behave like an abstention, so a run that
+	// produced no commit at all still closed `completed`.
+	//
+	// THE DISTINCTION IS THE WHOLE POINT AND IT IS ONE-DIRECTIONAL:
+	// `unverified` stays a pass-through (a question that could not be answered
+	// is never a refusal); `produced-nothing` refuses the success terminal and
+	// names itself on the row's trail. A non-answer that was folded into this
+	// value would re-open 01a183fa, so an unreadable clock, an unreadable cut
+	// point or an unmeasurable tip must fall through — never land here.
+	deliveryProofProducedNothing = "produced-nothing"
 )
 
 // deliveryProofOutcome is ONE row's reading, carrying every measurement behind
@@ -259,6 +334,14 @@ type deliveryProofOutcome struct {
 	// the reason it could not run. Rule 15: a stale view that could not be
 	// refreshed is SAID, never silently judged as if it were current.
 	Refresh string
+	// Artifacts lists the deliverable FILE NAMES a declared-artifacts row was
+	// measured to have produced, and ArtifactsDir is the directory they were
+	// counted in. Both are empty for every other shape (a git row's deliverable
+	// is a commit, named by Tip/Destination) — and non-empty here is what lets a
+	// reviewer look at exactly what was measured instead of trusting the count
+	// (internal/tools/task_delivery_artifacts.go).
+	Artifacts    []string
+	ArtifactsDir string
 }
 
 // deliveryProofSaw is the per-destination reading the judge loop records: every
@@ -304,6 +387,16 @@ type deliveryProofRef struct {
 	Point string
 	// URL is the delivery point as the ground names it ("" for a local cache).
 	URL string
+	// Pinned says At is the destination's OWN directory and the pre-judgement
+	// refresh must not move the measurement elsewhere. It exists for the one
+	// destination whose witness is a LOCAL repository's own ref (class ②'s
+	// landing, deliveryProofLocalLandingDestination): a ref NAME read in another
+	// directory is a different ref, and measuring `refs/heads/<integration>`
+	// inside the run's ground answered "the tip is an ancestor of itself" —
+	// the same trap the local-shape arm below documents. A destination that
+	// carries a frozen `Point` does not need this; this one is named because the
+	// containment arm reads the ref's OWN resolved sha and re-reads it here.
+	Pinned bool
 }
 
 // measureRef is what the containment measurement actually uses: a live
@@ -335,6 +428,63 @@ func (r deliveryProofRef) subject() string {
 // a linked worktree).
 func deliveryProofIsCloneGround(dir string) bool {
 	return devworkspace.GroundModelOf(dir) == devworkspace.GroundModelClone
+}
+
+// deliveryProofRepoIdentity answers WHICH repository `dir` is, in the one form
+// that survives a copy and a delete: the URL/path of its `origin` remote, with
+// ssh and file spellings reduced to a comparable shape. "" means the identity
+// could not be resolved (no directory, no git, no origin) — an honest unknown.
+//
+// WHY AN IDENTITY AND NOT A PATH COMPARISON (measured 2026-11-30, row 01a22db6).
+// A ground is a CLONE, so the directory's own path names the clone and never
+// the repository: `/home/user/workspace/<id>` and `/home/user/work/github/gopi`
+// are the same repository only in the second case, and a row can be cloned from
+// a THIRD place (`peer1:/home/user/work/gopi`) while its delivery is judged in a
+// fourth (`/home/user/work/github/gopi`). Those last two are DIFFERENT
+// repositories that a path comparison would call different and a delivery would
+// call the same — and the two rows this epic was filed for are exactly that
+// shape, so the comparison has to be on what the repository IS (its remote),
+// never on where a directory happens to sit.
+func deliveryProofRepoIdentity(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), reclaimGitTimeout)
+	defer cancel()
+	url := deliveryProofGitRead(ctx, dir, "config", "--get", "remote."+deliveryProofOriginRemote+".url")
+	return deliveryProofCanonicalRepo(url)
+}
+
+// deliveryProofCanonicalRepo reduces a remote URL to the string two spellings of
+// the SAME repository agree on: no transport (`https://`, `ssh://`, `git@`), no
+// `.git` suffix, no trailing slash, no `user@` prefix. Case is preserved
+// because a path is case-sensitive on this host; the leading `//` an
+// `<host>:/path` spelling can leave behind is trimmed.
+//
+// It is deliberately verbatim-otherwise: a canonicaliser that resolved
+// symlinks or hit the network would turn a READ of the audit sink into work, and
+// the two spellings this host actually produces (`peer1:/home/user/work/gopi`
+// and `/home/user/work/gopi`) already agree after the reductions above.
+func deliveryProofCanonicalRepo(url string) string {
+	s := strings.TrimSpace(url)
+	if s == "" {
+		return ""
+	}
+	for _, prefix := range []string{"ssh://", "git+ssh://", "https://", "http://", "git://"} {
+		s = strings.TrimPrefix(s, prefix)
+	}
+	// `git@host:path` and `host:path` reduce to the path; a scheme-less URL with
+	// a slash before its first colon (`/a/b:c`) is a path, not a remote.
+	if at := strings.Index(s, "@"); at >= 0 && at < deliveryProofSchemelessUserBound {
+		s = s[at+1:]
+	}
+	if colon := strings.Index(s, ":"); colon >= 0 && !strings.Contains(s[:colon], "/") {
+		s = strings.TrimPrefix(s[colon+1:], "//")
+	}
+	s = strings.TrimSuffix(s, "/")
+	s = strings.TrimSuffix(s, ".git")
+	return strings.TrimSpace(s)
 }
 
 // deliveryProofGitRead runs one read-only git command in dir ("" + no error
@@ -387,17 +537,17 @@ func deliveryProofGitRead(ctx context.Context, dir string, args ...string) strin
 // about what the destination holds, and letting one fact answer both would make
 // this arm unconditionally green — the failure mode this repair must not
 // introduce.
-func deliveryProofTipOf(ctx context.Context, taskID, repo, ground, branch string) (tip, source string, fromLandedRecord bool) {
+func deliveryProofTipOf(ctx context.Context, taskID, repo, ground, branch string) (tip, source string, fromLandedRecord bool, groundDecline string) {
 	if strings.TrimSpace(ground) != "" {
 		if t := deliveryProofGitRead(ctx, ground, "rev-parse", "HEAD"); t != "" {
-			return t, "the ground's HEAD", false
+			return t, "the ground's HEAD", false, ""
 		}
 	}
 	if path, _ := removalaudit.SinkPath(); path != "" {
 		if recs, err := removalaudit.BranchDeleteRecords(path); err == nil {
 			for _, rec := range recs[branch] {
 				if t := strings.TrimSpace(rec.Sha); t != "" {
-					return t, "the removal-audit record of its deletion", false
+					return t, "the removal-audit record of its deletion", false, ""
 				}
 			}
 		}
@@ -409,57 +559,195 @@ func deliveryProofTipOf(ctx context.Context, taskID, repo, ground, branch string
 	// worktree-removal records on this host's sink, ZERO with one). So witness 2
 	// answered nothing for exactly the rows this arm exists for, and a commit
 	// sitting on the integration branch was judged `delivery-proof-unverified`
-	// because its DIRECTORY was gone. The record is now written with the tip, and
-	// the reader asks it by the branch the ground stood on — the row's declared
-	// address, and its own derived `task/<id>` as the secondary spelling.
-	if tip := deliveryProofGroundRemovalTip(branch, taskID); tip != "" {
-		return tip, "the removal-audit record of its ground's deletion", false
+	// because its DIRECTORY was gone.
+	//
+	// THE RECORD IS ASKED BY ROW, AND ONLY USED WHEN THE TWO REPOSITORIES AGREE
+	// (measured 2026-11-30 — the epic's own evidence, and both halves of it):
+	// asking by BRANCH handed row 01a22db6 a stranger's tip (556 of 556 sha-
+	// carrying records stand on `master`), and asking by row alone still handed
+	// it a sha from a DIFFERENT commit graph (its ground was the dev repo's, its
+	// delivery is judged in the export repo, and that sha was an ancestor there —
+	// a false `delivered`). `deliveryProofGroundRemovalTip` carries the whole
+	// argument; what this call site adds is that its REFUSAL is not silent: the
+	// reason is kept for the note, so a row that falls through to the landed arm
+	// can say why the removal record could not name its tip.
+	tip, decline := deliveryProofGroundRemovalTip(taskID, repo)
+	if tip != "" {
+		return tip, "the removal-audit record of its ground's deletion", false, ""
+	}
+	if decline != "" {
+		groundDecline = decline
 	}
 	if t := deliveryProofLandedTip(taskID, branch); t != "" {
-		return t, "the clone channel's own landed record of its push", true
+		return t, "the clone channel's own landed record of its push", true, groundDecline
 	}
-	_ = repo
-	return "", "", false
+	return "", "", false, groundDecline
 }
 
 // deliveryProofGroundRemovalTip reads the tip out of the GROUND-DELETION record
-// for this row's branch, and answers "" when the sink holds none.
+// for THIS ROW — and answers "" when the sink holds none that may be used as
+// evidence about this row's repository.
 //
 // WHY IT IS A SECOND READER AND NOT A WIDER FIRST ONE (Rule 14 applied to
 // MEANING, not to code). `kind=branch-delete` and `kind=worktree-removal` are
 // two different destructions decided on different evidence; a reader that
 // lumped them together would answer a branch question with a directory's
-// record. The two are read by ONE walker (removalaudit.RecordsByBranch) and
-// asked SEPARATELY here, in the order of how directly each knows the tip: a
-// deleted ref's recorded sha is a statement about that ref, a deleted ground's
-// recorded sha is a statement about the directory's HEAD.
+// record. The two are read by ONE walker each and asked SEPARATELY here, in the
+// order of how directly each knows the tip: a deleted ref's recorded sha is a
+// statement about that ref, a deleted ground's recorded sha is a statement about
+// the directory's HEAD.
+//
+// THE TWO DEFECTS THIS READER HAD, AND WHY EACH FIX NEEDS THE OTHER (measured
+// 2026-11-30 on this host's sink, the epic's own evidence):
+//
+//  1. IT ASKED BY BRANCH. Every clone ground stands on `master` — of the 556
+//     `kind=worktree-removal` records carrying a sha, 556 name `branch: master`
+//     — so "the newest record for master" answered with whichever row's ground
+//     was reclaimed most recently. Row 01a22db6 was handed 01a22dce's a02ba711,
+//     a commit from a different row entirely. The row id is the unique address,
+//     it is already on every record, and it is what this reader now asks by
+//     (removalaudit.WorktreeRemovalRecordsByTask). A record with NO task_id is
+//     SKIPPED, never used as a branch-level fallback: the fallback would
+//     reinstate exactly the mixing being removed, and the caller could no longer
+//     tell which reader had answered.
+//
+//  2. IT ASSUMED THE SHA AND THE JUDGEMENT LIVE IN ONE REPOSITORY. The recorded
+//     tip is the removed DIRECTORY's HEAD; the judgement runs in the row's
+//     `deliverable.repo`. For a cross-repository row (Rule 40: deliverables in an
+//     export repository) those are different commit graphs, so the sha is not
+//     evidence about anything the judgement can see. Filtering defect 1 does not
+//     touch this: 01a22db6's OWN record carries 6fb44508, the HEAD of its ground,
+//     and 6fb44508 is an ancestor of the export repository's master — a commit
+//     that has nothing to do with the delivery — so a row that delivered nothing
+//     would be judged `delivered` on a stranger's ancestor. FALSE GREEN, which is
+//     worse than the false "cannot be named" defect 1 produced. The record now
+//     carries the identity of the repository the sha belongs to (`ground_repo`,
+//     captured before the directory goes: RecordGroundRemovalTip →
+//     deliveryProofRepoIdentity), and this reader requires it to BE the row's
+//     repo before using the sha.
+//
+// Both refusals are ANSWERED, not silent (Rule 15): the note the caller shows
+// names which one fired, because "this row has no tip" and "this row's tip is in
+// another repository" are different facts with different remedies, and the second
+// one falls through to the landed-record arm by design.
 //
 // NEWEST RECORD WINS, because a row can have its ground removed more than once
 // (a retry on a re-cut ground) and the run ended on the LAST one. A record with
-// no sha is skipped rather than answering "" for the branch: its own absence is
-// the pre-fix shape and says nothing about a later record.
-func deliveryProofGroundRemovalTip(branch, taskID string) string {
+// no sha is skipped rather than answering "" for the row: its own absence is the
+// pre-fix shape and says nothing about a later record.
+//
+// THE SIGNATURE IS PART OF THE FIX: there is no `branch` parameter, because the
+// branch is not what addresses a row's ground and offering it as an argument is
+// how the defect below got written in the first place. A caller that wants the
+// branch back has to argue with this comment, not just pass one more string.
+func deliveryProofGroundRemovalTip(taskID, repo string) (tip, decline string) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		// A row with no id cannot be addressed by the ledger key this reader asks
+		// by. Said rather than silently skipped, so an empty-id caller learns why
+		// it got no witness.
+		return "", deliveryProofGroundDeclineNoTaskID
+	}
 	path, _ := removalaudit.SinkPath()
 	if path == "" {
-		return ""
+		return "", deliveryProofGroundDeclineNoTaskID
 	}
-	recs, err := removalaudit.WorktreeRemovalRecords(path)
+	recs, err := removalaudit.WorktreeRemovalRecordsByTask(path)
 	if err != nil {
 		// Rule 15: an unreadable sink is REPORTED, never read as "no record".
 		taskNotifyLog("delivery proof: the removal-audit sink %s could not be read for the ground's tip: %v", path, err)
-		return ""
+		return "", deliveryProofGroundDeclineNoTaskID
 	}
-	for _, name := range []string{strings.TrimSpace(branch), TaskGroundBranchName(taskID)} {
-		if name == "" {
+	mine := recs[taskID]
+	if len(mine) == 0 {
+		return "", deliveryProofGroundDeclineNoTaskID
+	}
+	// BOTH SIDES ARE IDENTITIES, resolved the same way — the row's repository by
+	// ITS origin, the record's provenance by whatever the caller captured. That
+	// symmetry is the point: a row's `repo` is a DIRECTORY (often a second clone
+	// of the same delivery point, which is what the close-out's own fixtures have
+	// and what an operator's checkout is), so comparing its PATH against the
+	// ground's origin compares a location with an identity and refuses a row whose
+	// two directories are the same repository. Measured on this tree: the
+	// close-out fixture's ground and recorded repo are two clones of one bare
+	// repository, and a path-vs-identity comparison refused the very tip the
+	// record was written to carry.
+	//
+	// A repo that is not a repository at all (a directory that was never cloned)
+	// has no origin; it falls back to its canonical path, which is the only
+	// identity it has — and a record whose provenance is spelled the same way
+	// still matches it, so a fixture or an export directory keeps working.
+	want := deliveryProofRepoIdentity(repo)
+	if want == "" {
+		want = deliveryProofCanonicalRepo(repo)
+	}
+	// THE NEWEST USABLE-SHAPED RECORD DECIDES THE REFUSAL, and it decides it by
+	// its OWN defect: a record with no provenance and a record naming another
+	// repository are different findings with different remedies, and answering
+	// the second for the first would send a reader looking for a repository that
+	// was never written. The loop therefore CLASSIFIES the newest record carrying
+	// a sha and stops, rather than accumulates a single "saw something odd" flag.
+	for i := len(mine) - 1; i >= 0; i-- {
+		t := strings.TrimSpace(mine[i].Sha)
+		if !deliveryProofIsHexSHA(t) {
 			continue
 		}
-		for i := len(recs[name]) - 1; i >= 0; i-- {
-			if t := strings.TrimSpace(recs[name][i].Sha); deliveryProofIsHexSHA(t) {
-				return t
-			}
+		got := deliveryProofCanonicalRepo(mine[i].GroundRepo)
+		if got == "" {
+			// NO PROVENANCE IS NOT A PASS. A record written before the field
+			// existed, or one whose caller could not resolve the ground's origin,
+			// says which commit the directory stood at — not which repository that
+			// commit lives in. Using it would be the assumed-identity defect the
+			// field exists to remove.
+			return "", deliveryProofGroundDeclineNoRepo
 		}
+		if want == "" || got != want {
+			// EITHER the record's repository is not this row's, or the row names
+			// none to compare with — both mean the sha cannot be evidence about
+			// THIS delivery. The second is composed as the same finding because
+			// the remedy is the same: a row with no repository has nothing the tip
+			// can be measured in.
+			return "", deliveryProofGroundDeclineOtherRepo
+		}
+		return t, ""
 	}
-	return ""
+	// Records exist for this row but NONE carries a sha (the pre-2026-10-29
+	// shape: the record said a directory was removed and nothing about what it
+	// stood at). Its own reason — see NoSha above.
+	return "", deliveryProofGroundDeclineNoSha
+}
+
+// deliveryProofNoTipWhy composes the reason a row produced no nameable tip, and
+// it NAMES WHAT WAS RULED OUT (Rule 15). The three cases are different facts
+// with different remedies, and the pre-fix note said one of them — "no
+// removal-audit record kept its sha" — for all three:
+//
+//	no record at all        the row's ground left no record (or the sink is gone)
+//	a record, no provenance it cannot be compared with the row's repository
+//	a record, other repo    its sha belongs to a DIFFERENT commit graph, so it is
+//	                        not evidence about this delivery at all (Rule 40 shape)
+//
+// The third is the one that must never be answered with the sha anyway: a
+// commit that IS an ancestor in the row's repository would turn "delivered
+// nothing" into a green. So the sentence says the tip exists but is unusable,
+// rather than that no tip exists.
+func deliveryProofNoTipWhy(groundDecline string) string {
+	const base = "the tip this run produced cannot be named: its ground is gone, "
+	switch groundDecline {
+	case deliveryProofGroundDeclineNoSha:
+		return base + "its removal-audit record carries no tip at all (it recorded the removal and not what the " +
+			"directory stood at), and the clone channel left no landed record on the row naming the commit it pushed"
+	case deliveryProofGroundDeclineOtherRepo:
+		return base + "its removal-audit record names a commit that belongs to a DIFFERENT repository " +
+			"than the one this row's delivery is judged in (so the sha is not evidence about this delivery), " +
+			"and the clone channel left no landed record on the row naming the commit it pushed"
+	case deliveryProofGroundDeclineNoRepo:
+		return base + "its removal-audit record carries a commit but names no repository it belongs to " +
+			"(so it cannot be compared with the repository this delivery is judged in), " +
+			"and the clone channel left no landed record on the row naming the commit it pushed"
+	}
+	return base + "no removal-audit record kept its sha, " +
+		"and the clone channel left no landed record on the row naming the commit it pushed"
 }
 
 // deliveryProofLandedTip returns the commit the CLONE CHANNEL recorded pushing
@@ -542,7 +830,7 @@ func deliveryProofLandedTip(taskID, branch string) string {
 // It is never a licence to go green: the returned value is only a DESTINATION.
 // The tip must still be contained in it by ancestry or patch equivalence, so a
 // run whose commits never reached the integration branch is still refused.
-func deliveryProofIntegrationDestination(ctx context.Context, repo string) (deliveryProofRef, bool) {
+func deliveryProofIntegrationDestination(ctx context.Context, repo, branch string) (deliveryProofRef, bool) {
 	repo = strings.TrimSpace(repo)
 	if repo == "" {
 		return deliveryProofRef{}, false
@@ -560,7 +848,36 @@ func deliveryProofIntegrationDestination(ctx context.Context, repo string) (deli
 		}
 	}
 	if _, err := branchDeleteGit(ctx, repo, "rev-parse", "--verify", "--quiet", ref); err != nil {
-		return deliveryProofRef{}, false
+		// NO REMOTE AT ALL — the PURE LOCAL delivery shape (measured 2026-11-25,
+		// row 01a21005; class ② in the channel's own words: "project with no git
+		// server … this delivery pushes the run's own branch refs/heads/task/<id>
+		// — a NEW ref, which git accepts — and the MERGE stays on this machine").
+		//
+		// THE DELIVERY POINT FOR THAT SHAPE IS THE ROW'S OWN BRANCH IN THE REPO,
+		// and it is NOT the integration branch. Using the integration branch here
+		// would be wrong twice over: the channel deliberately does not merge
+		// (the merge stays local and may never happen), so every class ② delivery
+		// would read "not contained" and be REFUSED — a guard that refuses the
+		// very shape it exists to permit. The branch ref is what the push wrote,
+		// which is the thing this arm measures.
+		//
+		// A ref that is not there answers nothing (the caller renders Unknown),
+		// so a row whose branch was reclaimed behaves exactly as it did before.
+		//
+		// AND ITS SHA IS FROZEN HERE, IN THE DESTINATION'S OWN DIRECTORY: the
+		// containment arms run in whichever directory holds the tip's objects
+		// (the ground), which holds a `refs/heads/<branch>` of ITS OWN — for a
+		// delivered row, one sitting exactly on the tip. Measuring the NAME there
+		// answered "the tip is an ancestor of itself" (measured on this suite's
+		// fixture: `421c313d… is an ancestor of refs/heads/master` for work that
+		// lived nowhere but the ground).
+		local := refsHeadsPrefix + branch
+		sha := deliveryProofGitRead(ctx, repo, finishCleanupPreMergeRevParseVerb,
+			finishCleanupPreMergeVerifyFlag, deliveryProofQuietFlag, local)
+		if !deliveryProofIsHexSHA(sha) {
+			return deliveryProofRef{}, false
+		}
+		return deliveryProofRef{Ref: local, At: repo, Point: sha, URL: repo}, true
 	}
 	return deliveryProofRef{Ref: ref, At: repo}, true
 }
@@ -857,6 +1174,156 @@ func deliveryProofParseLandedRecord(detail string) (branch, tip string, ok bool)
 	return strings.TrimSpace(branch), tip, true
 }
 
+// deliveryProofLocalLandingClaim reads the CLASS ② LANDING claim out of the
+// rows' landed records: the tip the channel MERGED into the destination's own
+// integration branch, and the path of the repository it merged INTO.
+//
+// WHY THIS EXISTS, AND WHY IT IS NOT A RELAXATION (measured 2026-12-12, five
+// rows: 01a26275 / 01a262ee / 01a262ef / 01a26335 / 01a2634a). Each row's
+// channel delivered under class ② — `pushed task/<id> to origin … the MERGE
+// stays on this machine` — and then the landing leg merged it into the
+// destination's OWN `refs/heads/master`, saying so in the record's tail:
+//
+//	… the MERGE stays on this machine — AND MERGED into master
+//	(/home/user/work/github/gopi: 3cd05ec9… → 79fee265…, engine action "merged")
+//
+// The delivery proof measured ONLY the destination's GITHUB upstream
+// (`refs/remotes/origin/master`), which is a genuinely different line — it had
+// diverged 126/17 from the local integration branch — so every one of those five
+// rows read `absent` and was refused its `completed` writeback, forever
+// `in_progress`. The work WAS at its destination; the arm was looking at a
+// different ref.
+//
+// What this returns is a CLAIM, never a verdict: the tip still has to be
+// contained in the ref it names (deliveryProofLocalLandingDestination), so a
+// record whose merge did not happen, or happened on another commit graph,
+// still answers "not delivered". ok=false means no record carries a landing
+// for one of THIS row's own addresses, WITH a before-tip — an unparseable or
+// tip-less record is silence, never evidence (deliveryProofParseLandedRecord).
+func deliveryProofLocalLandingClaim(taskID, branch string) (after, base, integration string, ok bool) {
+	if strings.TrimSpace(taskID) == "" || strings.TrimSpace(branch) == "" {
+		return "", "", "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), reclaimGitTimeout)
+	defer cancel()
+	db, err := openTasksDBReadOnly(ctx, memoryDBPath())
+	if err != nil {
+		taskNotifyLog("delivery proof: the landed records of %s could not be read: %v", taskID, err)
+		return "", "", "", false
+	}
+	defer db.Close()
+	rows, err := db.QueryContext(ctx,
+		`SELECT detail FROM task_events WHERE task_id = ? AND event = ? ORDER BY id DESC LIMIT ?`,
+		taskID, DeliveryLandedEventName, deliveryProofLandedRecordScanLimit)
+	if err != nil {
+		taskNotifyLog("delivery proof: the landed records of %s could not be queried: %v", taskID, err)
+		return "", "", "", false
+	}
+	defer rows.Close()
+	want := deliveryProofRowAddresses(taskID, branch)
+	for rows.Next() {
+		var detail string
+		if err := rows.Scan(&detail); err != nil {
+			taskNotifyLog("delivery proof: a landed record of %s could not be scanned: %v", taskID, err)
+			return "", "", "", false
+		}
+		gotBranch, _, parsed := deliveryProofParseLandedRecord(detail)
+		if !parsed || !want[gotBranch] {
+			continue
+		}
+		if a, b, i, landed := deliveryProofParseLocalLanding(detail); landed {
+			return a, b, i, true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		taskNotifyLog("delivery proof: the landed records of %s ended badly: %v", taskID, err)
+	}
+	return "", "", "", false
+}
+
+// deliveryProofParseLocalLanding pulls the landing clause out of ONE landed
+// record's detail: the sha the merge produced (`<after>`), the repository it was
+// merged into, and the integration branch name it named.
+//
+// The clause is written by the class ② landing leg
+// (cmd/agent/devworkspace_channel.go's landPushedTaskBranch) through the format
+// constants above, i.e. verbatim:
+//
+//	… — AND MERGED into master (/home/user/work/github/gopi: 3cd05ec9… → 79fee265…, engine action "merged")
+//
+// ok=false when the record carries no landing clause, or a clause this reader
+// cannot read back — both are "no claim", and neither is guessed at. The
+// `<before> != <after>` requirement is the proof that a MERGE happened: a clause
+// whose two tips are equal is not evidence that anything moved.
+func deliveryProofParseLocalLanding(detail string) (after, base, integration string, ok bool) {
+	_, clause, found := strings.Cut(detail, deliveryProofLandingMergedIntoToken)
+	if !found {
+		return "", "", "", false
+	}
+	integration, pair, found := strings.Cut(clause, deliveryProofLocalLandingBaseFieldSep)
+	if !found {
+		return "", "", "", false
+	}
+	base, pair, found = strings.Cut(pair, deliveryProofLocalLandingPathFieldSep)
+	if !found {
+		return "", "", "", false
+	}
+	pair, _, found = strings.Cut(pair, deliveryProofLandingEngineActionToken)
+	if !found {
+		return "", "", "", false
+	}
+	before, after, found := strings.Cut(pair, deliveryProofLocalLandingRefFieldSep)
+	if !found {
+		return "", "", "", false
+	}
+	before, after = strings.TrimSpace(before), strings.TrimSpace(after)
+	base, integration = strings.TrimSpace(base), strings.TrimSpace(integration)
+	if !deliveryProofIsHexSHA(before) || !deliveryProofIsHexSHA(after) || before == after {
+		return "", "", "", false
+	}
+	if base == "" || integration == "" {
+		return "", "", "", false
+	}
+	return after, base, integration, true
+}
+
+// deliveryProofLocalLandingDestination asks the repository the row's OWN landed
+// record says its work was MERGED INTO, at that repository's own integration
+// branch — the destination class ②'s landing leg actually writes.
+//
+// THE CLAIM IS THE ROW'S, AND THAT IS WHAT KEEPS THIS FROM WIDENING ANYTHING. A
+// server-shaped delivery carries no landing clause, so no destination is minted
+// for it and the `origin` arm keeps deciding alone. This arm only exists where
+// the channel itself stated, on the row's trail, that it merged this row's
+// branch into a NAMED repository (deliveryProofLocalLandingClaim).
+//
+// AND THE VERDICT IS STILL A MEASUREMENT, not the claim: it reads the named
+// ref's OWN sha (`rev-parse --verify --quiet`, the same criterion the rest of
+// this file uses) and hands it back as a destination, so the containment arms
+// have to find the run's tip inside it — ancestry, patch equivalence or line
+// content. A record whose merge did not survive (the trunk was reset, or the
+// branch was never merged) therefore still answers "not delivered".
+//
+// It reads and never moves a ref, never fetches, and never deletes. An
+// unreadable directory, an unresolvable ref or a non-hex answer is an absence of
+// evidence, and the caller turns it into a RECORDED gap, never a verdict.
+func deliveryProofLocalLandingDestination(ctx context.Context, taskID, branch string) (deliveryProofRef, bool, string) {
+	_, base, integration, ok := deliveryProofLocalLandingClaim(taskID, branch)
+	if !ok {
+		return deliveryProofRef{}, false, ""
+	}
+	ref := refsHeadsPrefix + integration
+	sha := deliveryProofGitRead(ctx, base, finishCleanupPreMergeRevParseVerb,
+		finishCleanupPreMergeVerifyFlag, deliveryProofQuietFlag, ref)
+	if !deliveryProofIsHexSHA(sha) {
+		return deliveryProofRef{}, false, fmt.Sprintf(
+			"the row's own landed record says the channel MERGED its work into %s in %s, but that ref does not "+
+				"resolve there (`%s --verify --quiet %s` answered nothing)", integration, base,
+			finishCleanupPreMergeRevParseVerb, ref)
+	}
+	return deliveryProofRef{Ref: ref, At: base, Point: sha, URL: base, Pinned: true}, true, ""
+}
+
 // TaskDeliveryProof reads one row and judges whether its deliverable actually
 // landed at the destination it declared. Exported so the evidence can be
 // re-taken from a test or a session; the close-out seam is its only policy
@@ -866,6 +1333,20 @@ func TaskDeliveryProof(taskID string) (deliveryProofOutcome, error) {
 	taskID = taskIDNormalize(taskID)
 	if taskID == "" {
 		return out, fmt.Errorf("delivery proof: task_id must not be empty")
+	}
+	// THE SECOND DELIVERY SHAPE, ASKED FIRST (operator ruling 2026-12-05, row
+	// 01a242f6): a row that DECLARED its deliverable to be the FILES under its
+	// session directory's artifacts tree is measured on the disk and never
+	// against a repository. It is asked BEFORE the branch check because such a
+	// row legitimately records no branch at all — and the pre-fix order answered
+	// it "records no deliverable branch — no delivery claim to prove", i.e. a
+	// row with 2401 real files on disk and no commit anywhere.
+	//
+	// handled=false is every other row, and those fall through to the git arm
+	// below with its zero-commit guard (row 01a21086) completely intact: this
+	// arm fires only on a declaration the submitter made, never on an inference.
+	if withArtifacts, handled := deliveryProofArtifacts(out, taskID); handled {
+		return withArtifacts, nil
 	}
 	repo, branch, ground := taskRowDeliverable(taskID)
 	out.Repo, out.Branch, out.Ground = repo, branch, ground
@@ -882,12 +1363,10 @@ func TaskDeliveryProof(taskID string) (deliveryProofOutcome, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), reclaimGitTimeout)
 	defer cancel()
 
-	tip, tipSource, tipFromLandedRecord := deliveryProofTipOf(ctx, taskID, repo, ground, branch)
+	tip, tipSource, tipFromLandedRecord, groundDecline := deliveryProofTipOf(ctx, taskID, repo, ground, branch)
 	out.Tip = tip
 	if tip == "" {
-		out.Note = deliveryProofUnknownNote(out,
-			"the tip this run produced cannot be named: its ground is gone, no removal-audit record kept its sha, "+
-				"and the clone channel left no landed record on the row naming the commit it pushed")
+		out.Note = deliveryProofUnknownNote(out, deliveryProofNoTipWhy(groundDecline))
 		return out, nil
 	}
 	// THE ONE REFRESH, BEFORE ANY JUDGEMENT (row 01a183fa). The whole arm reads
@@ -951,8 +1430,36 @@ func TaskDeliveryProof(taskID string) (deliveryProofOutcome, error) {
 	// a containment arm may answer against; a run whose work did not land still
 	// answers no (the two regression arms in
 	// task_delivery_proof_ground_gone_test.go hold both directions).
-	if integ, ok := deliveryProofIntegrationDestination(ctx, repo); ok {
+	if integ, ok := deliveryProofIntegrationDestination(ctx, repo, branch); ok {
 		dests = append(dests, integ)
+	}
+	// THE CLASS ② LANDING DESTINATION (measured 2026-12-12, five rows:
+	// 01a26275 / 01a262ee / 01a262ef / 01a26335 / 01a2634a). A delivery whose
+	// destination cannot take a push of its integration branch is landed by the
+	// channel's own leg into the DESTINATION'S `refs/heads/<integration>`
+	// (landPushedTaskBranch → tools.TaskMerge), and that leg says so on the
+	// row's trail. The `origin` destination above is a DIFFERENT line — on these
+	// five rows the destination's github upstream had diverged 126/17 from its
+	// local integration branch — so measuring only `origin` refused work that
+	// was already on the trunk it declared, and left five rows `in_progress`
+	// forever.
+	//
+	// IT IS A SEPARATE DESTINATION, NOT A WIDER `origin` ARM: the ref name, the
+	// directory and the criterion are the destination's own, and the `origin`
+	// arm is untouched — a row delivered under the SERVER shape carries no
+	// landing clause, gets no destination here, and is decided by `origin`
+	// exactly as before. What is asked is the same question the rest of this
+	// file asks (is the tip contained in what this ref HOLDS), never a looser
+	// one.
+	//
+	// A CLAIM WHOSE REF DOES NOT RESOLVE IS SAID OUT LOUD (Rule 15): the gap
+	// travels into the verdict the reader sees rather than disappearing into a
+	// silently absent destination.
+	var landingGap string
+	if local, ok, why := deliveryProofLocalLandingDestination(ctx, taskID, branch); ok {
+		dests = append(dests, local)
+	} else if why != "" {
+		landingGap = why
 	}
 	// THE PRODUCED-NOTHING GATE, asked BEFORE any containment arm. A ground
 	// whose HEAD is the very commit its cut-time snapshot names produced no
@@ -969,11 +1476,30 @@ func TaskDeliveryProof(taskID string) (deliveryProofOutcome, error) {
 	// that ref to the pushed tip, so reading it answered "produced nothing" for
 	// runs that had just delivered (row 01a1810a; the measurement is on the
 	// function).
+	// THE CONCLUSION IS NARROWED TO WHAT WAS MEASURED (epic 2026-11-24, row
+	// 01a20aa1-eee3): the tip being the cut point says THIS tip is not a commit
+	// of this run — it does NOT say the run produced nothing anywhere, and the
+	// pre-fix wording ("the run produced NO commit of its own") was read as
+	// exactly that by every reader while the work sat in another repository
+	// (`/home/user/work/github/gopi` @ 061b18aa). The scope clause is composed
+	// beside it (producedNothingScope, task_produced_nothing_scope.go) so the
+	// two can never travel apart.
+	//
+	// AND THE ZERO CLAIM IS WITNESSED A SECOND WAY (same epic, measured
+	// 2026-11-24): task_delivery_foreign.go asks whether a commit anywhere on
+	// this host carries the run's own `task:` trailer — the measurement that
+	// catches a commit made under another address. foreignDeliveryZeroClaim
+	// appends that answer when there is one and leaves the sentence VERBATIM
+	// when the zero is real.
+	// REBASE NOTE (delivery round 2/3, 2026-11-24): master (1c732e16c,
+	// 06b86ac33) narrowed this sentence and added the scope clause; this branch
+	// adds the foreign-delivery wrapper. Orthogonal — both halves are kept.
 	if tipIsTheCutPoint(ctx, ground, branch, tip) {
-		out.State = deliveryProofUnknown
-		out.Note = deliveryProofUnknownNote(out, fmt.Sprintf(
-			"the tip %s is the very commit this run's ground was cut from, so the run produced NO commit of "+
-				"its own — there is no delivery to prove", branchDeleteShortHash(tip)))
+		out.State = deliveryProofProducedNothing
+		out.Note = deliveryProofZeroNote(out, foreignDeliveryZeroClaim(taskID, repo, ground, fmt.Sprintf(
+			"the tip %s is the very commit this run's ground was cut from, so %s — there is no delivery to prove%s",
+			branchDeleteShortHash(tip), producedNothingNotThisRunToken,
+			producedNothingScopeForTask(ctx, taskID, ground, producedNothingGroundLabel, repo))))
 		return out, nil
 	}
 	// AND THE SAME QUESTION FROM EVIDENCE THAT SURVIVES THE GROUND'S DELETION.
@@ -990,11 +1516,19 @@ func TaskDeliveryProof(taskID string) (deliveryProofOutcome, error) {
 	// one stamp inside the window, no clock on the row, an unreadable commit —
 	// falls through exactly as before, which is what keeps the rows the previous
 	// repair recovered (d370a6e) from being pushed back to `unknown`.
-	if verdict, evidence := deliveryProofProduced(ctx, taskID, deliveryProofTipDir(repo, ground), tip); verdict == deliveryProofProducedNo {
-		out.State = deliveryProofUnknown
-		out.Note = deliveryProofUnknownNote(out, fmt.Sprintf(
-			"the tip %s existed BEFORE this run began, so the run produced NO commit of its own — there is no "+
-				"delivery to prove (%s)", branchDeleteShortHash(tip), evidence))
+	//
+	// ITS CONCLUSION IS NARROWED FOR THE SAME REASON as the cut-point gate's:
+	// the stamps say THIS tip was made before this run began — never that the
+	// run made no commit anywhere (epic 2026-11-24, row 01a20aa1-eee3).
+	producedDir := deliveryProofTipDir(repo, ground)
+	if verdict, evidence := deliveryProofProduced(ctx, taskID, deliveryProofProducedDirs(repo, ground), tip); verdict == deliveryProofProducedNo {
+		out.State = deliveryProofProducedNothing
+		// REBASE NOTE: master narrowed this sentence and added the scope clause;
+		// this branch appends the foreign-delivery witness. Both kept (see above).
+		out.Note = deliveryProofZeroNote(out, foreignDeliveryZeroClaim(taskID, repo, ground, fmt.Sprintf(
+			"the tip %s existed BEFORE this run began, so it is %s — there is no delivery to prove (%s)%s",
+			branchDeleteShortHash(tip), producedNothingNotThisRunToken, evidence,
+			producedNothingScopeForTask(ctx, taskID, producedDir, producedNothingDirLabel(producedDir, repo), repo))))
 		return out, nil
 	}
 	for _, d := range dests {
@@ -1012,6 +1546,9 @@ func TaskDeliveryProof(taskID string) (deliveryProofOutcome, error) {
 	// SAW is the record of what was MEASURED, and it is the fact the verdict is
 	// built from — an arm that could not run leaves a GAP here, never a "no".
 	var saw deliveryProofSaw
+	if landingGap != "" {
+		saw.Gaps = append(saw.Gaps, landingGap)
+	}
 	// MEASURED WHERE THE OBJECTS ARE. A successful refresh put the destination's
 	// objects in `refreshDir`; measuring there instead of in the cached directory
 	// is what turns "its objects are not readable here" into an answer. The
@@ -1023,7 +1560,7 @@ func TaskDeliveryProof(taskID string) (deliveryProofOutcome, error) {
 	}
 	for _, d := range dests {
 		at := d.At
-		if refreshed {
+		if refreshed && !d.Pinned {
 			at = refreshDir
 		}
 		if d.Point != "" && deliveryProofCommitReadable(ctx, at, d.Point) {
@@ -1210,6 +1747,18 @@ func deliveryProofDedup(lines []string) []string {
 	return out
 }
 
+// deliveryProofZeroNote is the MEASURED-ZERO sentence: it is the sibling of
+// deliveryProofUnknownNote and its wording differs in the one place that
+// matters — this question WAS answered, and the answer is that the run produced
+// no commit. A reader who sees "NOT judged … the question was never answered"
+// over a measurement the arms actually took is being told the wrong epistemic
+// state, which is the whole defect the fourth value exists to remove.
+func deliveryProofZeroNote(out deliveryProofOutcome, why string) string {
+	return fmt.Sprintf("delivery proof for %s (branch %s) MEASURED NOTHING TO DELIVER: %s — the zero was measured, "+
+		"not assumed, so the success terminal is REFUSED while the row's own work exists nowhere "+
+		"(the operator's --force waiver releases it and is recorded)", out.TaskID, out.Branch, why)
+}
+
 // deliveryProofUnknownNote is the honest non-answer: it NAMES what could not be
 // read, so it is never mistaken for a verdict.
 func deliveryProofUnknownNote(out deliveryProofOutcome, why string) string {
@@ -1309,11 +1858,73 @@ func deliveryProofRefusal(taskID string, force bool) (string, bool) {
 		taskNotifyLog("delivery proof: REFUSED %s — %s", taskID, out.Note)
 		fmt.Fprintln(os.Stderr, "[task] "+out.Note)
 		return out.Note, true
+	case deliveryProofProducedNothing:
+		// A MEASURED ZERO IS NOT AN ABSTENTION, and it is the one non-delivery
+		// this arm refuses on evidence it READ rather than on evidence it could
+		// not find. The two arms that set this state measured that the tip is
+		// the commit the ground was cut at, or that both of its stamps predate
+		// the row's execution clock — either way this run produced no commit,
+		// so there is nothing that could have reached the destination and the
+		// success terminal would be a statement about work that was never made.
+		//
+		// THE OPERATOR'S ESCAPE APPLIES HERE TOO (one decision point): a row
+		// that produced nothing can legitimately be closed — a decomposition, a
+		// verdict, a report — and refusing it forever would wedge the ledger
+		// just as surely as refusing an unmeasurable claim did. So --force /
+		// GOPI_TASK_DELIVERY_PROOF_ALLOW releases it under the SAME recorded
+		// waiver, and the row keeps the measurement in the record's detail.
+		if allow := deliveryProofAllowanceFor(force); allow.InForce {
+			deliveryProofEvent(taskID, DeliveryProofUnverifiedEvent, deliveryProofAllowedNote(out.Note, allow))
+			taskNotifyLog("delivery proof: WAIVED (produced nothing) %s — %s", taskID, allow.source())
+			fmt.Fprintf(os.Stderr, "[task] delivery proof: WAIVED %s by %s — the write proceeds although this run "+
+				"produced no commit; recorded on the row's trail as %s\n",
+				taskID, allow.source(), DeliveryProofUnverifiedEvent)
+			return "", false
+		}
+		deliveryProofEvent(taskID, DeliveryProducedNothingEvent, out.Note)
+		// The row goes on the SAME delivery queue a provable absence does: the
+		// retry path scans for one event name (task_delivery_owed_refusal.go),
+		// and a row that owes a commit belongs there whether the reason is "the
+		// work is elsewhere" or "the work was never made here".
+		taskDeliveryRefusedQueue(taskID, out.Note)
+		taskNotifyLog("delivery proof: REFUSED (produced nothing) %s — %s", taskID, out.Note)
+		fmt.Fprintln(os.Stderr, "[task] "+out.Note)
+		return out.Note, true
 	case deliveryProofUnverified:
 		// THE ROW STAYS OPEN ONLY IF SOMETHING ELSE SAYS SO; this arm does not
 		// judge it dead. It writes the loud record and returns "allowed" — an
 		// unanswerable question is never a refusal (that refusal is exactly what
 		// wedged row 01a183fa while its work sat on the integration branch).
+		//
+		// AND AN UNANSWERABLE QUESTION DOES NOT UNDO AN ANSWER. The pass-through
+		// above is about a question that was NEVER answered; it used to also cover
+		// a question that WAS answered at 04:07:21 and became unanswerable at
+		// 04:10:05 because this very close-out deleted the ground (row
+		// 01a266a1-31dc-74fe-9d66-f0147ec61f15: `produced-nothing` REFUSED, the
+		// ground was reclaimed, `unverified` let it through, `completed`). The two
+		// situations share a value and nothing else, so the inherited-refusal
+		// reader decides between them BEFORE the pass-through:
+		//
+		//   a refusal is on THIS ATTEMPT's trail → it STANDS, the row stays open,
+		//     and the record is its own name (`delivery-proof-refusal-sticks`), so
+		//     "the operator waived this" and "the criterion slid away" stay
+		//     distinguishable without parsing a sentence;
+		//   no such refusal → the pass-through, unchanged, for 01a183fa's class.
+		if note := deliveryProofRefusalSticks(taskID, out.Note); note != "" {
+			if allow := deliveryProofAllowanceFor(force); allow.InForce {
+				deliveryProofEvent(taskID, DeliveryProofUnverifiedEvent, deliveryProofAllowedNote(note, allow))
+				taskNotifyLog("delivery proof: WAIVED (inherited refusal) %s — %s", taskID, allow.source())
+				fmt.Fprintf(os.Stderr, "[task] delivery proof: WAIVED %s by %s — the write proceeds although an "+
+					"earlier refusal on this attempt still stands; recorded on the row's trail as %s\n",
+					taskID, allow.source(), DeliveryProofUnverifiedEvent)
+				return "", false
+			}
+			deliveryProofEvent(taskID, DeliveryProofRefusalSticksEvent, note)
+			taskDeliveryRefusedQueue(taskID, note)
+			taskNotifyLog("delivery proof: REFUSED (inherited refusal) %s — %s", taskID, note)
+			fmt.Fprintln(os.Stderr, "[task] "+note)
+			return note, true
+		}
 		deliveryProofEvent(taskID, DeliveryProofUnverifiedEvent, out.Note)
 		taskNotifyLog("%s", out.Note)
 		fmt.Fprintln(os.Stderr, "[task] "+out.Note)
@@ -1358,6 +1969,11 @@ func neitherNor(items []string) string {
 	// following subject repeats NOR, so no subject is introduced twice.
 	return "NEITHER " + strings.Join(items, " NOR ")
 }
+
+// deliveryProofQuietFlag silences a `rev-parse --verify` probe whose refusal is
+// a NORMAL answer here (the ref simply is not there), so the caller reads "" and
+// renders an absence of evidence rather than a git error on stderr.
+const deliveryProofQuietFlag = "--quiet"
 
 // deliveryProofRefreshOff is the RED PROOF's switch for the pre-judgement
 // refresh, in the shape the other arms use (deliveryProofContentArmOff,

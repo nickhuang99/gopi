@@ -377,6 +377,15 @@ type refGuardClauseSegment struct {
 	runDir   string
 	words    []string
 	subshell bool
+	// runDirUnreadable is the CLAUSE's own flag (refGuardClause.runDirUnreadable):
+	// the directory this simple command runs in came from a `cd` the scan could
+	// not resolve. It is carried per SEGMENT because a nesting body starts from
+	// the base its outer clause holds.
+	runDirUnreadable bool
+	// vars is the line's own scalar-assignment table as of this clause (see
+	// refGuardClause.vars). A guard that resolves a directory operand needs it,
+	// and the segment is what reaches such a guard.
+	vars refGuardVarTable
 }
 
 // refGuardClauseSegments flattens a clause into every simple command it executes
@@ -401,11 +410,28 @@ func refGuardClauseSegments(clause refGuardClause) []refGuardClauseSegment {
 // nesting texts already expanded so a construct that re-states its own body
 // cannot multiply the walk.
 func refGuardClauseSegmentsAt(clause refGuardClause, depth int, walked []string) []refGuardClauseSegment {
-	out := []refGuardClauseSegment{{runDir: clause.runDir, words: clause.words}}
+	// The clause's OWN segment is read from a word list whose spanning command
+	// substitutions are collapsed (refGuardCollapseSubstitutions): the shell runs
+	// `git -C <value> branch x`, and a word list that still says `git`, `-C`,
+	// `"$(git`, … hands the recogniser a verb from INSIDE the substitution — the
+	// measured shape that made a ref write read as a read. The bodies themselves
+	// are still walked below, from the ORIGINAL words: a substitution's body really
+	// does run, so both facts are judged.
+	own := clause.words
+	ownUnreadable := clause.runDirUnreadable
+	if collapsed, spanned, closed := refGuardCollapseSubstitutions(clause.words); spanned {
+		own = collapsed
+		if !closed {
+			// An unterminated substitution is text this file could not read to the
+			// end; the fail-closed arm below refuses it by name.
+			ownUnreadable = true
+		}
+	}
+	out := []refGuardClauseSegment{{runDir: clause.runDir, words: own, runDirUnreadable: ownUnreadable, vars: clause.vars}}
 	if depth >= refGuardMaxShellNestingDepth {
 		// Too deep to read: refuse rather than pass. The marker is a segment of
 		// its own so the plain clause still gets judged on its own words.
-		return append(out, refGuardUnreadNestingSegment(clause.runDir))
+		return append(out, refGuardUnreadNestingSegment(clause.runDir, clause.runDirUnreadable, clause.vars))
 	}
 	bodies, complete := refGuardShellNestedBodies(clause.words)
 	for _, body := range bodies {
@@ -419,28 +445,36 @@ func refGuardClauseSegmentsAt(clause refGuardClause, depth int, walked []string)
 		// caller's shell, so the body's own clauses resolve their directories
 		// from the base the outer clause already holds — never from the outer
 		// `cd` carry, which is refGuardClauses' own business (untouched here).
-		for _, inner := range refGuardClauses(body, clause.runDir) {
+		for _, inner := range refGuardClausesWithVars(body, clause.runDir, clause.vars) {
 			for _, seg := range refGuardClauseSegmentsAt(inner, depth+1, append(walked, body)) {
 				seg.subshell = true
 				out = append(out, seg)
 			}
 		}
 	}
+	if _, spanned, closed := refGuardCollapseSubstitutions(clause.words); spanned && !closed {
+		// A substitution this file could not close is the same class of blind spot
+		// as an unterminated nesting: the command it wraps cannot be read to the
+		// end, so it is refused by name rather than dropped.
+		out = append(out, refGuardUnreadNestingSegment(clause.runDir, clause.runDirUnreadable, clause.vars))
+	}
 	if !complete {
 		// An UNTERMINATED nesting is text this file could not read to the end.
 		// Silence here is exactly the defect this layer removes, so it becomes a
 		// segment that the fail-closed arm refuses by name.
-		out = append(out, refGuardUnreadNestingSegment(clause.runDir))
+		out = append(out, refGuardUnreadNestingSegment(clause.runDir, clause.runDirUnreadable, clause.vars))
 	}
 	return out
 }
 
 // refGuardUnreadNestingSegment builds the fail-closed marker segment.
-func refGuardUnreadNestingSegment(dir string) refGuardClauseSegment {
+func refGuardUnreadNestingSegment(dir string, unreadable bool, vars refGuardVarTable) refGuardClauseSegment {
 	return refGuardClauseSegment{
-		runDir:   dir,
-		words:    []string{refGuardUnreadNestingMarker},
-		subshell: true,
+		runDir:           dir,
+		words:            []string{refGuardUnreadNestingMarker},
+		subshell:         true,
+		runDirUnreadable: unreadable,
+		vars:             vars,
 	}
 }
 
@@ -723,4 +757,17 @@ const (
 	shellKeywordNot   = "!"
 	shellKeywordBrace = "{"
 	shellKeywordExec  = "exec"
+
+	// The remaining reserved words. They are NOT in refGuardShellCompoundKeywords
+	// above, and the reason is stated in that set's own comment: it answers
+	// "which keyword PRECEDES a command" (its readers look for the command behind
+	// it), while the words below TERMINATE a construct or open one whose operands
+	// are not a command's (`for NAME in <list>`, `in`). A guard that reads a
+	// for-loop's LIST as a command's operands refuses a read-only loop — the
+	// measured defect of row 01a251d9 — so `for` is harvested, never skipped.
+	shellKeywordFor  = "for"
+	shellKeywordDone = "done"
+	shellKeywordFi   = "fi"
+	shellKeywordEsac = "esac"
+	shellKeywordIn   = "in"
 )

@@ -8,6 +8,17 @@ header: GoPi Manual
 
 gopi-merge - the merge engine's contract: how a branch is decided, what the caps are, and what the exit status means
 
+> **Retired mechanism (merge verb removal, 2026-11-01): a RETIRED VERB — read
+> this before the SYNOPSIS, and see DESCRIPTION for the full record.** The top-level `gopi merge`
+> verb this page is named after no longer exists: `gopi merge -h` answers with a
+> refusal and exit status 1, and the binary dispatches no such command. This page
+> survives because it documents the merge ENGINE, which does — through
+> `gopi task merge`, the family spelling that replaced the verb. Nothing below is
+> a command you can type as written: where this page says `gopi merge`, read
+> `gopi task merge`; the flag list in DESCRIPTION's retirement note is the exact
+> set that did NOT survive. For the live surface, `gopi task merge -h` is the
+> page.
+
 # SYNOPSIS
 
 <!-- BEGIN SYNOPSIS (hand-written for a page with no `-h` source: the word this page is named after has no help page — see the retirement note in DESCRIPTION) -->

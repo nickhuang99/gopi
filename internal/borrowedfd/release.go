@@ -45,7 +45,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"syscall"
 )
 
 const (
@@ -88,11 +87,15 @@ func IdentityOf(n int) (Identity, error) {
 	if err != nil {
 		return Identity{}, fmt.Errorf("descriptor %d names nothing this process holds: readlink %s: %w", n, path, err)
 	}
-	var st syscall.Stat_t
-	if err := syscall.Fstat(n, &st); err != nil {
+	// The fstat binding is a per-platform primitive (fdidentity_posix.go /
+	// fdidentity_windows.go): POSIX reads dev/ino off the NUMBER, and a target
+	// with no such binding returns a NAMED refusal here rather than the invented
+	// identity that would silently authorise a later close (Rule 15).
+	dev, ino, err := fdFacts(n)
+	if err != nil {
 		return Identity{}, fmt.Errorf("descriptor %d resolved to %q but the kernel would not stat it: %w", n, target, err)
 	}
-	return Identity{taken: true, number: n, target: target, dev: uint64(st.Dev), ino: uint64(st.Ino)}, nil
+	return Identity{taken: true, number: n, target: target, dev: dev, ino: ino}, nil
 }
 
 // Number is the descriptor number this identity was taken of (-1 when untaken).
@@ -179,7 +182,12 @@ func (i Identity) Release() error {
 	if err := i.Check(); err != nil {
 		return err
 	}
-	if err := syscall.Close(i.number); err != nil {
+	// closeFD is the per-platform close(2) primitive (fdidentity_posix.go /
+	// fdidentity_windows.go). It is deliberately NOT an os.File wrapper: Check()
+	// has just proved the number is still the claimed one, and handing it to a
+	// wrapper would install a finalizer able to close it a SECOND time — the
+	// recycle window this package exists to shut.
+	if err := closeFD(i.number); err != nil {
 		return fmt.Errorf("descriptor %d still carried the claimed identity (%s) but the close failed: %w", i.number, i.String(), err)
 	}
 	return nil

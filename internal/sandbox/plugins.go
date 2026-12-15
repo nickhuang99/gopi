@@ -71,9 +71,12 @@ const pluginsLinkName = config.PluginsDirName
 // config.WebSearchScriptsDirName). That derivation is what makes the link
 // identity-preserving:
 //
-//   - no override in force → the resolver answers <gopi data root>/plugins/
-//     websearch/scripts, and the climb yields <gopi data root>/plugins — the
-//     tree a second sandbox layer links through.
+//   - no override in force → the resolver answers either the VERSIONED tree of
+//     this checkout (<module root>/plugins/websearch/scripts, when the running
+//     binary or the working directory proves it stands in one) or the profile's
+//     <gopi data root>/plugins/websearch/scripts; the climb yields that tree's
+//     `plugins` level either way, so a sandbox built in a checkout links the
+//     checkout's own tree — the one the tool reads.
 //   - $GOPI_WEBSEARCH_SCRIPTS_DIR naming a deployment mirror → the climb yields
 //     that mirror's tree, so the sandbox links what the process actually reads
 //     instead of a hard-coded profile default. (The override is an ENVIRONMENT

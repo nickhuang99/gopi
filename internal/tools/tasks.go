@@ -445,6 +445,12 @@ func tasksProcIdentityAlters() []string {
 		// The claim-lock progress column (see tasksLockPhaseColumnName): the
 		// lock's own fact, kept out of the status on purpose.
 		"ALTER TABLE tasks ADD COLUMN " + tasksLockPhaseColumnName + " TEXT DEFAULT ''",
+		// The run-artifact record (run_artifact.go): WHICH binary executed the
+		// row, how far it was from the master tip at claim time, and whether
+		// that gap touched production code. '' = the row predates the column,
+		// or was never claimed by a build that measured — absence, never a
+		// zero that a reader would take for "follows the tip".
+		"ALTER TABLE tasks ADD COLUMN " + tasksRunArtifactColumnName + " TEXT DEFAULT ''",
 	}
 }
 
@@ -535,7 +541,8 @@ func tasksSchemaTable() string {
 	` + tasksProcPidColumnName + ` INTEGER,
 	` + tasksProcStartColumnName + ` INTEGER,
 	` + tasksProcCmdColumnName + ` TEXT DEFAULT '',
-	` + tasksLockPhaseColumnName + ` TEXT DEFAULT ''
+	` + tasksLockPhaseColumnName + ` TEXT DEFAULT '',
+	` + tasksRunArtifactColumnName + ` TEXT DEFAULT ''
 )`
 }
 
@@ -718,8 +725,20 @@ func taskEventLatestTransition(ctx context.Context, db *sql.DB, taskID string) (
 			return name, taskStatusEventUnclassifiedDetail(name, body)
 		}
 		body = taskStatusEventRecordBody(body)
+		// THE MARKER SURVIVES THE TRUNCATION. The same-status mark ends the
+		// record body, and a long `--reason` can push it past the render bound —
+		// truncating it away would make a re-statement render as a transition,
+		// which is precisely the confusion the mark exists to end. So the marker
+		// is measured OUT of the bound and re-attached after the ellipsis.
+		sameStatus := taskStatusEventIsSameStatus(body)
+		if sameStatus {
+			body = strings.TrimSuffix(body, TaskStatusEventSameStatusMarker)
+		}
 		if len(body) > taskTransitionDetailRenderLimit {
 			body = body[:taskTransitionDetailRenderLimit] + taskListCloseoutEllipsis
+		}
+		if sameStatus {
+			body += TaskStatusEventSameStatusMarker
 		}
 		return name, body
 	}
@@ -865,6 +884,26 @@ var verdictTrailEventNames = []string{
 	// reviewer reads. The PROVEN close writes no such record, so its absence is
 	// the positive signal.
 	DeliveryProofUnverifiedEvent, // "delivery-proof-unverified"
+	// THE MEASURED ZERO (epic 2026-11-25, row 01a21005): the close-out seam
+	// REFUSED the success terminal because both of its own arms measured that
+	// this run produced NO commit — the tip is the commit the ground was cut at,
+	// or both of its stamps predate the row's execution clock. That is a
+	// judgment ON the row (the ledger declined the write), and a row that stays
+	// OPEN must say why on the surface a reviewer reads; the unverified record
+	// above cannot carry it, because that name means "no proof was produced"
+	// and would make a measured conclusion look like an abstention.
+	DeliveryProducedNothingEvent, // "delivery-proof-produced-nothing"
+	// THE REFUSAL THAT SURVIVED ITS OWN CLEAN-UP (task_delivery_proof_refusal_sticks.go,
+	// measured 2026-12-12 on row 01a266a1-31dc-74fe-9d66-f0147ec61f15). One
+	// close-out wrote `produced-nothing` and REFUSED at 04:07:21, then deleted the
+	// ground (its own clean-up) at 04:09:59, then read the now-unanswerable
+	// question as `unverified` — the pass-through — and closed the row at 04:10:05.
+	// The record this member registers is the one that says the earlier refusal
+	// STOOD, and it must be RENDERED: without it the row's only trace of the
+	// refusal is an event name whose meaning ("no proof was produced") is exactly
+	// the one an abstention wears. Membership is this list's own test — the entry
+	// is a JUDGMENT ON the row (the arm declined the write it was asked for).
+	DeliveryProofRefusalSticksEvent, // "delivery-proof-refusal-sticks"
 	// THE RESUME'S DOWNGRADES (epic 01a17df9-99c4): a resume that could not
 	// continue the session behind its target. The first is the operator's
 	// explicit opt-in (a NEW session was started), the second is the in-place
@@ -945,9 +984,15 @@ func taskShowVerdictEventName(event string) bool {
 // TaskReparent's "reparented" entry is the second member for exactly that
 // reason: it carries the old edge, the new edge and the reason — three values
 // on a line whose reader is looking for a run's verdict.
+//
+// TaskDeclareDeliverableShape's "deliverable_shape_declared" entry is the third
+// for the same reason (old shape → new shape → the directory on both sides):
+// the CURRENT declaration is the deliverable blob itself, so the trail record is
+// history rather than state, and it must not bury the run digest.
 var contentRevisionEventNames = []string{
-	PayloadRevisionEventName, // "payload_revised" — TaskSetPayload
-	ReparentEventName,        // "reparented" — TaskReparent
+	PayloadRevisionEventName,  // "payload_revised" — TaskSetPayload
+	ReparentEventName,         // "reparented" — TaskReparent
+	DeliverableShapeEventName, // "deliverable_shape_declared" — TaskDeclareDeliverableShape
 }
 
 // taskContentRevisionEventName is the exact membership test the result-line
@@ -1161,6 +1206,12 @@ type Task struct {
 	// "a child process was exec'd and is being waited on".
 	LockPhase string
 
+	// RunArtifact is the measured identity of the binary that EXECUTED this
+	// row, recorded at the claim write (run_artifact.go). "" = the row records
+	// none — a legacy row, or one no measuring build ever claimed. Read it
+	// through decodeRunArtifact, never as a bare string.
+	RunArtifact string
+
 	// Priority is the M4.11 queue weight (lower runs first). 0 on legacy
 	// rows missing the column (NULL) — display falls back to the default.
 	Priority int
@@ -1172,7 +1223,7 @@ var taskSelectColumns = "id, task_id, summary, status, session_id, " + taskSubmi
 	"parent_task_id, " + taskParentIDsColumnName + ", tags, payload, source, claimed_by, claimed_at, " +
 	"verify_evidence, deliverable, run_method, run_cmd, reason, priority, created_at, updated_at, ended_at, " +
 	taskTasklistIssuedAtColumn + ", " + taskLastToolcallAtColumn + ", " + tasksInProgressAtColumnName + ", " +
-	tasksProcIdentityColumns + ", " + tasksLockPhaseColumnName
+	tasksProcIdentityColumns + ", " + tasksLockPhaseColumnName + ", " + tasksRunArtifactColumnName
 
 // tasksProcIdentityColumns is the process-identity projection suffix (epic
 // task-process-identity): the three columns every row reader scans, in ONE
@@ -1201,13 +1252,13 @@ func scanTaskInto(row taskRowScanner) (*Task, error) {
 	t := &Task{}
 	var endedAt, claimedAt, issuedAt, toolcallAt, inProgressAt sql.NullFloat64
 	var priority, procPid, procStart sql.NullInt64
-	var procCmd, submitter, lockPhase sql.NullString
+	var procCmd, submitter, lockPhase, runArtifact sql.NullString
 	if err := row.Scan(&t.ID, &t.TaskID, &t.Summary, &t.Status, &t.SessionID,
 		&submitter,
 		&t.Model, &t.ParentTaskID, &t.ParentTaskIDs, &t.Tags, &t.Payload, &t.Source,
 		&t.ClaimedBy, &claimedAt, &t.VerifyEvidence, &t.Deliverable, &t.RunMethod, &t.RunCmd, &t.Reason, &priority, &t.CreatedAt, &t.UpdatedAt,
 		&endedAt, &issuedAt, &toolcallAt, &inProgressAt,
-		&procPid, &procStart, &procCmd, &lockPhase); err != nil {
+		&procPid, &procStart, &procCmd, &lockPhase, &runArtifact); err != nil {
 		return nil, err
 	}
 	if priority.Valid {
@@ -1245,6 +1296,9 @@ func scanTaskInto(row taskRowScanner) (*Task, error) {
 	}
 	if lockPhase.Valid {
 		t.LockPhase = strings.TrimSpace(lockPhase.String)
+	}
+	if runArtifact.Valid {
+		t.RunArtifact = strings.TrimSpace(runArtifact.String)
 	}
 	if submitter.Valid {
 		t.SubmitterSession = submitter.String
@@ -1481,7 +1535,7 @@ func tasksRebuildCheckConstraint(ctx context.Context, db *sql.DB) error {
 		 created_at, updated_at, ended_at,
 		 `+taskTasklistIssuedAtColumn+`, `+taskLastToolcallAtColumn+`, `+tasksInProgressAtColumnName+`,
 		 `+tasksProcPidColumnName+`, `+tasksProcStartColumnName+`, `+tasksProcCmdColumnName+`,
-		 `+tasksLockPhaseColumnName+`)
+		 `+tasksLockPhaseColumnName+`, `+tasksRunArtifactColumnName+`)
 		SELECT id, task_id, summary, status, session_id,
 		       `+colExpr(taskSubmitterColumnName, "''")+`,
 		       `+colExpr("model", "''")+`,
@@ -1505,7 +1559,8 @@ func tasksRebuildCheckConstraint(ctx context.Context, db *sql.DB) error {
 		       `+colExpr(tasksProcPidColumnName, "NULL")+`,
 		       `+colExpr(tasksProcStartColumnName, "NULL")+`,
 		       `+colExpr(tasksProcCmdColumnName, "''")+`,
-		       `+colExpr(tasksLockPhaseColumnName, "''")+`
+		       `+colExpr(tasksLockPhaseColumnName, "''")+`,
+		       `+colExpr(tasksRunArtifactColumnName, "''")+`
 		FROM tasks_old`)
 	if err != nil {
 		return fmt.Errorf("tasks rebuild copy: %w", err)
@@ -4025,6 +4080,19 @@ func taskShowIndentAfterFirst(s string) string {
 const (
 	TaskShowDeliverableRepoLabel     = "deliverable.repo:"
 	TaskShowDeliverableWorktreeLabel = "deliverable.worktree:"
+	// TaskShowStatusLabel is the row's STATUS line — the label at column 0 of
+	// every `task show` render.
+	//
+	// WHY IT EXISTS AS A CONSTANT (Rule 1b, and this one is measured on a false
+	// green): a caller that must know whether the row ENDED reads THIS line, and
+	// before this constant the only way to ask was a substring over the whole
+	// render — which `runs: 1 run(s) — 1 completed …` also satisfies. Measured
+	// 2026-12-07 on the recycle fixture's ledger: `status: failed` beside
+	// `runs: 1 run(s) — 1 completed`, and an arm asserting
+	// `strings.Contains(show, "completed")` read green over it. A caller that
+	// greps this label at column 0 cannot make that mistake; the renderer writes
+	// it, so the two cannot drift.
+	TaskShowStatusLabel = "status:"
 	// TaskShowDeliverableBranchLabel is the same contract for the BRANCH line
 	// (it was the one deliverable field `task show` printed from a bare
 	// literal, so a reader had to know the spelling to find it). Referenced by
@@ -4039,6 +4107,15 @@ const (
 	// worktree/branch named something else entirely — an answer an operator had
 	// no way to check. The provenance sentence on the owner answer points HERE.
 	TaskShowDeliverableGroundsLabel = "deliverable.grounds:"
+	// TaskShowDeliverableKindLabel renders the row's DECLARED deliverable shape
+	// (TaskDeliverableKindArtifacts), and TaskShowDeliverableArtifactsLabel the
+	// directory the delivery proof measures for that shape — resolved through the
+	// same taskArtifactsDirForTask the proof uses, never re-joined here (Rules
+	// 13/14). They are labels for the same reason the three above are: a caller
+	// that greps the render (a test, a script, the operator's own eye) reads ONE
+	// spelling.
+	TaskShowDeliverableKindLabel      = "deliverable.kind:"
+	TaskShowDeliverableArtifactsLabel = "deliverable.artifacts:"
 )
 
 // The VERDICT line of `task show` — the second render face of the row's
@@ -4163,6 +4240,44 @@ type TaskDeliverableSpec struct {
 	Repo     string `json:"repo"`
 	Branch   string `json:"branch"`
 	Worktree string `json:"worktree"`
+	// Kind names WHICH SHAPE this row's deliverable takes. Empty is the
+	// dominant, pre-existing shape (a git commit landed on the row's branch) and
+	// stays the default on purpose: every row submitted before this field existed
+	// keeps exactly the measurement it always had.
+	//
+	// TaskDeliverableKindArtifacts is the second value: the FILES the run wrote
+	// under <gopi-dir>/sessions/<task-id>/artifacts. It exists because not every
+	// deliverable belongs in a repository — operator ruling 2026-12-05 on row
+	// 01a242f6, whose real work was 2401 installed map files and whose delivery
+	// proof therefore measured "zero commits" and refused a completed run
+	// (internal/tools/task_delivery_artifacts.go carries the whole reasoning).
+	//
+	// It is a SUBMITTER'S DECLARATION, never a proof-time inference: the proof
+	// arm reads it and, when it is absent, runs the git measurement unchanged.
+	Kind string `json:"kind,omitempty"`
+	// ArtifactsDir names WHERE a declared-artifact row's files are, when the row
+	// declares a directory OTHER than the default one under its own session
+	// tree. Empty is the default, and is the value every row submitted with
+	// `--kind artifacts` alone carries — byte for byte as before.
+	//
+	// WHY IT EXISTS (the 2026-12-12 census: 471 `[closeout-refused]` rows): the
+	// artifact SHAPE was expressible but its LOCATION was not. The directory was
+	// hard-wired to `<gopi-home>/.gopi/sessions/<task-id>/artifacts`, so a
+	// deliverable that already lives somewhere on disk — 100 .h3m maps under
+	// /home/user/diabloforum/maps/2026-12-12/, an installed tree, a backup
+	// directory — had NO shape at all: the close-out measured a directory the
+	// run never used and could only answer `produced-nothing` (refused) or
+	// `unverified`. The shape was the right design; the second half of it was
+	// missing.
+	//
+	// It is the SAME KIND OF STATEMENT as Kind (`kind` says WHICH shape, this
+	// says WHERE) and deliberately NOT a third shape: "anything on disk" would
+	// have no measurement at all. The proof reuses the ONE artifact criterion —
+	// non-empty files whose mtime falls inside the row's execution window —
+	// against this directory instead of the default one, so a declared
+	// directory that is empty, absent, or holds only pre-run files still
+	// measures `produced-nothing` and is REFUSED exactly as before.
+	ArtifactsDir string `json:"artifacts_dir,omitempty"`
 }
 
 // TaskDeliverableBranch reads the deliverable blob's branch field. A row with
@@ -4451,7 +4566,7 @@ func taskShowWithDB(ctx context.Context, db *sql.DB, taskID string) (string, err
 	// verdict/holder lines below state it in full; this makes it the FIRST thing
 	// read, which is what an operator scanning a list of rows needs.
 	showGone := taskHolderGoneStatusMarker(t)
-	fmt.Fprintf(&b, "status:         %s%s\n", t.Status, showGone)
+	fmt.Fprintf(&b, "%s         %s%s\n", TaskShowStatusLabel, t.Status, showGone)
 	// THE SESSION LAYER, MEASURED, BESIDE THE DECLARATION (tasksessionfacts.go).
 	// `status:` is the ledger's WORD — it says what someone wrote, not what
 	// happened. The line below reads the run's own artifacts (rundir's record,
@@ -4614,9 +4729,39 @@ func taskShowWithDB(ctx context.Context, db *sql.DB, taskID string) (string, err
 			Repo     string                  `json:"repo"`
 			Branch   string                  `json:"branch"`
 			Worktree string                  `json:"worktree"`
+			Kind     string                  `json:"kind"`
 			Grounds  []taskDeliverableGround `json:"grounds"`
 		}
-		if err := json.Unmarshal([]byte(t.Deliverable), &deliv); err == nil && deliv.Repo != "" {
+		// A DECLARED DELIVERABLE SHAPE IS RENDERED, not inferred from the blob's
+		// emptiness: a row whose deliverable is the files under its own session
+		// tree legitimately records NO repo, and before this arm existed such a row
+		// fell through to the raw-JSON branch below — the operator read the blob
+		// instead of the answer. The kind line comes first because it decides how
+		// every line after it is to be read.
+		if err := json.Unmarshal([]byte(t.Deliverable), &deliv); err == nil &&
+			strings.TrimSpace(deliv.Kind) == TaskDeliverableKindArtifacts {
+			fmt.Fprintf(&b, "%s %s\n", TaskShowDeliverableKindLabel, deliv.Kind)
+			// The DIRECTORY line is resolved through the same reader the proof
+			// measures (Rules 13/14): it therefore renders the row's DECLARED
+			// directory when it has one, and the session-tree default otherwise —
+			// never a second join here, which is how the two could name different
+			// trees.
+			if dir, derr := taskArtifactsDirForTask(t.TaskID); derr == nil {
+				fmt.Fprintf(&b, "%s %s\n", TaskShowDeliverableArtifactsLabel, dir)
+			}
+			if deliv.Repo != "" {
+				fmt.Fprintf(&b, "%s %s\n", TaskShowDeliverableRepoLabel, deliv.Repo)
+			}
+			if deliv.Branch != "" {
+				fmt.Fprintf(&b, "%s %s\n", TaskShowDeliverableBranchLabel, deliv.Branch)
+			}
+			if deliv.Worktree != "" {
+				fmt.Fprintf(&b, "%s %s\n", TaskShowDeliverableWorktreeLabel, deliv.Worktree)
+			}
+			for _, g := range deliv.Grounds {
+				fmt.Fprintf(&b, "%s %s\n", TaskShowDeliverableGroundsLabel, taskDeliverableGroundLine(g))
+			}
+		} else if err := json.Unmarshal([]byte(t.Deliverable), &deliv); err == nil && deliv.Repo != "" {
 			fmt.Fprintf(&b, "%s %s\n", TaskShowDeliverableRepoLabel, deliv.Repo)
 			if deliv.Branch != "" {
 				fmt.Fprintf(&b, "%s %s\n", TaskShowDeliverableBranchLabel, deliv.Branch)
@@ -4801,6 +4946,26 @@ func taskShowWithDB(ctx context.Context, db *sql.DB, taskID string) (string, err
 	if trEvent, trDetail := taskEventLatestTransition(ctx, db, t.TaskID); trDetail != "" {
 		fmt.Fprintf(&b, "%-*s%s\n", taskShowLabelWidth, TaskShowTransitionLabel, taskShowIndentAfterFirst(trDetail))
 		fmt.Fprintf(&b, "%-*s%s\n", taskShowLabelWidth, TaskShowTransitionNameLabel, trEvent)
+		// THE SAME-STATUS QUALIFIER (epic 01a2672e). A record carrying the
+		// marker says the row did NOT move: the caller asked for the status it
+		// was already in, and the event is the append-only record of that
+		// re-statement. Rendering it as its own line — rather than folding it
+		// into the record — keeps `transition:` byte-identical to what a real
+		// move renders and moves no existing row's output.
+		if note := taskStatusEventSameStatusNote(trDetail); note != "" {
+			fmt.Fprintf(&b, "%-*s%s\n", taskShowLabelWidth, TaskShowSameStatusLabel, taskShowIndentAfterFirst(note))
+		}
+		// THE HISTORICAL QUALIFIER (task_status_event_who_self.go). A record
+		// whose who slot reads `operator` is, on every row this ledger holds
+		// before the self-identity export existed, the word an UNNAMED gopi
+		// process was given — not a statement about the person. The bytes are
+		// never rewritten (append-only), so the correction rides the RENDER and
+		// only where it is needed: a record written under a DECLARED operator
+		// identity needs no note, and taskStatusEventWhoNote decides that from
+		// the record's own who slot.
+		if note := taskStatusEventWhoNote(trDetail); note != "" {
+			fmt.Fprintf(&b, "%-*s%s\n", taskShowLabelWidth, TaskShowWhoNoteLabel, taskShowIndentAfterFirst(note))
+		}
 	}
 	if verdictDetail != "" {
 		fmt.Fprintf(&b, "%-*s%s\n", taskShowLabelWidth, TaskShowVerdictLabel, taskShowIndentAfterFirst(verdictDetail))
@@ -4862,6 +5027,17 @@ func taskShowWithDB(ctx context.Context, db *sql.DB, taskID string) (string, err
 	if t.LockPhase != "" {
 		fmt.Fprintf(&b, "lock_phase:     %s\n", t.LockPhase)
 	}
+	// THE RUN-ARTIFACT BLOCK (epic 01a20b01 D2): WHICH binary was executing this
+	// row, measured at the claim moment from the artifact itself, beside the
+	// master tip it was measured against. Rendered for a row that RECORDS one and
+	// silent for a row that does not (a legacy row / one no measuring build ever
+	// claimed) — the absence of the block is that row's honest shape, and inventing
+	// a line for it would be the silence this epic removes, from the other side.
+	//
+	// When the record IS there, the unmeasured arms print too: an operator must be
+	// able to tell "this row ran on the master tip" from "nobody looked", and a
+	// block that only appeared for good news would answer neither.
+	b.WriteString(renderRunArtifactLines(t.RunArtifact))
 	// M4.5 liveness facts: on a mid-run (in_progress) row these say the
 	// harness is actually receiving the model's bookkeeping — without
 	// them a fresh created_at==updated_at row reads as "dead" when it is
@@ -5113,7 +5289,32 @@ func taskTerminalTier(s string) bool {
 }
 
 // taskTransitionAllowed reports whether status → next is on the migration
-// table. Same-status updates are allowed as no-ops (idempotent writeback).
+// table.
+//
+// A SAME-STATUS WRITE IS *ALLOWED*, BUT IT IS NOT A NO-OP — and this comment
+// used to claim it was (the old wording called same-status updates an
+// "idempotent writeback", i.e. a silent re-write), which was wrong about what
+// happens next. Measured on this ledger: writing `completed` over a row that
+// is already
+// `completed` passes this gate (the equality arm below) and then walks the
+// WHOLE write path exactly like a real move — the row's `tasks` status is
+// re-stamped, and an APPEND-ONLY `task_events` row carrying the same
+// who/from/to/why record is appended, so `task show` gains another
+// `transition:` line and the trail holds two adjacent terminal events for what
+// may have been a single execution (181 rows on this profile carry that shape).
+//
+// WHY THE APPEND STAYS (and why "just make it a no-op" is refused): the trail is
+// append-only by contract — history is never rewritten, a repeated writeback
+// appends rather than erases (TestTaskUpdateWithResultKeepsSummaryImmutable
+// step ④, and the writer's own "DO NOT optimise this into a same-status no-op"
+// note in taskUpdateStampedCore). Idempotence for a re-issued terminal write is
+// a CALLER'S guard (the run writeback's terminal-row check, the dirty-close-out
+// gate), never this predicate's: a caller that must not repeat a writeback has
+// the row's status to read before it writes.
+//
+// WHAT MAKES THE TWO READABLE APART: a same-status write's event detail carries
+// TaskStatusEventSameStatusMarker, so a reader can tell "the row moved" from "a
+// caller re-stated the state it was already in" without counting events.
 func taskTransitionAllowed(status, next string) bool {
 	if status == next {
 		return true
@@ -5439,8 +5640,9 @@ func TaskUpdateWithResult(taskID, status, newSummary string) (string, error) {
 // TaskUpdateReason is the CLI `task update --reason` face: a status move
 // that records the operator-visible WHY. A blank reason resolves to the
 // status-specific default (taskDefaultReason — the lazy caller still gets a
-// meaning); a supplied reason is written verbatim. Same-status no-op updates
-// never stamp a default over an existing reason (only an explicit one).
+// meaning); a supplied reason is written verbatim. A same-status write records
+// its event like any other (it is not a no-op — see taskTransitionAllowed), but
+// it never stamps a DEFAULT over the existing reason: only an explicit one.
 // The optional digest ("" = none) rides task_events like TaskUpdateWithResult.
 func TaskUpdateReason(taskID, status, reason, digest string) (string, error) {
 	taskID = taskIDNormalize(taskID)
@@ -6116,6 +6318,13 @@ const TaskExecutorSessionEnv = "GOPI_EXECUTOR_SESSION_ID"
 var DaemonContextEnvVars = []string{
 	TaskExecutorSessionEnv,
 	config.AgentSessionAncestorEnv,
+	// TaskProcessIdentityEnv is the SPAWNER's own name for itself
+	// (task_status_event_who_self.go). It belongs in this set for the same
+	// reason as the handle above: the child is a DIFFERENT process, so an
+	// identity naming the parent's pid is a fact about someone else. The reader
+	// refuses such a value anyway (it compares the pid), and stripping it here
+	// is what keeps that refusal from being printed on every single spawn.
+	TaskProcessIdentityEnv,
 }
 
 // HeavyTestOptInEnv / OperatorTerminalEnv are the heavy-test boundary's two env
@@ -6313,10 +6522,21 @@ func SamePath(path string) string {
 // tree it was launched in). False when either path is empty or does not
 // exist: a path that is not there cannot be the ground.
 func SameDir(a, b string) bool {
-	a, b = filepath.Clean(strings.TrimSpace(a)), filepath.Clean(strings.TrimSpace(b))
+	// THE EMPTY CHECK COMES FIRST, ON THE TRIMMED ORIGINAL — never after
+	// filepath.Clean, whose answer for "" is "." and not "". Read in the other
+	// order this guard is DEAD CODE and the predicate answers true for a pair it
+	// must refuse (Rule 15: a guard that can never fire fails silently). Measured
+	// on row 01a24f67 before this order was changed: SameDir("", "") == true and
+	// SameDir(dir, "") == true whenever the process's cwd was dir — which made
+	// cloneGroundSharedCheckoutVerdict's "the run's own ground" exemption fire for
+	// a process that announced NO ground at all (a `gopi chat` publishes no
+	// GOPI_RUN_GROUND), so the clone-ground branch-create guard silently allowed a
+	// branch to be created in a DECLARED shared checkout.
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
 	if a == "" || b == "" {
 		return false
 	}
+	a, b = filepath.Clean(a), filepath.Clean(b)
 	if a == b {
 		return true
 	}
@@ -6630,9 +6850,10 @@ func taskDefaultReason(status string) string {
 // is pre-gated by the two wrappers above). reason is the operator-visible WHY
 // of the transition: a caller-supplied --reason when given, otherwise the
 // status-specific taskDefaultReason — a real state change always records why
-// it happened (the epic's tracking-rationale). A same-status no-op update
-// (idempotent writeback re-landing the same state) NEVER overwrites reason —
-// it only SETs reason when the caller supplied an explicit one.
+// it happened (the epic's tracking-rationale). A same-status write (a caller
+// re-landing the state the row already holds) NEVER overwrites reason — the
+// event row is appended all the same, but the column only changes when the
+// caller supplied an explicit one.
 func taskUpdate(taskID, status, summary, reason string) (string, error) {
 	taskID = taskIDNormalize(taskID)
 	return taskUpdateStamped(taskID, status, summary, reason, "")
@@ -6645,8 +6866,9 @@ func taskUpdate(taskID, status, summary, reason string) (string, error) {
 // come apart: claimed_by/claimed_at are rewritten in the SAME UPDATE that
 // moves the row to in_progress, and [in_progress_at] is pinned to the same
 // instant — the referent the zombie chain's freshness axis compares against.
-// A same-status no-op (an idempotent writeback re-landing in_progress) never
-// touches the claim trail: the row did not (re)start, so its stamp stays.
+// A same-status write (a caller re-landing in_progress) never touches the
+// claim trail: the row did not (re)start, so its stamp stays — the event row is
+// appended, the claim columns are not.
 // The empty holder is exactly the old taskUpdate behaviour (byte-identical
 // SQL for every non-start caller).
 func taskUpdateStamped(taskID, status, summary, reason, holder string) (string, error) {
@@ -6824,8 +7046,9 @@ func taskUpdateStampedCore(taskID, status, summary, reason, holder, expectFrom s
 	// digest over the submit-time summary (bug051's false-close symptom
 	// 3128f17f). Result digests now ride task_events (TaskUpdateWithResult).
 	// reason: resolved to the caller's value, else the status default; on a
-	// same-status no-op a blank reason is NOT resolved (no default stamps
-	// over an existing one) — only an explicit caller reason is written.
+	// same-status write a blank reason is NOT resolved (no default stamps over
+	// an existing one) — only an explicit caller reason is written. The event
+	// row is appended either way (see taskTransitionAllowed).
 	stateChanged := prevStatus != status
 	// THE WIP SNAPSHOT (epic: a run's uncommitted work survives an interruption).
 	// It runs FIRST, before any gate refuses and before the UPDATE lands, because
@@ -7126,20 +7349,23 @@ func taskUpdateStampedCore(taskID, status, summary, reason, holder, expectFrom s
 		eventFrom = TaskStatusEventPrevUnknown
 	}
 	taskEventWrite(ctx, db, taskID, status, taskStatusEventDetailText(taskStatusEventDetailParts{
-		Who:    taskStatusEventWho(),
-		From:   eventFrom,
-		To:     status,
-		Why:    effReason,
-		Digest: summary,
+		Who:        taskStatusEventWho(),
+		From:       eventFrom,
+		To:         status,
+		Why:        effReason,
+		Digest:     summary,
+		SameStatus: !stateChanged,
 	}))
 
 	// Transition hook: fire configured notifications AFTER the row is
 	// committed (a side-channel must never roll back the ledger write).
-	// Same-status updates (taskTransitionAllowed's no-op case) do not
-	// notify — only real status moves do. The recorded transition rides
-	// the write's bus when the caller opened one (so a transactional
-	// caller flushes past its commit); with no bus the flush is immediate
-	// — the classic taskUpdate behaviour, unchanged.
+	// Same-status writebacks do not notify — only status MOVES do. The record
+	// DOES append (see taskTransitionAllowed: a re-statement is not a no-op),
+	// so the bus's prev==status guard is what keeps a re-statement out of the
+	// operator's notification stream; it is not an absence of an event row. The
+	// recorded transition rides the write's bus when the caller opened one (so a
+	// transactional caller flushes past its commit); with no bus the flush is
+	// immediate — the classic taskUpdate behaviour, unchanged.
 	//
 	// The post-write re-read feeds the transition notify: the bus must observe
 	// the row as COMMITTED, not as the caller asked for it. (It used to feed the
@@ -7447,6 +7673,17 @@ type TaskSubmitOptions struct {
 	// value is DERIVED from this process's own signature (tasksource.DeriveNow)
 	// — never defaulted to a role the caller did not claim.
 	Source string
+	// DeliverableKind declares WHICH SHAPE this row's deliverable takes
+	// (TaskDeliverableKindArtifacts), or "" for the ordinary git shape. It is
+	// stored in the deliverable blob, where the delivery proof reads it — a
+	// DECLARATION made before the run, never an inference made after it
+	// (task_delivery_artifacts.go carries the whole reasoning).
+	//
+	// A declared-artifact row does NOT get the cwd repo default: its deliverable
+	// is the files under its own session directory, which the ledger id names,
+	// so a repo stamp could only add a path that the run's own ground deletes
+	// (the exact defect epic 01a0d55b closed for explicit repos).
+	DeliverableKind string
 	// Repo is the git repo the work happens in (M4.8 deliverable closure,
 	// t-1788089584). A non-empty value is validated with
 	// `git rev-parse --is-inside-work-tree` BEFORE the row is written — a
@@ -7670,7 +7907,17 @@ const (
 // (`git -C <dir> rev-parse --is-inside-work-tree` exits 0). Bare repos and
 // non-repos both fail — a submitted task must name a directory the
 // executor can branch in.
+//
+// A REMOTE delivery point (`peer1:/path`, `ssh://host/path`) is the EXCEPTION:
+// there is no local directory to stat, so the local git probe would reject the
+// one spelling that lets a row declare the clone channel's real push target
+// (measured 2026-11-24: `peer1:/home/user/work/gopi` refused as "not a git
+// work tree"). Reachability is the clone channel's probe to answer at dispatch,
+// not a stat here; IsRemoteRepoSpec is the ONE predicate for both seams.
 func taskRepoVerifiable(dir string) error {
+	if devworkspace.IsRemoteRepoSpec(dir) {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), taskDeliverableReposTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--is-inside-work-tree")
@@ -7716,13 +7963,43 @@ func taskDeliverableRepoJSON(repo string) string {
 // deliverable column is only meaningful when there is a repo to pair, and
 // the auto mirror rows that skip the repo stamp carry no blob at all).
 func taskDeliverableSubmitJSON(repo string, atts []TaskAttachment) string {
-	if repo == "" {
+	return taskDeliverableSubmitJSONKind(repo, "", atts)
+}
+
+// taskDeliverableSubmitJSONKind is the SAME renderer with the row's declared
+// deliverable KIND (TaskDeliverableKindArtifacts, or "" for the ordinary git
+// shape). It is one function so the three faces cannot drift on what a
+// declaration means: an empty kind must produce the BYTE-IDENTICAL v1 blob the
+// repoOnly/forwardable gates already read (that is why the key is omitempty on
+// TaskDeliverableSpec), and a non-empty kind adds exactly one field.
+//
+// A row that declares the artifact shape may legitimately carry NO repo: its
+// deliverable is the files under its own session directory, which belong to no
+// repository at all (operator ruling 2026-12-05, row 01a242f6). Every
+// repo-bearing row keeps the pre-existing "no repo, no blob" contract.
+func taskDeliverableSubmitJSONKind(repo, kind string, atts []TaskAttachment) string {
+	kind = strings.TrimSpace(kind)
+	if kind == "" && repo == "" {
 		return ""
 	}
-	if len(atts) > 0 {
-		return taskDeliverableRenderV2(repo, atts)
+	if kind == "" {
+		if len(atts) > 0 {
+			return taskDeliverableRenderV2(repo, atts)
+		}
+		return taskDeliverableRepoJSON(repo)
 	}
-	return taskDeliverableRepoJSON(repo)
+	out := map[string]interface{}{"kind": kind}
+	if repo != "" {
+		out["repo"] = repo
+	}
+	if len(atts) > 0 {
+		out["attachments"] = atts
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // taskSubmitResolveDefaultRepo supplies the engine's repo default (epic
@@ -7778,7 +8055,7 @@ const TaskDurableRepoErrFmt = "no durable repository for %s: %s"
 // children, internal/agent/reframe.go's dispatchReframeRoadmap) was born naming
 // a directory that died with its parent:
 //
-//	parent 01a0d526 deliverable = {"branch":"task/<uuid>","repo":"/home/user/work/GoPi",
+//	parent 01a0d526 deliverable = {"branch":"task/<uuid>","repo":"/home/user/work/gopi",
 //	                               "worktree":"/home/user/workspace/gopi-01a0d52643bf701f9dba6746c8a09d8e"}
 //	child  01a0d528 deliverable = {"repo":"/home/user/workspace/gopi-01a0d52643bf701f9dba6746c8a09d8e"}
 //	                                   ^ the parent's WORKTREE, stamped as the child's REPO
@@ -7824,6 +8101,13 @@ func DurableRepoForSubmitWithNote(dir string) (repo, note string, err error) {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		return "", "", fmt.Errorf(TaskDurableRepoErrFmt, `""`, "an empty directory was given")
+	}
+	// A REMOTE delivery point has no local main checkout to resolve — the
+	// spelling IS the durable answer, and mergeExecMainRepo below only knows
+	// how to ask a local git tree. Returning it verbatim keeps a declared
+	// `peer1:/path` out of the "directory no longer exists" repair arm.
+	if devworkspace.IsRemoteRepoSpec(dir) {
+		return dir, "", nil
 	}
 	if verr := taskRepoVerifiable(dir); verr != nil {
 		return "", "", verr
@@ -7987,8 +8271,19 @@ func TaskSubmitReturningID(opts TaskSubmitOptions) (string, string, error) {
 	// work-tree cwd is stamped, a non-work-tree cwd logs a warning and the
 	// row goes out without a deliverable — never an abort, so internal
 	// auto-submit paths cannot be blocked by an odd cwd.
+	kind := strings.TrimSpace(opts.DeliverableKind)
+	if kind != "" && kind != TaskDeliverableKindArtifacts {
+		return "", "", fmt.Errorf("task_submit: deliverable kind %q is not one this build can prove — the only "+
+			"declarable value is %q (the files under the row's own <sessions>/<id>/%s tree); a row that declares "+
+			"nothing keeps the git measurement", kind, TaskDeliverableKindArtifacts, sessionlayout.ArtifactsDirName)
+	}
 	repo := strings.TrimSpace(opts.Repo)
-	if repo == "" {
+	if repo == "" && kind == TaskDeliverableKindArtifacts {
+		// THE ARTIFACT SHAPE NAMES NO REPOSITORY, deliberately (see
+		// DeliverableKind above): the cwd default would stamp a path the row does
+		// not use and that the submitter's run may delete.
+		repo = ""
+	} else if repo == "" {
 		repo = taskSubmitResolveDefaultRepo()
 	} else {
 		// AN EXPLICIT repo goes through the SAME durable resolution the default
@@ -8310,7 +8605,7 @@ func TaskSubmitReturningID(opts TaskSubmitOptions) (string, string, error) {
 		Tags:             opts.Tags,
 		Payload:          opts.Payload,
 		Source:           opts.Source,
-		Deliverable:      taskDeliverableSubmitJSON(repo, attManifest),
+		Deliverable:      taskDeliverableSubmitJSONKind(repo, opts.DeliverableKind, attManifest),
 		Priority:         opts.Priority,
 	})
 	if err != nil {
@@ -8371,6 +8666,16 @@ func TaskSubmitReturningID(opts TaskSubmitOptions) (string, string, error) {
 	// dispatched by the ledger that holds it, and a submit that blocks on a
 	// hostname guess would block the legitimate HP-side submit too.
 	if w := TaskHermesHostWarning(repo); w != "" {
+		out += "\n" + w
+	}
+	// CROSS-REPOSITORY warning (delivery-proof epic, measured 2026-12-12 on rows
+	// 01a22db6 / 01a266a1-31dc). The clone channel grounds every run on the
+	// declared `dev_repo`; a row whose `deliverable.repo` is ANOTHER repository
+	// asks the delivery proof to find one repository's commit inside the other,
+	// which can never be true. Said where the submitter can still change the
+	// command, and NEVER refused — an export or translation project is a
+	// legitimate row; it just cannot be proven delivered.
+	if w := TaskSubmitCrossRepoWarning(repo, opts.DeliverableKind); w != "" {
 		out += "\n" + w
 	}
 	// REPO-DECLARED warning (the uppercase-checkout family, rows 01a159a9 and
@@ -8808,7 +9113,7 @@ func TaskNextFiltered(claimedBy, excludeSession, skipTags string) (*TaskNextResu
 			//     outside {completed, verified}, or a parent id naming no row
 			//     at all) is dependency-parked (see the long note in
 			//     taskRowClaimable).
-			if !taskRowClaimable(c.TaskID, c.Tags, c.Payload, taskParentIDsOf(c.ParentTaskID, c.ParentTaskIDs), parentStatus, skipSet) {
+			if !taskLiveRowClaimable(c, parentStatus, skipSet) {
 				continue
 			}
 			cand = c
@@ -9613,10 +9918,31 @@ func taskQueuePositionSuffix(t *Task, ledgerStatus map[string]string, nextClaimI
 	if t.TaskID == nextClaimID {
 		return TaskQueueNextMarker
 	}
-	if !taskRowClaimable(t.TaskID, t.Tags, t.Payload, taskParentIDsOf(t.ParentTaskID, t.ParentTaskIDs), ledgerStatus, nil) {
-		return TaskQueueSkipMarker + taskQueueSkipReason(t, ledgerStatus)
+	if !taskLiveRowClaimable(t, ledgerStatus, nil) {
+		return TaskQueueSkipMarker + taskLiveQueueSkipReason(t, ledgerStatus)
 	}
 	return ""
+}
+
+// taskLiveQueueSkipReason is the pending view's ONE reason renderer: every arm of
+// taskLiveRowClaimable, in the order the predicate applies it, each naming its
+// own cause (Rule 15).
+//
+// The LIVENESS arms come first because they are the ones the pure predicate
+// could not see, and because their sentence is the one an operator can act on
+// (a running row is not starving work — it IS the work). Without this arm the
+// row that motivated the guard rendered a bare [queue-skip], which reads exactly
+// like the starved row the operator complained about.
+func taskLiveQueueSkipReason(t *Task, ledgerStatus map[string]string) string {
+	if reason := taskQueueSkipReason(t, ledgerStatus); reason != "" {
+		return reason
+	}
+	if reason := taskLiveClaimDenial(t); reason != "" {
+		return reason
+	}
+	// The predicate refused and no arm named itself: say THAT rather than render
+	// a marker with no cause (the same last resort taskQueueSkipReason ends on).
+	return taskQueueSkipUnnamed
 }
 
 // taskQueueSkipReason renders WHY a pending row is in no dispatcher's reach —
@@ -9671,7 +9997,14 @@ func taskNextClaimID(ctx context.Context, db *sql.DB) (string, error) {
 	// it decides which row wears the [next] marker, so the marker names the row
 	// the claim funnel takes — which only holds if both answer from the same
 	// clause (Rules 13/14).
-	query := `SELECT task_id, tags, payload, parent_task_id, ` + taskParentIDsColumnName + ` FROM tasks WHERE status = ?` + taskClaimOrderBy
+	//
+	// THE ROWS ARE FULL ROW IMAGES, not a narrow projection, and that is forced
+	// by the guard this resolver now shares with the funnel: taskLiveRowClaimable
+	// judges a pending row's LIVENESS through the recorded process identity
+	// (pid/starttime/cmdline), so a SELECT carrying only the id and the stamp
+	// would hand the ladder "not measured" for a row production measures as
+	// alive — and the [next] marker would name exactly the row the funnel skips.
+	query := `SELECT ` + taskSelectColumns + ` FROM tasks WHERE status = ?` + taskClaimOrderBy
 	rows, err := db.QueryContext(ctx, query, taskStatusPending)
 	if err != nil {
 		return "", fmt.Errorf("task next claim: %w", err)
@@ -9680,16 +10013,13 @@ func taskNextClaimID(ctx context.Context, db *sql.DB) (string, error) {
 	// The dependency gate's index belongs to the SAME connection-pinned ledger
 	// and must be read AFTER this cursor closes (see the deadlock note in
 	// TaskList); so collect the candidates first, then resolve.
-	type claimCandidate struct {
-		id, tags, payload, parentID, parentIDs string
-	}
-	var candidates []claimCandidate
+	var candidates []*Task
 	for rows.Next() {
-		var c claimCandidate
-		if err := rows.Scan(&c.id, &c.tags, &c.payload, &c.parentID, &c.parentIDs); err != nil {
+		t, err := scanTask(rows)
+		if err != nil {
 			return "", fmt.Errorf("task next claim: scan: %w", err)
 		}
-		candidates = append(candidates, c)
+		candidates = append(candidates, t)
 	}
 	if err := rows.Err(); err != nil {
 		return "", fmt.Errorf("task next claim: %w", err)
@@ -9708,8 +10038,13 @@ func taskNextClaimID(ctx context.Context, db *sql.DB) (string, error) {
 		parentStatus = ps
 	}
 	for _, c := range candidates {
-		if taskRowClaimable(c.id, c.tags, c.payload, taskParentIDsOf(c.parentID, c.parentIDs), parentStatus, nil) {
-			return c.id, nil
+		// taskLiveRowClaimable, not the pure predicate: this resolver is the
+		// pending view's [next] marker, and a marker naming a row the funnel
+		// will SKIP (because a run already holds its lock, or its claim stamp
+		// names a live process) would be the view disagreeing with the dispatch
+		// — Rule 33's forbidden drift.
+		if taskLiveRowClaimable(c, parentStatus, nil) {
+			return c.TaskID, nil
 		}
 	}
 	return "", nil
@@ -10319,11 +10654,33 @@ func TaskClaimExplicitForce(taskID, claimedBy string, force bool) error {
 	// must carry the three facts that make its holder checkable, or a second
 	// runner cannot tell a dead claimer from a live one and the claimed window
 	// stays a double-run hole (taskrunguard.go).
+	//
+	// THE LIVE-OWNER PRE-CHECK (epic 01a22e89) runs BEFORE this write, and the
+	// write is PINNED to the row image it judged. Before it, `status = pending`
+	// was the ONLY condition, so a row being executed under a held run.lock — or
+	// one whose claimed_by stamp named a live process — accepted a second
+	// claimant and lost the executing process's ownership record (measured:
+	// five overwrites on row 01a22e7a-9055). The two halves are one mechanism:
+	// the pre-check produces the refusal TEXT and the pin's values; the pin
+	// makes the decision atomic, because a concurrent writer moving any fact the
+	// pre-check judged turns this UPDATE into a lost CAS instead of an
+	// overwrite. `force` (--takeover) suppresses the VERDICT and never the pin.
+	claimDenial, claimPrev, claimAuditErr := taskClaimExplicitLiveGuard(ctx, db, taskID, claimedBy, force)
+	if claimDenial != "" {
+		recordedOwner := ""
+		if claimPrev != nil {
+			recordedOwner = claimPrev.ClaimedBy
+		}
+		return taskClaimRefusalWithAudit(taskClaimLiveRefusalText(taskID, claimedBy, recordedOwner, claimDenial), claimAuditErr)
+	}
+	claimPin, claimPinArgs := taskClaimPendingPin(taskID, claimPrev)
 	identSet, identArgs := taskRunClaimIdentitySet(claimedBy)
+	claimArgs := append([]any{taskStatusClaimed, claimedBy, now, now}, identArgs...)
+	claimArgs = append(claimArgs, claimPinArgs...)
 	res, err := db.ExecContext(ctx,
 		`UPDATE tasks SET status = ?, claimed_by = ?, claimed_at = ?, updated_at = ?, `+identSet+`
-		 WHERE task_id = ? AND status = ?`,
-		append([]any{taskStatusClaimed, claimedBy, now, now}, append(identArgs, taskID, taskStatusPending)...)...)
+		 WHERE `+claimPin,
+		claimArgs...)
 	if err != nil {
 		return fmt.Errorf("task: claim: %w", err)
 	}
@@ -10335,6 +10692,25 @@ func TaskClaimExplicitForce(taskID, claimedBy string, force bool) error {
 		// stamped by the UPDATE above).
 		taskNotifyFlushStatusMove(taskID, taskStatusPending, taskStatusClaimed)
 		return nil // won the local lock
+	}
+	// The pin LOST: the row moved between the pre-check and this write. That is
+	// the race this epic exists to close, so it is reported as its own cause with
+	// its own audit row — never folded into "not claimable" (Rule 15), and never
+	// retried in a loop, because a retry would be the same read-then-write the
+	// pin just proved insufficient.
+	// ONLY a row the pre-check judged PENDING can be "claimed concurrently": every
+	// other status falls through to shapes ② and ③ below, which is where the
+	// crash-recovery re-stamp lives. Conditioning on the JUDGED status (not on
+	// "prev was readable") is what keeps this branch from swallowing a legitimate
+	// recovery — measured: without it, shape ② never ran.
+	if claimPrev != nil && claimPrev.Status == taskStatusPending {
+		stolen := "another claimant won the row between this claim's pre-check and its write (the claim is pinned to the row image it judged, so the loser writes nothing)"
+		lossAudit := taskClaimAuditWrite(ctx, db, taskID, taskClaimLiveRefusalEvent,
+			fmt.Sprintf("claim by %s LOST the pinned CAS: %s", orNone(claimedBy), stolen))
+		if joined := taskClaimAuditErr(claimAuditErr, lossAudit); joined != nil {
+			return fmt.Errorf("task: claim: task %s was claimed concurrently — %s (and an audit row for this loss could not be written: %v)", taskID, stolen, joined)
+		}
+		return fmt.Errorf("task: claim: task %s was claimed concurrently — %s", taskID, stolen)
 	}
 	// Shape ②: claimed (crash-recovery — re-stamp the claim trail). The
 	// conditional UPDATE is itself a CAS: RowsAffected==0 means the row is
@@ -10559,8 +10935,8 @@ func TaskRequireClaimed(taskID string, force bool) (string, error) {
 // It writes through taskEventWrite rather than a raw UPDATE for one reason: the
 // row's `reason` column must not look like a terminal verdict, and the append-
 // only trail is where "this attempt failed at the exec seam" belongs. The
-// STATUS is deliberately untouched — a same-status no-op would rewrite the
-// clock and make the row look freshly touched (see taskUpdatePreservingUpdatedAt's
+// STATUS is deliberately untouched — re-writing the same status would append a
+// same-status event and rewrite the clock, making the row look freshly touched (see taskUpdatePreservingUpdatedAt's
 // argument about updated_at being a re-arm marker).
 func TaskStampStartFailure(taskID, reason string) error {
 	taskID = taskIDNormalize(taskID)
@@ -10779,8 +11155,22 @@ func TaskStampHolder(taskID, holder string, pid int) error {
 	// stamp is therefore never the place a finished row is prevented — it is the
 	// place a FAILED row is moved, and the caller that reaches it has already
 	// been told "admitted".
+	// THE ENDED_AT CLEAR IS PART OF THE RESUME, NOT A TIDY-UP (measured
+	// 2026-12-01, row 01a22e7a-a62d-75ad-afaf-a277b4b3354c). The failed attempt
+	// that this stamp resumes had written `ended_at` on its way out; the pre-fix
+	// UPDATE moved the row back to in_progress and left that stamp in place, so
+	// the row simultaneously said "in progress since 06:06:10" and "ended at
+	// 06:04:52". Every reader that builds a window from the pair got an EMPTY SET,
+	// and the delivery proof then refused the row's own commit as "made before the
+	// run began". A row that is running has not ended, so the column is cleared in
+	// the SAME statement that makes it run — the same shape
+	// taskUpdateStampedCore already uses on its non-terminal branch (Rule 14: one
+	// meaning of ended_at, whichever door wrote it). The reader side defends
+	// itself too (rowRepoExecutionWindow), because rows already carrying the stale
+	// stamp outlive this fix.
 	_, err = db.ExecContext(ctx,
 		`UPDATE tasks SET status = ?, claimed_by = ?, claimed_at = ?, `+tasksInProgressAtColumnName+` = ?, updated_at = ?,
+		 ended_at = NULL,
 		 `+tasksProcPidColumnName+` = ?, `+tasksProcStartColumnName+` = ?, `+tasksProcCmdColumnName+` = ?
 		 WHERE task_id = ? AND status IN (?, ?)`,
 		taskStatusInProgress, holder, now, now, now,
@@ -10870,7 +11260,10 @@ func TaskResumeClaimed(taskID, claimedBy string) error {
 // TaskUpdateWithResult (the CLI update verb's plain path stays status-only,
 // content immutable; its --result flag now reaches this same write —
 // bugfix-task-p1). The state machine inside taskUpdate gates it (claimed →
-// completed is legal, completed → completed is an idempotent no-op).
+// completed is legal, and so is completed → completed — the second one is NOT a
+// silent no-op: it appends a `same-status`-marked event, see
+// taskTransitionAllowed's note, so a re-run of a close-out is visible on the
+// trail and distinguishable from the move that actually closed the row).
 //
 // Deliverable.branch backfill (bugfix epic 2026-09-02 — adoption merge gate
 // never fired): a COMPLETED task run leaves the branch it executed on in

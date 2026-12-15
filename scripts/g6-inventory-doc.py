@@ -112,6 +112,15 @@ def main():
         return "**UNACCOUNTED — the gate is red on this form**"
 
     L = []
+    # THE CLASS BANNER, on LINE 1 of the emitted file — the position the corpus
+    # gate reads (internal/standards/docclass_corpus_gate_test.go,
+    # `TestEveryCorpusDocDeclaresItsClassInItsHeader`). The note further down
+    # explains why the OLD `<!-- doc-class: report -->` had to go: `report` is not
+    # a member of the closed vocabulary. Omitting the banner entirely was the
+    # over-correction — it left the regenerated document with no class at all,
+    # and the gate named it. `normative` is the right class: this table states
+    # what the shipped help surface IS, and the gate above enforces it.
+    L.append("<!-- doc-class: normative -->")
     L.append("# Inventory — G6 help surface (tools-from-the-shell, maintenance, top-level)")
     L.append("")
     # The operator-only pointer, emitted BY THE GENERATOR. The table below

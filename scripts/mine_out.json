@@ -9,7 +9,7 @@
    "n": 55
   },
   {
-   "key": "auto 背景 the operator",
+   "key": "auto 背景 nick",
    "n": 27
   },
   {
@@ -101,11 +101,11 @@
    "n": 4
   },
   {
-   "key": "auto 发现 the operator",
+   "key": "auto 发现 nick",
    "n": 4
   },
   {
-   "key": "auto the operator the operator",
+   "key": "auto nick nick",
    "n": 4
   },
   {
@@ -297,7 +297,7 @@
    "n": 8426
   },
   {
-   "cmd": "cd /home/user/work/GoPi &&",
+   "cmd": "cd /home/user/work/gopi &&",
    "n": 2359
   },
   {

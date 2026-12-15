@@ -10,7 +10,6 @@ import (
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/mattn/go-runewidth"
 
 	"github.com/nickhuang99/gopi/internal/lineedit"
 	"github.com/nickhuang99/gopi/internal/sessionevent"
@@ -838,10 +837,10 @@ var inputPromptCells = lineedit.DisplayWidth(inputPrompt)
 func splitCells(s string, n int) (head, tail string) {
 	w := 0
 	for i, r := range s {
-		if w+runewidth.RuneWidth(r) > n {
+		if w+lineedit.RuneCells(r) > n {
 			return s[:i], s[i:]
 		}
-		w += runewidth.RuneWidth(r)
+		w += lineedit.RuneCells(r)
 	}
 	return s, ""
 }
@@ -922,7 +921,7 @@ func (m model) wrapEntry(e entry, width int) []string {
 		// stream on a narrow terminal than on a wide one for the same input.
 		lines = lines[len(lines)-reasoningWindowLines:]
 	}
-	indent := strings.Repeat(" ", runewidth.StringWidth(prefix))
+	indent := strings.Repeat(" ", lineedit.DisplayWidth(prefix))
 	// ONE cursor for the whole row: a run the wrap splits keeps its emphasis on
 	// the next line (the cursor remembers how much of the run is already drawn).
 	cur := spanCursor{spans: e.spans}
@@ -1068,7 +1067,7 @@ func wrapText(text string, width, indent int) []string {
 		var line strings.Builder
 		lineW := 0
 		for _, r := range para {
-			rw := runewidth.RuneWidth(r)
+			rw := lineedit.RuneCells(r)
 			if lineW+rw > avail && lineW > 0 {
 				out = append(out, line.String())
 				line.Reset()
@@ -1090,7 +1089,7 @@ func truncateToWidth(s string, width int) string {
 	}
 	w := 0
 	for i, r := range s {
-		rw := runewidth.RuneWidth(r)
+		rw := lineedit.RuneCells(r)
 		if w+rw > width {
 			return s[:i]
 		}

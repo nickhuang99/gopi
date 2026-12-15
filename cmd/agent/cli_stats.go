@@ -468,7 +468,12 @@ func buildStats(sessionPath string, preferJSONL bool) (*gopilog.SessionStats, st
 		st := gopilog.BuildStatsFromJSONL(sess)
 		if !preferJSONL {
 			if rawLog, rerr := gopilog.ResolveRawLogForSession(sessionPath); rerr == nil {
-				if rounds, herr := gopilog.ParseHTTPRounds(rawLog); herr == nil {
+				// SHAPE detail, never payload: this leg attaches a round's TRAFFIC
+				// numbers (body bytes, message count, response bytes/kind, characters)
+				// to the canonical rows, and not one of those needs the request body to
+				// be kept. Reading the same file at payload detail is what made `stats`
+				// die of `runtime: out of memory` on a multi-GB raw log.
+				if rounds, herr := gopilog.ShapedRoundSummaries(rawLog); herr == nil {
 					gopilog.AttachRawTraffic(sess, rounds, st)
 					st.WireLogDetail = filepath.Base(rawLog)
 				}
@@ -482,7 +487,10 @@ func buildStats(sessionPath string, preferJSONL bool) (*gopilog.SessionStats, st
 	// scan. Which one fed the numbers is printed (statsSourceLabel).
 	if !preferJSONL {
 		if rawLog, rerr := gopilog.ResolveRawLogForSession(sessionPath); rerr == nil {
-			if rounds, herr := gopilog.ParseHTTPRounds(rawLog); herr == nil {
+			// SHAPE detail for the same reason as the attach leg above: the stats table
+			// prints the response side's characters and tools, which are decoded, but it
+			// never prints a request body — so the body is counted and dropped.
+			if rounds, herr := gopilog.ShapedRoundSummaries(rawLog); herr == nil {
 				return gopilog.BuildStatsFromRounds(rounds), rawLog, nil
 			}
 		}

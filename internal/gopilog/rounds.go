@@ -68,11 +68,17 @@ type HTTPRound struct {
 	// ("" for the plain "→ REQUEST" of a normal API send). Annotated rounds
 	// are guard/fail-fast ladder probes, not the agent's accepted call.
 	Annotation string
-	// Request is the parsed request body (nil when the payload is missing or
-	// not parseable JSON).
+	// Request is the parsed request body (nil when the payload is missing or not
+	// parseable JSON, and nil for a round scanned below RoundDetailPayload).
 	Request *RequestPayload
-	// RequestRaw is the exact request body bytes as logged.
+	// RequestRaw is the exact request body bytes as logged. It is materialised ONLY
+	// at RoundDetailPayload; a round scanned for its digest or its shape carries none
+	// (that omission is the whole point of roundscan.go — see RoundDetail).
 	RequestRaw []byte
+	// RequestBodyBytes is the request body's size as logged, recorded at EVERY detail
+	// level. A digest round has no RequestRaw to measure, so this is the field a table
+	// must print: it is the size, not a copy of the bytes.
+	RequestBodyBytes int
 	// Stream is true when the request body asked for streaming (or the
 	// marker annotation says so).
 	Stream bool
@@ -91,13 +97,34 @@ type HTTPRound struct {
 	// raw log — the exact bytes as written (the digest keeps only summary
 	// fields, not the raw SSE payloads, so a re-read is required).
 	RespLineStart int
-	// Err records a structural problem with the round (unparseable request
-	// body, unterminated round) without failing the whole view.
+	// RequestModel is the request body's `model` value, decoded at EVERY detail level
+	// (like MessageCount it is a short STRING, not a copy of the body, and `stats`
+	// prints it). ""
+	// when the body is absent, is not JSON, or names no model.
+	RequestModel string
+	// MessageCount is the number of messages in the request body, decoded at EVERY
+	// detail level (a round's context-growth signal is a NUMBER, so digging it out of
+	// the body does not require keeping the body). It is 0 both for a round whose body
+	// is absent and for one whose body is not JSON.
+	MessageCount int
+	// Err records a structural problem with the round (unparseable request body,
+	// unterminated round) without failing the whole view.
 	Err error
 }
 
 // RoundResponse digests one round's response side. Bytes carries the exact
 // payload bytes as logged.
+//
+// WHICH FIELDS A SCAN FILLS DEPENDS ON ITS DETAIL LEVEL, and the split is by cost:
+// Kind, Bytes and Chunks are counted at EVERY level (they are the round's size, and a
+// table that could not print them would be useless); StopReason, the usage numbers,
+// TextChars/ThinkingChars and ToolUses are decoded from the SSE events and are
+// therefore only exact at RoundDetailShape and above — a digest round carries the
+// zero value for each, which is the documented contract of the level, not a silently
+// missing number. OutputTokens is the ONE exception on the digest side, because the
+// session↔raw round pairing is built on it (sessionround.go pairRawRounds): it is
+// decoded from the final usage event of the round even at RoundDetailDigest, since a
+// pairing that could not see it would misname every round after the first extra send.
 type RoundResponse struct {
 	// Kind is "stream" (chunks seen), "response" (a ← RESPONSE body was
 	// logged), "http-error" (HTTP-ERROR diagnostics), or "none".
@@ -198,252 +225,6 @@ func openRawLogForParse(path string) (io.ReadCloser, rawlogfmt.Format, error) {
 	return f, format, nil
 }
 
-// ParseHTTPRounds scans a raw HTTP log and returns every round (request
-// marker → next request marker). The whole log is scanned once; request
-// bodies are kept raw for callers that need exact bytes. Round numbering
-// counts ALL request markers in file order, so guard/fail-fast ladder probes
-// (annotated markers) are visible as their own rounds — exactly the extra
-// sends the JSONL hides.
-//
-// Payload framing per marker:
-//   - → REQUEST / ← RESPONSE: the JSON body is the single following non-blank
-//     line (json.Marshal output — never pretty-printed). A trailing blank
-//     line (LogFunc appends "\n" after data) is tolerated.
-//   - ← CHUNK: the SSE event is MULTI-LINE — "event: …" / "data: …" lines
-//     terminated by a blank line (the raw logger preserves the SSE framing,
-//     so data: payloads may themselves span several lines). Lines accumulate
-//     until the blank separator, then the whole event is digested.
-//   - HTTP-ERROR: diagnostic header + body lines until the next marker.
-func ParseHTTPRounds(path string) ([]HTTPRound, error) {
-	f, format, err := openRawLogForParse(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	sc := rawlogfmt.NewLineScannerFrom(f, format)
-	var (
-		rounds   []HTTPRound
-		cur      *HTTPRound
-		lineNo   int
-		scErr    error
-		pending  string // marker seen; payload accumulation state
-		chunkBuf strings.Builder
-		errBuf   []string
-	)
-	// flushHTTPError writes an accumulated HTTP-ERROR body into the current
-	// round. The error body ends at the next marker line, so every marker
-	// dispatch must flush before acting.
-	flushHTTPError := func() {
-		if cur == nil || len(errBuf) == 0 {
-			return
-		}
-		cur.Response.Kind = "http-error"
-		cur.Response.ErrorBody = []byte(strings.Join(errBuf, "\n"))
-		cur.Response.Bytes += len(cur.Response.ErrorBody)
-		errBuf = nil
-	}
-	// flushChunk digests an accumulated chunk buffer. Two wire shapes exist:
-	// Anthropic-style multi-line SSE events (event:/data: lines terminated by
-	// a blank line) and older single-line JSON chunks with NO blank separator
-	// (the next raw-log line is the next marker). digestChunk is invoked on
-	// the blank separator AND when a marker line arrives mid-chunk, so both
-	// shapes are handled.
-	flushChunk := func() {
-		if chunkBuf.Len() > 0 {
-			digestChunk(&cur.Response, chunkBuf.String())
-			chunkBuf.Reset()
-		}
-	}
-	// recordRespStart stamps the first response-side marker line of the open
-	// round (a ← CHUNK / ← RESPONSE / HTTP-ERROR). It fires once per round at
-	// the first response marker, pinning where the response verbatim begins
-	// so a later view can re-read lines RespLineStart..LineEnd from the raw
-	// file. A round with no response marker keeps RespLineStart=0.
-	recordRespStart := func() {
-		if cur != nil && cur.RespLineStart == 0 {
-			cur.RespLineStart = lineNo
-		}
-	}
-	for sc.Scan() {
-		lineNo++
-		line := strings.TrimRight(sc.Text(), "\r")
-		trimmed := strings.TrimSpace(line)
-		// A record's OWN header — the length-prefixed one in a framed log, the
-		// direction marker in a legacy one. The direction comes from the record's
-		// TAG, so the same switch below serves both framings without asking which
-		// one it is reading.
-		headerTag := ""
-		if sc.IsRecordHeader() {
-			headerTag = sc.Record().Tag
-		}
-
-		switch {
-		case isRequestTag(headerTag):
-			// A new round begins. Finalize the previous one, then open the new.
-			flushHTTPError()
-			flushChunk()
-			if cur != nil {
-				cur.LineEnd = lineNo - 1
-				rounds = append(rounds, *cur)
-			}
-			cur = &HTTPRound{
-				Number:     len(rounds) + 1,
-				Marker:     roundMarkerText(line),
-				Annotation: roundAnnotation(sc.Record(), format, line),
-				LineStart:  lineNo,
-				Response:   RoundResponse{},
-			}
-			// THE REQUEST BODY IS THE RECORD'S PAYLOAD, not the next line.
-			//
-			// The legacy logger wrote a request body as one line, so a LINE-oriented
-			// reader got away with "the body is the following line". The framed
-			// framing makes that assumption false in general: a payload is a BYTE
-			// SPAN and may carry newlines (MEASURED: a 146-byte request payload whose
-			// own bytes quote the marker vocabulary was cut down to its first 7 bytes
-			// — `prefix` — so `session raw 1 request` returned a truncated body while
-			// the record announced 146). The record's own payload is what the writer
-			// logged, in either framing, so reading it here is both correct and
-			// format-independent (Rules 13/14).
-			if payload := sc.Record().Payload; len(payload) > 0 {
-				cur.RequestRaw = append([]byte(nil), payload...)
-				cur.Request = &RequestPayload{}
-				if err := json.Unmarshal(cur.RequestRaw, cur.Request); err != nil {
-					cur.Err = fmt.Errorf("round %d: unparseable request body: %w", cur.Number, err)
-				} else {
-					cur.Stream = detectStream(cur.RequestRaw, cur.Annotation)
-				}
-			}
-			pending = ""
-			chunkBuf.Reset()
-
-		case headerTag == rawlogfmt.TagChunk:
-			flushHTTPError()
-			flushChunk()
-			recordRespStart()
-			pending = "chunk"
-			chunkBuf.Reset()
-
-		case headerTag == rawlogfmt.TagResponse && isDerivedStreamResponse(sc.Record().Annotation):
-			// A SYNTHESIZED complete-response record (rawlogfmt.StreamResponseAnnotation)
-			// closes a STREAMED round. It is derived from the chunks that precede it,
-			// so it must not become the round's response: doing that would overwrite
-			// Kind "stream" with "response" (losing the chunk count a reader uses to
-			// see the round was streamed) and charge its bytes a SECOND time on top of
-			// the chunks that already carried them. The round's response side stays
-			// exactly what the wire produced; this record is a convenience for the
-			// pairing/usage reader, and the round model's job is the wire.
-			//
-			// MEASURED: without this arm a one-request streamed round reported
-			// kind="response" chunks=1 bytes=195 where the streamed log alone reports
-			// kind="stream" chunks=1.
-			flushHTTPError()
-			flushChunk()
-			recordRespStart()
-			pending = "response"
-			chunkBuf.Reset()
-
-		case headerTag == rawlogfmt.TagResponse:
-			flushHTTPError()
-			flushChunk()
-			recordRespStart()
-			// THE RESPONSE BODY IS THE RECORD'S PAYLOAD, and it is counted HERE, ONCE.
-			//
-			// A payload is a BYTE SPAN: in a framed record it may carry several lines,
-			// and in a legacy one it is the single body line with the framing's own
-			// terminator trimmed off. `len(payload)+1` therefore states the same thing
-			// for both — the body's bytes plus the one line terminator this counter has
-			// always charged — and it is the ONLY arm allowed to charge them.
-			//
-			// The line accumulator below must not charge them a second time. MEASURED
-			// (real 1.79 GB legacy session log, 2026-11-02): charging both made round
-			// 102 report 9.7 KB where the baseline binary reports 6.4 KB, the excess
-			// being exactly (len(payload)+1). And charging ONLY the line arm is wrong
-			// the other way — it stops at the first line, so a three-line body reported
-			// 9 bytes of its 29 (TestResponseBytesCountAMultiLineBodyOnce).
-			if payload := sc.Record().Payload; len(payload) > 0 {
-				cur.Response.Kind = "response"
-				cur.Response.Bytes += len(payload) + 1
-			}
-			// The body's lines still arrive below; they are IGNORED there by design —
-			// their bytes are already counted, and a blank line inside the body must not
-			// end the record.
-			pending = "response"
-			chunkBuf.Reset()
-
-		case headerTag == rawlogfmt.TagError:
-			// The diagnostics record, in EITHER framing. The record's tag says so, so
-			// no marker text is compared; the only format difference is where the
-			// diagnostics' first bytes sit. In the LEGACY file the writer glued them
-			// onto the marker line itself (internal/deepseek/minimal_core.go
-			// non200RawLog passes TagError with a payload whose own first bytes follow
-			// the marker word on the same line), so that remainder is recovered here;
-			// in the FRAMED file those bytes are simply the payload's first line and
-			// arrive through the accumulation arm below.
-			flushHTTPError()
-			flushChunk()
-			recordRespStart()
-			pending = "http-error"
-			if format == rawlogfmt.FormatLegacy {
-				if rest := rawlogfmt.HTTPErrorRemainder(line); rest != "" {
-					errBuf = append(errBuf, rest)
-				}
-			}
-
-		case pending == "chunk" && cur != nil:
-			// Accumulate the SSE event lines until the blank separator (or the
-			// next marker, dispatched above).
-			if trimmed == "" {
-				flushChunk()
-				pending = ""
-			} else {
-				chunkBuf.WriteString(line)
-				chunkBuf.WriteByte('\n')
-			}
-
-		case pending == "response" && cur != nil:
-			// The body's bytes were counted ONCE by the record arm above (the payload
-			// IS the body); this arm exists only to consume the lines it rendered as,
-			// so a blank line inside a multi-line body is data rather than an
-			// end-of-record. Charging len(line)+1 here as well reported every response
-			// body at about double its size — see the record arm's measurement.
-			if trimmed == "" {
-				continue
-			}
-			pending = ""
-
-		case pending == "http-error" && cur != nil:
-			// Accumulate body lines until the next marker line. Blank lines
-			// inside an error body are data, not terminators.
-			errBuf = append(errBuf, line)
-		}
-	}
-	if err := sc.Err(); err != nil {
-		// A raw log is a different file format from a session JSONL, but the
-		// same rule applies: never surface the reader's anonymous reason. The
-		// shared JSONL reader's over-ceiling error already names the file, the
-		// line, its byte offset and the ceiling (jsonlline.go).
-		scErr = fmt.Errorf("raw log %s: %w", path, err)
-	}
-	if pending == "chunk" && cur != nil && chunkBuf.Len() > 0 {
-		// EOF without the blank separator: digest the trailing partial event
-		// best-effort (same policy as the SSE reader itself).
-		digestChunk(&cur.Response, chunkBuf.String())
-	}
-	if pending == "http-error" && cur != nil && len(errBuf) > 0 {
-		cur.Response.Kind = "http-error"
-		cur.Response.ErrorBody = []byte(strings.Join(errBuf, "\n"))
-	}
-	if cur != nil {
-		cur.LineEnd = lineNo
-		rounds = append(rounds, *cur)
-	}
-	if scErr != nil {
-		return rounds, scErr
-	}
-	return rounds, nil
-}
-
 // openRawLog opens a raw log for scanning.
 func openRawLog(path string) (io.ReadCloser, error) {
 	return os.Open(path)
@@ -470,18 +251,21 @@ func detectStream(rawBody []byte, annotation string) bool {
 	return false
 }
 
-// digestChunk folds one ← CHUNK payload (an SSE event) into the round's
-// response digest. Two wire shapes are handled:
+// digestChunkBody decodes one ← CHUNK payload (an SSE event) and folds its CONTENT
+// into the round's response digest — characters, stop reason, usage numbers, tool
+// names. The event's BYTES are NOT counted here: digestChunkAt owns that half, and it
+// owns it at every detail level (a digest round must still report the response size
+// without paying to decode the event). Splitting the two is what lets a scan count a
+// 6.1M-chunk stream without materialising any of it.
+//
+// Two wire shapes are handled:
 //   - Anthropic-style multi-line SSE ("event: …" / "data: {…}" lines) — the
 //     JSON is the concatenation of the data: lines.
 //   - Deepseek single-line chat.completion.chunk JSON ("{…}").
 //
 // The event's data payload is parsed far enough to extract usage numbers,
 // stop reason, text/thinking character deltas and tool_use block starts.
-func digestChunk(r *RoundResponse, line string) {
-	r.Chunks++
-	r.Bytes += len(line) + 1
-
+func digestChunkBody(r *RoundResponse, line string) {
 	payload := sseDataPayload(line)
 	if len(payload) == 0 {
 		// Bare JSON chunk (Deepseek-style single-line SSE).
@@ -604,10 +388,9 @@ func digestChunk(r *RoundResponse, line string) {
 		}
 	}
 
-	// Anthropic style may set Stream kind via chunk presence.
-	if r.Kind == "" || r.Kind == "none" {
-		r.Kind = "stream"
-	}
+	// NOTE: the round's Kind ("stream") is NOT set here — digestChunkAt owns it, because
+	// it is a fact about whether chunks arrived rather than about what they said, and a
+	// DIGEST scan (which never reaches this function) still has to report it.
 	if r.StopReason == "" {
 		// Deepseek finish_reason lives in choices[0].finish_reason.
 		var c struct {

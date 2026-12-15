@@ -114,7 +114,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/nickhuang99/gopi/internal/config"
@@ -244,33 +243,6 @@ type crashDumpSweepMarker struct {
 	// RootPath makes a marker copied from another data root detectable
 	// (Rule 15: a wrong marker is a refusal, not a silent skip).
 	RootPath string
-}
-
-// treeCTimeOf stats path and returns its change time and modification time in
-// nanoseconds since the epoch. It is a bare stat — microseconds, no ReadDir —
-// which is what makes the fast path cheap enough to run on every start.
-//
-// Change time, not modification time: a directory's ctime is advanced by the
-// creation/removal/rename of a name INSIDE IT (rename, link and unlink update
-// the parent's ctime and mtime in place, never any other inode's), and a
-// file's ctime is advanced by every write. The mtime is read and compared
-// alongside, so an mtime-only change (a chmod, or a filesystem that does not
-// render a distinct ctime) is not missed either.
-//
-// The SCOPE of this evidence is bounded and stays stated: it reports changes
-// to the NAME SET of path. It cannot report a write to a file deeper inside
-// the tree (measured on ext4/5.15: an append to <root>/<id>/session.jsonl
-// leaves the root's ctime/mtime untouched). treeChangeProbe therefore stats
-// the sessions root AND its parent, which together cover every event that can
-// create a new session (a new session dir or flat JSONL under the root, or a
-// peer directory that could hold one).
-func treeCTimeOf(path string) (ctime, mtime int64, err error) {
-	var st syscall.Stat_t
-	if err := syscall.Stat(path, &st); err != nil {
-		return 0, 0, err
-	}
-	ctime, mtime = fileChangeTimes(&st)
-	return ctime, mtime, nil
 }
 
 // treeChangeProbe is the cheap change fingerprint of the sessions tree: the

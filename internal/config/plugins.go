@@ -6,6 +6,11 @@ import (
 	"strings"
 )
 
+// pluginsRepoGoModName is the entry that identifies the module root while the
+// versioned-tree anchor climbs (the same discriminator the repo's own test
+// helpers use, named once here — Rule 1b).
+const pluginsRepoGoModName = "go.mod"
+
 // plugins.go — the ONE definition of where a profile's PLUGIN TREE lives, and
 // of the environment variable that overrides the web-search scripts directory.
 //
@@ -28,12 +33,26 @@ import (
 // THE CHANNELS. The scripts directory is resolved with ONE precedence:
 //
 //	$GOPI_WEBSEARCH_SCRIPTS_DIR (deployment override / hermetic tests)
-//	> <gopi data root>/plugins/websearch/scripts
+//	> <module root>/plugins/websearch/scripts (the VERSIONED tree, when this
+//	  process can prove it is standing in a checkout of this module)
+//	> <gopi data root>/plugins/websearch/scripts (the profile)
 //
-// and the SECOND channel is a join of the plugin-tree root — which is the
+// and the THIRD channel is a join of the plugin-tree root — which is the
 // directory a sandbox LINKS (see internal/sandbox): the sandbox materialises
 // <profile>/plugins as a read-only link to the operator's real tree, so the
 // default arm resolves inside a sandbox exactly where it resolves outside one.
+//
+// WHY THE VERSIONED TREE IS SECOND (the defect this arm closes, measured
+// 2026-11-30). The repo has carried plugins/websearch/scripts/*.py all along and
+// nothing connected it to the profile copy the tool read, so editing a script in
+// the checkout changed nothing on the next run — and the failure mode was
+// "looks like it works": the stale copy reported an anti-bot wall as
+// unavailable/empty. The fix is NOT an install step (Rule 35: a mirror is a
+// second copy nobody owns, with no defined moment of deployment); it is the
+// resolution itself preferring the tree the binary was built in. An INSTALLED
+// gopi (go install → $GOBIN, cwd anywhere) has no such tree and falls through to
+// the profile, which stays a legal host — the caller says which arm answered
+// (WebSearchScriptsDirResolved), so the fallback is never silent.
 
 // WebSearchScriptsDirEnvName is the environment variable that overrides the
 // web-search plugin scripts directory (deployment override / hermetic tests).
@@ -77,10 +96,11 @@ func WebSearchScriptsDirIn(gopiDir string) string {
 }
 
 // WebSearchScriptsDir resolves the directory the web-search plugin scripts are
-// run from, in the CURRENT process: the env override first, else the profile's
-// own plugin tree (<gopi data root>/plugins/websearch/scripts, which is
-// <GOPI_HOME>/.gopi/plugins/websearch/scripts when GOPI_HOME is set — the path
-// a sandbox materialises).
+// run from, in the CURRENT process — see WebSearchScriptsDirResolved for the
+// precedence (env override > the versioned tree of this checkout > the profile's
+// own plugin tree). The profile arm is <gopi data root>/plugins/websearch/scripts,
+// which is <GOPI_HOME>/.gopi/plugins/websearch/scripts when GOPI_HOME is set —
+// the path a sandbox materialises.
 //
 // It never fails and never falls back silently to a path the caller cannot see:
 // the gopi-data-root failure arm names the unresolved root explicitly and stays
@@ -91,12 +111,132 @@ func WebSearchScriptsDirIn(gopiDir string) string {
 // This is the ONE reader of WebSearchScriptsDirEnvName in the process
 // environment (Rule 2).
 func WebSearchScriptsDir() string {
+	dir, _ := WebSearchScriptsDirResolved()
+	return dir
+}
+
+// The three arms of the ONE resolution, named so a caller can SAY which one
+// answered instead of inferring it from the path's shape (Rule 1b/15). The
+// vocabulary is exported because the tool's failure message and its tests must
+// agree on the spelling.
+const (
+	// WebSearchScriptsDirSourceEnv is the deployment/test override.
+	WebSearchScriptsDirSourceEnv = "env"
+	// WebSearchScriptsDirSourceRepo is the VERSIONED tree — <module root>/
+	// plugins/websearch/scripts, found by climbing from the running binary or
+	// the working directory to the module root.
+	WebSearchScriptsDirSourceRepo = "repo"
+	// WebSearchScriptsDirSourceProfile is the profile's own tree, which is what
+	// an installed gopi (go install → $GOBIN, cwd anywhere) resolves.
+	WebSearchScriptsDirSourceProfile = "profile"
+)
+
+// WebSearchScriptsDirResolved answers WHICH DIRECTORY and WHICH ARM. WebSearchScriptsDir
+// is the directory alone; this is the pair, because "the tool read the stale
+// deployed copy" is a fact about the ARM, invisible in the path.
+func WebSearchScriptsDirResolved() (string, string) {
 	if v := strings.TrimSpace(os.Getenv(WebSearchScriptsDirEnvName)); v != "" {
-		return v
+		return v, WebSearchScriptsDirSourceEnv
+	}
+	if dir := repoScriptsDirAnchor(); dir != "" {
+		return dir, WebSearchScriptsDirSourceRepo
 	}
 	gd, err := GopiDir()
 	if err != nil {
-		return filepath.Join(ProfileDirName, PluginsDirName, WebSearchPluginDirName, WebSearchScriptsDirName)
+		return filepath.Join(ProfileDirName, PluginsDirName, WebSearchPluginDirName, WebSearchScriptsDirName), WebSearchScriptsDirSourceProfile
 	}
-	return WebSearchScriptsDirIn(gd)
+	return WebSearchScriptsDirIn(gd), WebSearchScriptsDirSourceProfile
+}
+
+// pluginsRepoModulePath is the module this repository declares. The climb below
+// stops only at a go.mod naming THIS module, so a tree that merely happens to
+// be a Go module (a caller's own project) never answers for gopi's plugin
+// scripts — the anchor must identify the tree, not any tree.
+const pluginsRepoModulePath = "module " + moduleImportPath
+
+// moduleImportPath is the module path gopi's go.mod declares.
+const moduleImportPath = "github.com/nickhuang99/gopi"
+
+// repoScriptsDirAnchor is the SEAM over the versioned-tree lookup. It is a var
+// for one reason: the profile arm is unreachable on a checkout (the repo arm
+// always wins there), so a test that must pin "an installed gopi falls through
+// to the profile" replaces this — the alternative, deleting the repo arm inside
+// a test, is not a thing Go allows.
+//
+// It is NOT configuration: no environment variable, settings key or flag
+// reaches it (Rule 35 — a knob would be a second channel for a question whose
+// answer is a fact about the binary's location).
+var repoScriptsDirAnchor = RepoWebSearchScriptsDir
+
+// RepoWebSearchScriptsDir resolves the VERSIONED tree's web-search scripts
+// directory — <module root>/plugins/websearch/scripts — from where THIS PROCESS
+// actually is, and answers "" when it cannot find one.
+//
+// WHY TWO ANCHORS (Rule 35's second question: why not solve it in-process — this
+// IS in-process; there is no install step, no mirror, no daemon):
+//
+//   - os.Executable() first: a worktree build (<root>/bin/gopi, which is how
+//     every development host runs) resolves to ITS OWN root, so the scripts the
+//     binary was built beside are the scripts it runs. This is the arm that ends
+//     the drift — a repo edit is live on the next invocation, with no copy.
+//   - os.Getwd() second: a `go test` binary is built into the module cache, far
+//     outside the tree, so the executable arm finds no go.mod and the working
+//     directory (the package being tested) decides instead.
+//
+// "" is a REAL ANSWER, not a failure to report: an installed gopi (`go install`
+// → $GOBIN, cwd anywhere) has no tree, and the profile arm is then the correct
+// resolution. The caller names which arm answered (WebSearchScriptsDirResolved),
+// which is what keeps the fallback from being silent.
+func RepoWebSearchScriptsDir() string {
+	if exe, err := os.Executable(); err == nil {
+		if dir := repoWebSearchScriptsDirFrom(exe); dir != "" {
+			return dir
+		}
+	}
+	if wd, err := os.Getwd(); err == nil {
+		if dir := repoWebSearchScriptsDirFrom(wd); dir != "" {
+			return dir
+		}
+	}
+	return ""
+}
+
+// repoWebSearchScriptsDirFrom climbs from start (a file or a directory) to the
+// nearest ancestor holding a go.mod for THIS module and answers that module
+// root's scripts directory — only when the directory is really there. A
+// directory that does not exist is not a tree to prefer: preferring it would
+// replace "the tool read the stale copy" with "the tool read nothing".
+func repoWebSearchScriptsDirFrom(start string) string {
+	dir := start
+	if fi, err := os.Stat(dir); err == nil && !fi.IsDir() {
+		dir = filepath.Dir(dir)
+	}
+	for {
+		if moduleRootAt(dir) {
+			candidate := filepath.Join(dir, PluginsDirName, WebSearchPluginDirName, WebSearchScriptsDirName)
+			if fi, err := os.Stat(candidate); err == nil && fi.IsDir() {
+				return candidate
+			}
+			return ""
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+// moduleRootAt reports whether dir holds a go.mod declaring this module.
+func moduleRootAt(dir string) bool {
+	body, err := os.ReadFile(filepath.Join(dir, pluginsRepoGoModName))
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		if strings.TrimSpace(line) == pluginsRepoModulePath {
+			return true
+		}
+	}
+	return false
 }

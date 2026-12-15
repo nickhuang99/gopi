@@ -34,8 +34,6 @@ package lineedit
 import (
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/nickhuang99/gopi/internal/sgr"
 )
 
@@ -83,7 +81,23 @@ const (
 	// duration: on a terminal that supports the protocol the probe returns the
 	// moment the reply arrives, and on one that does not it costs exactly this
 	// much once, at startup.
+	//
+	// IT IS ALSO THE BOUND ON WHAT THE EXIT PATH HAS TO EVACUATE (measured
+	// 2026-12-08): the capability probe (probe.go) wakes this negotiation with
+	// its OWN queries, and this probe stops on the first reply that does not
+	// begin with `CSI ? … u` — so a colour answer arriving ahead of the keyboard
+	// answer ends the wait here and leaves the keyboard's reply in the tty
+	// queue. That is why a run is not "the probe read it" or "it leaked": the
+	// reply is read by whoever owns the queue when it lands, and the exit path
+	// now states who that is (evacuateInput).
 	keyboardProbeWindow = 200 * time.Millisecond
+	// keyboardProbeTailMS is how long the probe keeps reading AFTER it reached a
+	// verdict, so a reply still in flight is taken instead of handed to the next
+	// owner of the terminal (see keyboardProbeWindow's measurement). Nothing
+	// read in this tail is replayed: the probe has already stated its verdict,
+	// so the bytes cannot be a keystroke's reply, and replaying them would type
+	// the terminal's own answers into the operator's line.
+	keyboardProbeTailMS = 40
 	// keyboardProbeSliceMS is the largest slice the probe polls for. It exists
 	// only so the deadline is re-checked while parked; a single long poll would
 	// also return on input, but the loop's exit condition ("the window is over")
@@ -111,10 +125,10 @@ func (t *Terminal) keyboardProtocolProbe() {
 		if !time.Now().Before(deadline) {
 			break
 		}
-		fds := []unix.PollFd{{Fd: int32(t.inputFD), Events: unix.POLLIN}}
-		n, err := unix.Poll(fds, keyboardProbeSliceMS)
+		fds := []pollFd{{Fd: int32(t.inputFD), Events: pollIn}}
+		n, err := poll(fds, keyboardProbeSliceMS)
 		if err != nil {
-			if err == unix.EINTR {
+			if errIsEINTR(err) {
 				continue
 			}
 			// The poll itself failed: that is not "the terminal said no", but it
@@ -126,7 +140,7 @@ func (t *Terminal) keyboardProtocolProbe() {
 		if n == 0 {
 			continue
 		}
-		if fds[0].Revents&(unix.POLLIN|unix.POLLHUP) == 0 {
+		if fds[0].Revents&(pollIn|pollHup) == 0 {
 			break
 		}
 		chunk := make([]byte, readBufBytes)
@@ -144,9 +158,24 @@ func (t *Terminal) keyboardProtocolProbe() {
 		case sgr.KeyboardProtocolComplete:
 			t.keyboardFlags = reply.Flags
 			t.keyboard = KeyboardProtocolSupported
-			t.addPrefetch(buf[reply.Bytes:])
+			// THE VERDICT DOES NOT WAIT FOR THE CAPABILITY PROBE'S ANSWERS, and
+			// that is the DEFECT this tail exists for: the terminal answered
+			// `CSI ? … u`, and the SAME burst carries its answers to the colour
+			// probe's questions. This negotiation ends on the first complete
+			// reply and the CAPABILITY probe then runs — but the answers already
+			// in this buffer, and the ones still in flight, are nobody's until
+			// the capability probe asks nothing more.
+			//
+			// SO THE REST OF THIS BUFFER IS FILTERED, NOT PREFETCHED BLINDLY: an
+			// answer this run will never claim must not be replayed on the
+			// operator's line as though they had typed it. The filter is the
+			// capability probe's own grammar, and it keeps ORDER — a byte that is
+			// not an answer keeps its place in the replay queue ahead of anything
+			// the tail reads afterwards.
 			t.write(sgr.KeyboardProtocolPushSeq(sgr.KeyboardProtocolDisambiguateEscapeCodes))
 			t.keyboardPushed = true
+			t.prefetchFiltered(buf[reply.Bytes:])
+			t.drainProbeTail()
 			return
 		case sgr.KeyboardProtocolNoReply:
 			// The head of the buffer is not a reply: the operator typed. Stop
@@ -154,11 +183,56 @@ func (t *Terminal) keyboardProtocolProbe() {
 			// an answer) and keep every byte for the decoder, in order.
 			t.keyboard = KeyboardProtocolUnsupported
 			t.addPrefetch(buf)
+			t.drainProbeTail()
 			return
 		}
 	}
 	t.keyboard = KeyboardProtocolUnsupported
 	t.addPrefetch(buf)
+	t.drainProbeTail()
+}
+
+// drainProbeTail reads past the keyboard verdict and DISCARDS the capability
+// answers still in flight, keeping everything else for the decoder.
+//
+// THE DEFECT IT CLOSES (measured 2026-12-08, task 01a25195-f595). Open runs TWO
+// probes on the SAME descriptor: this negotiation, then the colour probe. The
+// terminal answers `CSI ? u` and — woken by the same burst — answers
+// `CSI 6 n`, `CSI c`, `OSC 11 ; ?` and the XTGETTCAP questions. This probe's
+// read returns whichever answers have landed, sees a head that is not the
+// keyboard reply, and ends; the remaining answers are still travelling. If the
+// run ENDS before the editor's read loop takes them, they are still in the tty
+// input queue when the terminal is handed back, and the next reader — bash /
+// readline — reads them as typed text. That is the `syntax error near
+// unexpected token ';'` the operator reported.
+//
+// WHY IT IS SAFE FOR THE OPERATOR'S KEYS: every byte goes through the capability
+// probe's OWN grammar (drainProbeAnswers → sortProbeBytes). Only a byte string
+// that parses as one of the four replies is discarded; anything else — including
+// a keystroke typed during the tail — is PREFETCHED, in order, exactly as the
+// rest of this probe does. This bound is therefore about the terminal's answers,
+// never about swallowing the operator's typing.
+func (t *Terminal) drainProbeTail() {
+	t.drainProbeAnswers(keyboardProbeTailMS)
+}
+
+// prefetchFiltered puts bytes back for the decoder while DISCARDING the ones that
+// parse as capability-probe answers, keeping the original order of everything it
+// keeps.
+//
+// It exists because the two probes share one descriptor: the burst that answers
+// the keyboard negotiation also carries the answers to questions the capability
+// probe has not asked yet. Prefetching those would decode `ESC [ 1 2 ; 3 4 R`
+// into the operator's line as though they had typed it — a quieter version of the
+// defect the exit evacuation closes, and the same fix (the answer grammar decides
+// what is not input).
+func (t *Terminal) prefetchFiltered(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	held, answers := sortProbeBytes(p, nil, t)
+	t.addPrefetch(held)
+	t.recordEvacuation(len(answers))
 }
 
 // KeyboardProtocol reports the capability verdict of the probe that ran at

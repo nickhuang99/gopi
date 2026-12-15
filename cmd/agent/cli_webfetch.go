@@ -23,6 +23,31 @@ const webFetchMaxMaxChars = 100000
 // file's call site reads in its own vocabulary without retyping the value.
 const webFetchExitUnavailable = webPluginExitUnavailable
 
+// webFetchExitSiteRefused is the exit status of a fetch whose payload carries
+// status=tls: THE SITE refused our certificate check. It is a SEPARATE code from
+// webFetchExitUnavailable because the two send a scripted caller in opposite
+// directions — 3 means "the tool did not run here (missing jump host, crashed
+// script): fix or retry the ROUTE", while this one means "the route worked and
+// the server rejected us: ask for a hostname its certificate covers". Before
+// this code existed, a certificate refusal exited 3 with "the tool did not run"
+// on stderr — a false statement (the tool DID run: curl connected, the server
+// presented a certificate, curl rejected it) whose instruction (retry, change
+// machines) can never succeed against a certificate.
+const webFetchExitSiteRefused = 5
+
+// webFetchExitTargetUnreachable is the exit status of a fetch whose payload
+// carries status=unreachable-target: the TOOL RAN and could not get to the
+// target (curl rc 6/7 resolve/connect, or rc 35/80 handshake incomplete).
+//
+// It is a SEPARATE code from webFetchExitUnavailable because the two are
+// opposite statements and a scripted caller must be able to tell them apart
+// without parsing prose. 3 says "the tool did not run here — fix the tooling or
+// this machine's route"; this one says "the tool ran and the network/target did
+// not answer — retry later, or try another route". Before this code existed the
+// two shared status=unavailable, so `gopi web fetch` printed "the tool did not
+// run" over a run where curl had executed and reported `Could not resolve host`.
+const webFetchExitTargetUnreachable = 6
+
 // webFetchUsage is the help text for the web_fetch CLI subcommand. It is
 // printed when the subcommand is missing required arguments, passes an
 // invalid --max-chars, or the user passes -h/--help.
@@ -52,11 +77,52 @@ Exit status — the payload is NOT the only signal:
       refuses is an answer, not a failure).
   1   a usage error (a missing <url>, an unknown flag, a non-integer
       --max-chars) — the message is on stderr with this usage.
-  3   the payload carries status=unavailable: the tool COULD NOT RUN (no
-      web_fetch.py at the resolved scripts directory, a script crash or timeout,
-      unparseable output). The JSON is still printed, and the reason is on
-      stderr — a scripted caller can branch on the exit status without parsing
-      the payload.
+  3   the payload carries status=unavailable: the FETCH TOOL itself failed on
+      this machine (no web_fetch.py at the resolved scripts directory, a script
+      crash, unparseable output, or a curl code the classifier cannot attribute).
+      The JSON is still printed, and the reason is on stderr — a scripted caller
+      can branch on the exit status without parsing the payload.
+  6   the payload carries status=unreachable-target: the TOOL RAN and could not
+      get to the target — a resolve/connect failure (curl rc=6/7) or a TLS
+      handshake that did not complete (curl rc=35/80). Nothing here is wrong
+      with this machine's tooling, so retrying the install or editing a path
+      fixes nothing; retry later, or reach the target by another route. (This is
+      NOT status=tls: rc 35/80 prove no certificate came back, so they cannot be
+      reported as a certificate verdict — and unlike one, they are exactly the
+      failure a different route can cure.)
+  5   the payload carries status=tls: the tool RAN and the SITE refused its TLS
+      certificate check. The TLS layer refused us and the ROUTE is not the
+      cause — so this is the ONLY non-zero exit that retrying or re-routing
+      cannot fix. Two sub-cases, two different levers (the payload's
+      message says which one you are in):
+        · the PEER's certificate/cipher was rejected (curl 51/59/60/83/90/91) —
+          the server answered and refused the name we asked for; the lever is a
+          HOSTNAME its certificate covers (usually the parent/apex domain,
+          e.g. www.<domain> for m.<domain>);
+        · OUR OWN CA/certificate/CRL material was unusable (curl 58/64/66/77/82)
+          — the server is fine; the lever is the local bundle (CURL_CA_BUNDLE,
+          the system store), and another hostname changes nothing.
+      Neither is ever retried away and neither is ever a jump-host setting.
+      Not adding -k was a decision: pinning the URL as unfetchable is honest,
+      silently accepting an unverified certificate is not.
+      (A handshake that did not COMPLETE — curl 35/80 — is NOT this code: it
+      proves no certificate, so it stays status=unavailable / exit 3 and keeps
+      the other leg eligible.)
+
+Status vocabulary shared with the web_search face (one spelling per status,
+both faces; the EXIT CODE differs because the remedy differs, and that is the
+only place the two faces are allowed to disagree):
+  ok         exit 0   answered
+  error      exit 0   the tool ran and refused the argument / got an HTTP >= 400
+  timeout    exit 0   the source did not answer in time (a fact about the source)
+  tls        exit 5   TLS refused us and the route is not the cause — change
+                      the hostname (peer cert) or the local CA bundle (our own)
+  unreachable-target
+             exit 6   the tool RAN; the network/target did not answer — retry
+                      later or use another route (rc 6/7/35/80)
+  unavailable exit 3  the FETCH TOOL failed on this machine — fix the tooling
+                      (rc unclassifiable, or no script at all)
+  (web_search only: blocked -> exit 3, truncated -> exit 0, unparsable -> exit 4)
 
 The flat spelling gopi web_fetch is RETIRED, and this binary refuses it by
 name: gopi web_fetch (no -h) exits 1 with the retirement line, and gopi
@@ -176,6 +242,27 @@ func runWebFetchSubcommand(args []string) {
 
 	out := tools.WebFetch(opts.url, opts.maxChars)
 	fmt.Println(out)
+	if tools.TLSStatus(out) {
+		// The fetch RAN and the SITE refused it — say that, and point at the one
+		// lever that can change a certificate (the hostname), never at the jump
+		// host. stderr stays a note rather than "the tool did not run", which is
+		// the sentence measured false for this class.
+		// stderr carries the same two levers the payload's message names: a peer
+		// refusal is fixed by the HOSTNAME, our own material by the local bundle.
+		// Both sentences say the tool RAN, which is the fact the old text denied.
+		fmt.Fprintf(os.Stderr, "gopi web fetch: the tool RAN and the TLS layer refused us (payload status=%s) — the route is not the cause, so retrying or re-routing cannot fix this; exit=%d. The payload's message says which lever applies: the HOSTNAME the certificate covers (peer certificate, usually the parent/apex domain), or this machine's CA bundle (our own certificate material).\n",
+			tools.WebSearchStatusTLS, webFetchExitSiteRefused)
+		os.Exit(webFetchExitSiteRefused)
+	}
+	if tools.UnreachableTargetStatus(out) {
+		// curl RAN. Saying "the tool did not run" over this — which is what the
+		// shared `unavailable` path used to print — sends a caller to a path or
+		// an install that is already correct, while the real answer (this route
+		// or this target is not answering) goes unnamed.
+		fmt.Fprintf(os.Stderr, "gopi web fetch: the tool RAN and the TARGET could not be reached (payload status=%s) — the network or the target did not answer, so retrying the install or editing a path fixes nothing; retry later, or reach the target by another route; exit=%d\n",
+			tools.WebSearchStatusUnreachableTarget, webFetchExitTargetUnreachable)
+		os.Exit(webFetchExitTargetUnreachable)
+	}
 	if tools.UnavailableStatus(out) {
 		// The JSON above carries the reason (its `message`); stderr carries the
 		// contract, so a caller reading only one stream learns the tool did not

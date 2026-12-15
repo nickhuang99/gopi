@@ -54,6 +54,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nickhuang99/gopi/internal/agentspawnaudit"
 	"github.com/nickhuang99/gopi/internal/config"
 	"github.com/nickhuang99/gopi/internal/procname"
 	"github.com/nickhuang99/gopi/internal/tools"
@@ -71,6 +72,28 @@ const (
 	// RFC3339-ish by design: a status line a human reads does not need
 	// nanoseconds, and a longer layout is a second string to drift.
 	workerStatusStampLayout = "2006-01-02T15:04:05-07:00"
+
+	// procUptimeName is the procfs file holding seconds since boot — the second
+	// half of the process-lifetime conversion (the first is /proc/<pid>/stat's
+	// field 22, read by procname.StartTicks). It lives here as a named constant
+	// (Rule 1/13: one spelling), mirroring internal/tools' own procUptimeName.
+	procUptimeName = "uptime"
+
+	// workerElapsedUnknown is the honest marker when the kernel did not give a
+	// lifetime (an unreadable /proc entry, a malformed stat line). A status line
+	// never prints a fabricated 0: "unmeasured" is not "just started" (Rule 15).
+	workerElapsedUnknown = "elapsed=(unreadable)"
+
+	// workerElapsedFieldFmt is the process-lifetime field added to every worker
+	// row (`worker --status`): `elapsed=MM:SS`, `elapsed=HH:MM:SS` or the
+	// day-carrying `elapsed=DD-HH:MM:SS` — byte-for-byte the shape `ps -o etime=`
+	// renders, so the two can be compared at a glance. %s = the formatted span.
+	workerElapsedFieldFmt = "elapsed=%s"
+
+	// The three etime-shape boundaries, named (Rule 1: no bare magic numbers).
+	workerSecondsPerMinute = 60
+	workerSecondsPerHour   = 60 * workerSecondsPerMinute
+	workerSecondsPerDay    = 24 * workerSecondsPerHour
 
 	// workerStatusNoWorkers is the EMPTY-STATE line: an enumeration that found
 	// nothing must SAY SO (an empty list is indistinguishable from a broken
@@ -418,18 +441,38 @@ type workerStatusWorker struct {
 	Profile string
 }
 
-// Report renders the one honest line per worker the epic asks for: the pid,
-// the idle|busy word (or the argv-fallback marker), the TASK FIELD this epic
-// adds (`task=<id>` — see worker_status_task.go), what it is running and which
+// Report renders the one honest line per worker the epic asks for: the state
+// word (the record's derived idle|busy, or the neutral word a shape with NO
+// record must use — workerStateField), the TASK FIELD this epic adds
+// (`task=<id>` — see worker_status_task.go), the process-lifetime field
+// (`elapsed=MM:SS`, same source as `ps -o etime=`), what it is running and which
 // record was read.
 //
-// THE FIELD GOES BEFORE THE PROSE on purpose: the token is the queryable half
-// (`grep -o 'task=[^ ]*'`), so a reader who only wants it never has to walk the
-// sentence that follows it, and its position is identical on every shape.
+// THE STATE WORD COMES FROM workerStateField, NOT FROM THE RECORD (bug
+// 01a25d56-4edc-7eb9-8290-f381797fdf0e, measured 2026-12-10 08:24:05 +0800). An
+// argv-fallback worker HAS no record to derive from, so asking
+// Record.StateWord() answered from a zero value — `idle` by construction — and
+// the line printed
+//
+//	gopi worker pid 457962: idle task=01a25d4d-… elapsed=06:35 — … (no state file …)
+//
+// i.e. "nothing in flight, safe to take over" beside "this process has been
+// running for six and a half minutes". The operator read that as a dead worker
+// and reached for kill/takeover while the process was mid-round and its log was
+// growing by ~900 bytes a second; only run.lock stopped it. `idle` is a CLAIM,
+// and a shape that publishes no record cannot make it. The ONE decision
+// function the machine form already used (workerStateField) says `unknown` for
+// exactly this shape, so the fix is to ask it here too — one measurement, one
+// word, in both renderings (Rules 2/13).
+//
+// THE FIELDS GO BEFORE THE PROSE on purpose: each token is the queryable half
+// (`grep -o 'task=[^ ]*'`, `grep -o 'elapsed=[^ ]*'`), so a reader who only wants
+// one never has to walk the sentence that follows it, and their positions are
+// identical on every shape.
 func (w workerStatusWorker) Report() string {
 	task := w.Task()
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s pid %d: %s %s", workerProgTopLevel, w.PID, w.Record.StateWord(), task.Field())
+	fmt.Fprintf(&b, "%s pid %d: %s %s %s", workerProgTopLevel, w.PID, workerStateField(w.Record, w.Fallback), task.Field(), workerElapsedField(w.PID))
 	if w.Fallback {
 		fmt.Fprintf(&b, " — %s %s", w.Command, workerStatusFallbackNote)
 		return b.String()
@@ -873,6 +916,71 @@ func procnameRoot() string {
 	return tools.ProcRootPath
 }
 
+// workerElapsedField renders a live pid's process LIFETIME as the queryable
+// field `elapsed=MM:SS` (or `HH:MM:SS`, or `DD-HH:MM:SS` past a day) — the exact
+// shape `ps -o etime=` prints, so an operator can compare the two at a glance.
+//
+// SOURCE — THE SAME ONE ps USES. /proc/<pid>/stat field 22 is starttime in clock
+// ticks since boot (read by procname.StartTicks); /proc/uptime field 1 is seconds
+// since boot. Lifetime = uptime - starttime/ticks-per-second. This is the
+// PROCESS LIFETIME and nothing else: NOT the task's accumulated wall clock (a
+// restarted --takeover row spans two processes) and NOT a lock's hold time (a
+// lock outlives a dead pid). Memory #39753 named those three separate measures.
+//
+// An unreadable stat/uptime renders workerElapsedUnknown, never a fabricated
+// 0 (Rule 15: "unmeasured" is not "just started"). A synthetic /proc via
+// procname.EnvProcRoot drives the exact production reader in a test.
+func workerElapsedField(pid int) string {
+	startRaw, ok := procname.StartTicks(procnameRoot(), strconv.Itoa(pid))
+	if !ok {
+		return workerElapsedUnknown
+	}
+	startTicks, err := strconv.ParseInt(startRaw, 10, 64)
+	if err != nil || startTicks < 0 {
+		return workerElapsedUnknown
+	}
+	upRaw, err := os.ReadFile(filepath.Join(procnameRoot(), procUptimeName))
+	if err != nil {
+		return workerElapsedUnknown
+	}
+	fields := strings.Fields(string(upRaw))
+	if len(fields) == 0 {
+		return workerElapsedUnknown
+	}
+	uptime, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil || uptime < 0 {
+		return workerElapsedUnknown
+	}
+	seconds := uptime - float64(startTicks)/float64(procname.ClockTicksPerSecond)
+	if seconds < 0 {
+		// A starttime newer than the uptime sample is an unreadable/stale pair,
+		// not a negative lifetime — never print a fabricated span (Rule 15).
+		return workerElapsedUnknown
+	}
+	return fmt.Sprintf(workerElapsedFieldFmt, workerETimeShape(int64(seconds)))
+}
+
+// workerETimeShape renders a count of seconds the way `ps -o etime=` does:
+// `MM:SS` under an hour, `HH:MM:SS` under a day, `DD-HH:MM:SS` from a day on.
+// It is a pure function of the seconds so a test pins the shape boundaries
+// without a live process.
+func workerETimeShape(seconds int64) string {
+	if seconds < 0 {
+		seconds = 0
+	}
+	days := seconds / workerSecondsPerDay
+	hours := (seconds % workerSecondsPerDay) / workerSecondsPerHour
+	mins := (seconds % workerSecondsPerHour) / workerSecondsPerMinute
+	secs := seconds % workerSecondsPerMinute
+	if days > 0 {
+		return fmt.Sprintf("%d-%02d:%02d:%02d", days, hours, mins, secs)
+	}
+	if hours > 0 {
+		return fmt.Sprintf("%02d:%02d:%02d", hours, mins, secs)
+	}
+	return fmt.Sprintf("%02d:%02d", mins, secs)
+}
+
 // workerProcessShape is the launcher's predicate, evaluated against /proc:
 // the process RUNS THE GOPI PROGRAM, its FIRST ARGUMENT is the worker verb, and
 // the process is DETACHED (it leads its own session — the post-setsid signature
@@ -1167,6 +1275,15 @@ func workerStatusReport(verbose, asJSON bool) int {
 	for _, line := range workerStatusResidueLines(dir, scan.Residue, verbose) {
 		fmt.Println(line)
 	}
+	// THE AUTHORISATION TRAIL sits AFTER the live blocks, because it answers the
+	// question the blocks above raise: "who started what?" The guard's own honest
+	// limit says a deliberate violation is found by the worker COUNT plus the log
+	// — this is the count's attribution half, and it prints NOTHING when no
+	// authorised spawn was ever recorded (a host whose operator never enabled the
+	// policy should not read a permanent empty section).
+	for _, line := range workerStatusPaSpawnLines() {
+		fmt.Println(line)
+	}
 	if scanErr != nil {
 		// The state DIRECTORY itself could not be read (reported, exit 1): the
 		// fallback half of the enumeration still ran, so the operator gets the
@@ -1185,7 +1302,7 @@ func workerStatusReport(verbose, asJSON bool) int {
 func workerForegroundStatusLine(pid int) string {
 	cmd := workerCommandLineOrUnknown(pid)
 	return fmt.Sprintf(workerForegroundStatusFmt, workerProgTopLevel, pid,
-		workerTaskOfPID(pid).Field(), cmd, workerProgTopLevel, workerControlStop) +
+		workerTaskOfPID(pid).Field(), workerElapsedField(pid), cmd, workerProgTopLevel, workerControlStop) +
 		" — " + workerImageRowNote(pid)
 }
 
@@ -1249,4 +1366,35 @@ func workerLockPathFor() string {
 		return ""
 	}
 	return path
+}
+
+// workerStatusPaSpawnLines renders this profile's PA-authorised spawn trail, or
+// NOTHING when the policy was never used.
+//
+// WHY AN EMPTY TRAIL RENDERS NO LINE (Rule 15's other direction): unlike the
+// residue and foreign blocks above — which answer "why is my queue not
+// draining?" and therefore must speak even when empty — an authorisation trail
+// that has never recorded anything is not an anomaly to explain. Printing
+// "spawn audit: 0 records" on every status query would be noise the operator
+// learns to skip, which is exactly how a real record gets skipped too.
+//
+// A trail that cannot be READ is different and IS printed (with the error): a
+// broken accounting channel is the fact the count's attribution depends on.
+func workerStatusPaSpawnLines() []string {
+	path, err := agentspawnaudit.SinkPath()
+	if err != nil {
+		return []string{fmt.Sprintf("%s: the PA spawn audit is unavailable (%v)", workerProgTopLevel, err)}
+	}
+	recs, err := agentspawnaudit.Records(path)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: the PA spawn audit %s could not be read: %v", workerProgTopLevel, path, err)}
+	}
+	if len(recs) == 0 {
+		return nil
+	}
+	out := []string{fmt.Sprintf("%s: %s", workerProgTopLevel, agentspawnaudit.SummaryWithAttribution(recs))}
+	if policy, perr := config.LoadAgentSpawnPolicy(); perr == nil && !policy.Empty() {
+		out = append(out, "  "+config.PaSpawnAuthorityLine(policy))
+	}
+	return out
 }

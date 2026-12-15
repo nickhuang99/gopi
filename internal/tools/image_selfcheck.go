@@ -7,10 +7,10 @@ package tools
 // THE DEFECT IT CLOSES, measured (2026-10-13, host peer1):
 //
 //	$ readlink -f /proc/3869823/exe
-//	/home/user/work/GoPi/bin/gopi (deleted)      # a replacement happened under it
+//	/home/user/work/gopi/bin/gopi (deleted)      # a replacement happened under it
 //	$ strings /proc/3869823/exe | grep -c "devdoc-anchor family may have drifted"
 //	0
-//	$ strings /home/user/work/GoPi/bin/gopi | grep -c "devdoc-anchor family may have drifted"
+//	$ strings /home/user/work/gopi/bin/gopi | grep -c "devdoc-anchor family may have drifted"
 //	1
 //
 // The resident `gopi merge --every 2m` (the process that DECIDES landings) was

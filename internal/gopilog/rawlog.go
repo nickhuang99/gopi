@@ -57,6 +57,18 @@ const jsonIndent = "  "
 // file for the full picture).
 const maxRawViewBytes = 64 << 20 // 64 MiB
 
+// rawLineSpanOpenEnd is RawLogLineSpan's "no upper bound" (the `--lines A-` shape).
+// It is a named constant rather than a magic literal because it is a VALUE the line
+// reader compares against: a number a reader has to recognise as a sentinel belongs in
+// one place with its meaning (Rule 1).
+const rawLineSpanOpenEnd = int(^uint(0) >> 1) // max int: every line is <= it
+
+// rawViewNewlineBytes is the byte the line scanner STRIPS from each line and the
+// verbatim views RE-ADD when they re-render it. It is a named constant because the
+// byte budget counts it (len(line)+rawViewNewlineBytes); a bare 1 there is a number
+// a reader has to reverse-engineer (Rule 1).
+const rawViewNewlineBytes = 1
+
 // rawLogNameRe matches gopi-raw-YYYYMMDD-HHMMSS.log and the collision-suffixed
 // forms the writer falls back to when a second agent starts inside the same
 // wall-clock second (internal/agent/rawlog.go createRawLogFile):

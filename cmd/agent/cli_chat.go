@@ -33,15 +33,15 @@ import (
 // apart (Rule 13), and every symbol the live block can print is listed HERE —
 // `⧉N` was the one that was not, which is operator bug #3: a row that printed
 // a symbol the product never defined.
-const chatStatusRowLegend = `THE STATUS ROW, and what its numbers mean (read this before reading the row):
+var chatStatusRowLegend = `THE STATUS ROW, and what its numbers mean (read this before reading the row):
   The row under the prompt is a fixed-width read-out, not a decoration. Its
   right-hand group is TWO sub-cells — the context pair, then the prompt cache's —
   carrying three read-outs about THIS session, in this order:
-    ctx92k/200k≡         the CONTEXT read-out, and the group's FIRST fact: the
+    ctx92k/400k≡         the CONTEXT read-out, and the group's FIRST fact: the
                          CONVERSATION's estimated tokens (92k) against GOPI'S OWN
-                         working budget (200k) — not the backend's advertised window
+                         working budget (400k) — not the backend's advertised window
                          — and it LEADS because it predicts a compaction. The
-                         denominator IS the budget (three digits, so "200k" not
+                         denominator IS the budget (three digits, so "400k" not
                          "1M"); the gap, not the label, yields when cells run short.
                          The qualifier's SPELLING says where the count came from:
                            ≡  the backend's OWN prompt count, read back from its
@@ -103,24 +103,19 @@ const chatStatusRowLegend = `THE STATUS ROW, and what its numbers mean (read thi
 // line the product prints when a compaction happens
 // (agent.CompactionAnnouncement — the same constant the agent logs it from), so
 // a reader who has just seen `⧉1` appear can find the event that produced it.
-const chatStatusRowLiveLegend = `    ` + statusCompactionGlyph + `2` + lineedit.StatusSep + statusLiveIdle + `        the COMPACTION count of this session: how many times
+var chatStatusRowLiveLegend = legendSampleColumn(`    `+statusCompactionGlyph+`2`+lineedit.StatusSep+statusLiveIdle) + `the COMPACTION count of this session: how many times
                          the conversation outgrew gopi's working budget and its
                          oldest messages were summarised away into a memory
                          block. It is a count of EVENTS, not an amount of
-                         anything, so it prints only once it has happened — a
-                         session that has never compacted shows its elapsed
-                         time in that cell instead (e.g. "4m00s"), and no "` + statusCompactionGlyph + `0" is ever
-                         printed. Every compaction is reported as it happens,
-                         through the agent's own one-line record of the event
-                         (quoted whole, at a shallower indent — the record is
-                         ONE line the agent writes, and breaking it here would
-                         quote a line no run prints):
+                         anything, so it prints only once it has happened, and
+                         no "` + statusCompactionGlyph + `0" is ever printed.
+                         Every compaction is reported as it happens, through the
+                         agent's own one-line record of the event (quoted whole,
+                         at a shallower indent — the record is ONE line the agent
+                         writes, and breaking it here would quote a line no run
+                         prints):
             ` + chatStatusRowCompactionSample + `
-                         The cell is one of the reserved live-block suffixes,
-                         dropped whole when the terminal is too narrow to hold
-                         it beside the state word, never cut.
-
-`
+` + chatStatusRowAgeLegend
 
 // chatStatusRowCompactionSample is the compaction record as the READER sees it,
 // with a concrete number in it. It is QUOTED text, not a second definition of
@@ -130,6 +125,58 @@ const chatStatusRowLiveLegend = `    ` + statusCompactionGlyph + `2` + lineedit.
 // rewording the record without updating the help fails the test, and the sample
 // cannot become a description of a line no run prints.
 const chatStatusRowCompactionSample = agentPrefix + "memory compaction: removed 3 oldest message(s) — the notes this run recorded are carried at the head"
+
+// chatStatusRowAgeLegend defines the OTHER fact the live block carries — the
+// session's own age — and, more importantly, states WHICH OF THE TWO WINS when the
+// block cannot hold both. That ranking is the decision a reader of `gopi chat -h`
+// must be able to look up, because it is the difference between "the counter is
+// missing" and "the counter was deliberately given up" (task 01a24832).
+//
+// The widths in it are composed from the row's own constants rather than typed:
+// statusLiveCol is the reservation, lineedit.StatusSep is the separator, and the
+// two examples are the real formatters' output at a real duration — so a widening
+// or narrowing of the block that changes the arithmetic makes this text false and
+// the gate (TestStatusRowAgeLegendStatesTheRankingItCanActuallyKeep) fails instead
+// of shipping a promise the row no longer keeps.
+var chatStatusRowAgeLegend = legendSampleColumn(`    `+statusElapsedLabelExample) + `the ELAPSED time of this session, from its first second. It is on
+                         the block from the start and STAYS there; when the ` + statusLiveColStr + `-cell
+                         block cannot hold BOTH facts the COMPACTION COUNT yields
+                         whole (never cut — it is read from the compaction line above).
+`
+
+// statusElapsedLabelExample is the sample age the legend shows. It is a DURATION
+// rendered through the production formatter, never a typed string, so the help
+// cannot teach a spelling the row no longer draws.
+var statusElapsedLabelExample = statusElapsedLabel(4 * time.Minute)
+
+// statusLiveColStr is the live block's reservation as the legend must state it:
+// the number comes FROM the constant, so a re-funded block updates the sentence
+// that reasons about it (Rule 13/14 — a help text that types the geometry is a
+// second definition of it).
+var statusLiveColStr = strconv.Itoa(statusLiveCol)
+
+// legendSampleColumn pads a sample row of the status row out to the column its
+// DESCRIPTION starts in, so the legend's two samples (`⧉2 · ready` and the age)
+// describe themselves in one column instead of two.
+//
+// It is DERIVED rather than typed, and it measures in cells through the row's own
+// unit (statusFieldCells) rather than in bytes: a typed run of spaces is the
+// classic defect this file keeps paying for — one sample grows a cell and the
+// next one's description is no longer under it. The width is measured against
+// the sample itself, so any sample put through this function lands its text at
+// the same column.
+func legendSampleColumn(sample string) string {
+	if gap := statusLegendSampleColumnCells - statusFieldCells(sample); gap > 0 {
+		return sample + strings.Repeat(" ", gap)
+	}
+	return sample + " "
+}
+
+// statusLegendSampleColumnCells is the cell column where every status-row
+// legend sample's description begins. Named (Rule 1) because it is a layout
+// threshold the legend's readability depends on, and referenced by the single
+// helper above so the two samples cannot drift apart.
+const statusLegendSampleColumnCells = 22
 
 // agentPrefix is the tag the agent's own logger writes each line with
 // (internal/agent/loop.go: log.New(os.Stderr, "[gopi] ", 0)). The legend quotes
@@ -158,7 +205,7 @@ const agentPrefix = "[gopi] "
 // switch — so both survive; dropping either would delete a neighbouring run's
 // advertised surface. The OFF switch is spelled from its constant (Rule 13), and
 // the replay word from its own, so neither can drift from the parser.
-var chatUsage = `Usage: gopi chat [--tools] [--no-editor] [` + chatFlagNoNotify + `|` + chatFlagNoEvents + `] [--no-color] [-v|--verbose] [--dump-screen[=PATH]|--no-dump-screen] [` + chatSgrStreamFlag + `[=PATH]|` + chatNoSgrStreamFlag + `] [` + chatSgrReplayFlag + ` SESSION|FILE] [--voice-audio FILE] [--resume SESSION] [--replay SESSION [` + chatFlagFromTurn + ` N]] [--policy POSTURE] [--film DIR [` + chatFlagOut + ` FILE.gif]] [` + config.ChatIdealGeometryFlagName + ` COLS` + config.ChatIdealGeometryDimSep + `ROWS] [` + config.AmbiguousWidthFlagName + ` ` + config.AmbiguousWidthWide + `|` + config.AmbiguousWidthNarrow + `] [` + config.ChatSurfaceTurnsFlagName + ` N] [raw-log-path|session-id]
+var chatUsage = `Usage: gopi chat [--tools] [--no-editor] [` + chatFlagNoNotify + `|` + chatFlagNoEvents + `] [--no-color] [-v|--verbose] [--dump-screen[=PATH]|--no-dump-screen] [` + chatSgrStreamFlag + `[=PATH]|` + chatNoSgrStreamFlag + `] [` + chatSgrReplayFlag + ` SESSION|FILE] [--voice-audio FILE] [--resume [SESSION]] [--replay SESSION [` + chatFlagFromTurn + ` N]] [--policy POSTURE] [--film DIR [` + chatFlagOut + ` FILE.gif]] [` + config.ChatIdealGeometryFlagName + ` COLS` + config.ChatIdealGeometryDimSep + `ROWS] [` + config.AmbiguousWidthFlagName + ` ` + config.AmbiguousWidthWide + `|` + config.AmbiguousWidthNarrow + `] [` + config.ChatSurfaceTurnsFlagName + ` N] [raw-log-path|session-id]
        gopi chat --once [-p|--prompt PROMPT] [--tools] [--max-turns N]
                         [--max-seconds S] [--stop-on TEXT]
 
@@ -305,6 +352,17 @@ WHO READS IT — gopi itself, from inside, with no human in the loop:
                    log") without leaving the chat. Default off: plain
                    conversational Q&A, no tools, cheapest path.
 
+--pa               declare THIS session the operator's PA. Two consequences,
+                   and both are stated so the word is never a silent power-up:
+                   (1) the role marker ` + config.PaSessionEnv + ` is exported into this
+                   run's environment with this process's own pid, so anything
+                   this session starts can tell WHO is asking; (2) the policy
+                   in the operator's settings document is READ and announced
+                   at once — ` + config.AgentSpawnSettingsKey + `.` + config.AgentSpawnPaMaySpawnSubkey + ` — and only when it is
+                   true does ` + "`gopi worker`" + ` stop being refused from here. The
+                   marker is a CLAIM, not a credential: the permission lives in
+                   that document, which no agent prompt can write for you.
+
 ` + chatGeometryUsage + chatAmbiguousWidthUsage + chatSurfaceTurnsUsage + chatPrefetchUsage + `--policy POSTURE   the chat POSTURE: the answer this run gives a command line
                    that no rule matched.
                    ` + chatPolicyWordsHelp() + `
@@ -314,12 +372,13 @@ WHO READS IT — gopi itself, from inside, with no human in the loop:
                    settings.json "` + agent.ChatPolicySettingsKey + `" > the default.
                    The posture is resolved ONCE at startup and FROZEN. Rules
                    come from the fenced chat-policy block of the project
-                   GOPI.md; --verbose prints how many were loaded. ENFORCED:
-                   the chat write boundary (internal/tools/chat_write_guard.go)
-                   judges tool calls against this frozen posture, REFUSING one
-                   it forbids and running one it allows. Still no promise a
-                   yolo posture runs your commands — a fence rule can narrow
-                   it, and a command that runs can fail on its own.
+                   GOPI.md; --verbose prints how many were loaded. NOT A GATE
+                   (operator ruling 2026-12-07): a chat turn runs the tool calls
+                   it is given, so the posture and the fence are READ and
+                   REPORTED — never enforced (internal/tools/chat_write_guard.go
+                   states the one place that decides it). The flag therefore
+                   changes what this run SAYS about its own posture, not what it
+                   may do; a command that runs can still fail on its own.
 
 --resume SESSION   continue a session the seed argument below could name (a
                    session UUID or a raw-log path), restoring the OPTIONS that
@@ -328,6 +387,11 @@ WHO READS IT — gopi itself, from inside, with no human in the loop:
                    --resume=<SESSION> is accepted too. Refused when the seed
                    positional names a DIFFERENT session: one resume continues
                    one session.
+                   WITH NO SESSION the flag continues the MOST RECENT chat
+                   session and NAMES it on stderr before entering it; every
+                   refusal exits non-zero, so it never starts a fresh
+                   conversation. --resume= with an EMPTY value is a typo.
+                   (man gopi-chat carries the whole contract.)
 [raw-log-path]     optional path to a ~/.gopi/raw/gopi-raw-*.log whose
                    checkpoint is loaded as the conversation seed (continue
                    an earlier session from where it left off). Omitted:
@@ -345,6 +409,12 @@ Recovering a chat that CRASHED (killed, power loss, panic):
                                    --dump-screen destination, --no-dump-screen,
                                    ...), restored from the session's own record.
                                    One word, no command line to reconstruct.
+    gopi chat --resume             the shortest form: continue the MOST RECENT
+                                   chat session, whatever its id is (the run
+                                   prints which one it picked, with its
+                                   directory, before entering it). Use it when
+                                   the id is not at hand — it is on a phone, or
+                                   the listing is one copy-paste too far.
     gopi chat <session-id>         the same resume through the seed argument
                                    above; it restores the recorded options too,
                                    but only when this command line states none
@@ -373,8 +443,8 @@ Slash commands (type a line starting with '/'):
            detailed usage for ONE command (also -h on any command)
   /voice   continuous local VOICE INPUT: records the microphone and transcribes
            on this machine every ` + fmt.Sprintf("%d", voiceChatWindowSeconds) + `s, APPENDING each transcript to the
-           input line so you keep editing while you speak; Enter sends the whole
-           line as ONE ordinary turn, Esc (or /voice stop) leaves the mode and
+           input line so you keep editing while you speak; Ctrl+Enter (Ctrl+O as
+           fallback) sends the whole line as ONE ordinary turn, Esc (or /voice stop) leaves the mode and
            keeps the line. Bare /voice toggles, /voice status only reports.
   /screen  capture ONE turn's screen (the newest, or the turn N you name) into a
            FILE and make the NEXT turn's message carry its path and size — never
@@ -418,6 +488,12 @@ Examples:
 const (
 	// chatFlagTools is the tool-enabled chat switch ("ops mode").
 	chatFlagTools = "--tools"
+	// chatFlagPa marks THIS session as the operator's PA: the role the operator's
+	// `agent_spawn` policy can authorise to start a worker (see
+	// internal/config/agentspawn_policy.go). The spelling lives there (Rule 13)
+	// and is referenced here, so the usage page, the parser and the refusal
+	// guidance cannot drift apart.
+	chatFlagPa = config.PaFlagName
 	// chatFlagNoEditor drops the raw-mode line editor for cooked lines.
 	chatFlagNoEditor = "--no-editor"
 	// chatFlagNoNotify is the chat event slot's OFF SWITCH: `gopi chat
@@ -535,7 +611,7 @@ const (
 	// that omits a flag the verb accepts is the same defect as a refusal list
 	// that omits it, one level up.
 	chatUsageLine = "usage: gopi chat [--tools] [--no-editor] [" + chatFlagNoNotify + "|" + chatFlagNoEvents + "] [--no-color] [-v|--verbose] " +
-		"[--dump-screen[=PATH]|--no-dump-screen] [--resume SESSION] [--replay SESSION] " +
+		"[--dump-screen[=PATH]|--no-dump-screen] [--resume [SESSION]] [--replay SESSION] " +
 		"[" + chatSgrStreamFlag + "[=PATH]|" + chatNoSgrStreamFlag + "] [" + chatSgrReplayFlag + " SESSION|FILE] [--film DIR [" + chatFlagOut + " FILE.gif]] " +
 		"[" + chatGeometryFlag + " COLS" + config.ChatIdealGeometryDimSep + "ROWS] " +
 		"[" + chatAmbiguousWidthFlag + " " + config.AmbiguousWidthWide + "|" + config.AmbiguousWidthNarrow + "] " +
@@ -612,6 +688,7 @@ func chatREPLFlags() []string {
 		HelpFlag,
 		HelpFlagLong,
 		chatFlagTools,
+		chatFlagPa,
 		chatFlagNoEditor,
 		chatFlagNoNotify,
 		chatFlagNoEvents,
@@ -807,6 +884,13 @@ func chatResumeOptionWord(a string) bool {
 func chatResumeOptions() []string {
 	return []string{
 		chatFlagTools,
+		// --pa is recorded for the same reason --tools is: the ROLE is a property
+		// of the session that existed, and a resumed run that dropped it would be
+		// a different session wearing the old one's id (a worker start from the
+		// resumed console would then be refused although the original could have
+		// made it). The policy still gates the start — the record restores WHO is
+		// asking, never WHAT they may do.
+		chatFlagPa,
 		chatFlagNoEditor,
 		chatFlagNoNotify,
 		chatFlagNoEvents,
@@ -969,9 +1053,19 @@ func chatParseGeometryArg(a, next string, hasNext bool) (value string, consumed 
 // (--resume=<id>) and its spaced value (--resume <id>). consumed=false means
 // the word is not this flag at all (the caller keeps walking its vocabulary).
 //
-// A missing or empty value is a USAGE error naming the flag: "--resume" alone
-// names no session, and swallowing it would send the run to the ordinary
-// empty-chat path while the operator believes they resumed something (Rule 15).
+// A BARE `--resume` IS A CHOICE, NOT A MISSING VALUE (operator's ruling: an
+// operator on a phone cannot look a session id up). The word consumes the flag
+// and leaves the target EMPTY; the caller resolves it in ONE place
+// (chatResumeLatestSession, chat_resume_latest.go) and announces which session it
+// picked before entering it. What it must never do is what the old code did —
+// refuse — or, worse, quietly start an EMPTY session while the operator believes
+// they resumed a conversation (Rule 15); the resolver's every refusal names its
+// own cause and exits non-zero.
+//
+// An EMPTY VALUE (`--resume=`) stays a USAGE error: the caller TYPED an operand
+// and it was empty, which is a typo, not the "choose for me" request a bare
+// flag states. The two are different command lines and they get different
+// answers.
 // chatParseSurfaceTurnsArg parses this verb's spelling of the self-driven turn
 // budget knob: the bare flag, its inline value (--chat-surface-turns=30) and its
 // spaced value.
@@ -1008,14 +1102,15 @@ func chatParseResumeArg(a, next string, hasNext bool) (target string, consumed b
 	if k := strings.Index(a, chatFlagValueSep); k > 0 {
 		inline := a[k+1:]
 		if inline == "" {
-			return "", true, fmt.Errorf("%s was given an empty target — write %s SESSION (a session id or a raw-log path)",
-				chatFlagResume, chatFlagResume)
+			return "", true, fmt.Errorf("%s was given an empty target — write %s SESSION (a session id or a raw-log path), or %s alone to continue the most recent chat session",
+				chatFlagResume, chatFlagResume, chatFlagResume)
 		}
 		return inline, true, nil
 	}
+	// THE BARE FLAG. No target and no refusal: chatResumeLatestSession answers
+	// WHICH session below, and the announcement prints the id it chose.
 	if !hasNext || strings.HasPrefix(next, chatFlagPrefix) {
-		return "", true, fmt.Errorf("%s needs a target — write %s SESSION (a session id or a raw-log path)",
-			chatFlagResume, chatFlagResume)
+		return "", true, nil
 	}
 	return next, true, nil
 }
@@ -1062,6 +1157,32 @@ func chatREPLSwitch(a string, sess *chatSession, noEditor, noColor, verbose *boo
 	switch a {
 	case chatFlagTools:
 		sess.toolsEnabled = true
+	case chatFlagPa:
+		sess.paRole = true
+		// THE MARKER IS PUBLISHED THE MOMENT THE ROLE IS DECLARED (Rule 2: this is
+		// the ONE writer). It is an ordinary environment variable inherited by the
+		// bash tool and by anything that tool starts, which is exactly the
+		// audience the operator's policy addresses — and it is deliberately NOT
+		// the authorisation itself: a child that carries the marker still needs the
+		// settings policy to start anything.
+		if err := os.Setenv(config.PaSessionEnv, config.PaMarkerClaim()); err != nil {
+			fmt.Fprintf(os.Stderr, "%s could not publish the PA role marker: %v\n", chatErrorPrefix, err)
+		}
+		// THE POLICY IS ANNOUNCED HERE, not at the spawn: the operator must learn
+		// what this session is allowed to do BEFORE it does it (Rule 15 — a
+		// capability is never activated silently), and the line names the ceiling
+		// and the cgroup requirement, which are the facts that make it safe.
+		paPolicy, paErr := config.LoadAgentSpawnPolicy()
+		switch {
+		case paErr != nil:
+			fmt.Fprintf(os.Stderr, "%s%v — this session may NOT start a worker (%s is the authorisation)\n",
+				chatErrorPrefix, paErr, config.AgentSpawnSettingsKey)
+		case !paPolicy.Empty():
+			fmt.Fprint(chatNoticeWriter(), config.PaSpawnAuthorityLine(paPolicy)+"\n")
+		default:
+			fmt.Fprintf(os.Stderr, "%sPA role declared, but the operator's settings do not authorise a worker start (%s.%s is false) — `gopi worker` from this session is still refused\n",
+				chatErrorPrefix, config.AgentSpawnSettingsKey, config.AgentSpawnPaMaySpawnSubkey)
+		}
 	case chatFlagNoEditor:
 		*noEditor = true
 	case chatFlagNoNotify, chatFlagNoEvents:
@@ -1469,6 +1590,14 @@ type chatSession struct {
 	// now lives on the agent (Agent.chatRegistered, chatregister.go — M4.6
 	// 钩子分流: chats go to the CHATS table, not the tasks ledger).
 	chatRegistered bool
+
+	// paRole records that this session declared itself the operator's PA
+	// (`--pa`). It is what makes the run PUBLISH the role marker its children
+	// inherit, and — when the operator's policy is in force — what lets a worker
+	// start from here. It is a CLAIM about who is asking, never a permission:
+	// the permission lives in the settings document (see
+	// internal/config/agentspawn_policy.go's honest accounting).
+	paRole bool
 
 	// toolsEnabled selects the tool-enabled turn runner: true → Agent.ChatOps
 	// (full toolset ReAct rounds, claude-code-style operations), false →
@@ -2229,7 +2358,15 @@ func runChatWithInput(args []string, provided *chatInput) int {
 	// separately from rest because the two are the SAME seed reached two ways,
 	// and the parser has to be able to say "both at once" rather than silently
 	// letting one shadow the other.
+	//
+	// resumeStated is the FLAG'S OWN statement, which is a different fact from
+	// its target: a BARE `--resume` states it with no target at all (the
+	// "continue the most recent chat session" request), and every arm that asks
+	// "did this command line continue something" must read the statement, never
+	// the target's emptiness — otherwise the bare spelling falls through to the
+	// fresh-session path and silently loses the conversation (Rule 15).
 	resumeTarget := ""
+	resumeStated := false
 	// recordable collects the argv words this run will RECORD for a later
 	// resume (see chatRecordableFlags). It is filled as the walk accepts each
 	// word, so the record is what the run ACTUALLY got — never a re-parse.
@@ -2620,18 +2757,23 @@ func runChatWithInput(args []string, provided *chatInput) int {
 			continue
 		}
 		// --resume TAKES A VALUE and is consumed here, before the switch: the
-		// value names the session whose recorded options this run inherits.
+		// value names the session whose recorded options this run inherits. A
+		// BARE --resume is the "choose the most recent one" request, so the flag's
+		// STATEMENT and its TARGET are tracked separately: the statement is what
+		// the resolver below and the conflict arms key on, the target may still be
+		// empty at this point.
 		if target, consumed, perr := chatParseResumeArg(a, chatNextArg(args, i), i+1 < len(args)); consumed {
 			if perr != nil {
 				i = holdRefusal(perr, args, i)
 				continue
 			}
-			if resumeTarget != "" {
+			if resumeStated {
 				return chatRefuseUsage(fmt.Errorf("%s was given twice (%q and %q) — one target names one session",
-					chatFlagResume, resumeTarget, target))
+					chatFlagResume, chatResumeStatedTargetLabel(resumeTarget), chatResumeStatedTargetLabel(target)))
 			}
+			resumeStated = true
 			resumeTarget = target
-			if !strings.Contains(a, chatFlagValueSep) {
+			if !strings.Contains(a, chatFlagValueSep) && target != "" {
 				i++ // the value was in the next slot: consume it
 				spacedBesideHelp++
 			}
@@ -2761,6 +2903,35 @@ func runChatWithInput(args []string, provided *chatInput) int {
 			return chatExitFailed
 		}
 		return chatExitOK
+	}
+	// A BARE `--resume` IS RESOLVED HERE — after the usage query (a help request
+	// documents a command line; it runs nothing, and `--resume -h` must print the
+	// page rather than a refusal about sessions) and before the seed
+	// reconciliation, so the resolved id is the ONE target every arm below sees.
+	// The announcement is the operator's receipt: "the latest" is a claim, and a
+	// claim nobody can check is exactly what Rule 15 calls a silent failure.
+	// Every refusal the resolver produces exits non-zero with its own cause, so a
+	// bare `--resume` can never quietly become a FRESH session.
+	if resumeStated && resumeTarget == "" && !helpWanted {
+		// TWO COMMAND LINES THAT NAME SOMETHING ELSE TO RUN ARE REFUSED BEFORE the
+		// scan, not after it: choosing a session for a line that will not continue
+		// one would announce a decision nothing acts on (Rule 15 — a sentence must
+		// describe what happened).
+		if filmSet {
+			return chatRefuseUsage(fmt.Errorf("%s re-runs the recording — it continues nothing, so it cannot take %s",
+				chatFlagFilm, chatFlagResume))
+		}
+		if replayTarget != "" {
+			return chatRefuseUsage(fmt.Errorf("%s re-runs a recorded session (%q) and %s continues the most recent one — a replay continues nothing",
+				chatFlagReplay, replayTarget, chatFlagResume))
+		}
+		pick, perr := chatResumeLatestSession()
+		if perr != nil {
+			fmt.Fprintf(os.Stderr, chatErrorPrefix+"%v\n", perr)
+			return chatExitFailed
+		}
+		chatResumeLatestAnnounce(pick)
+		resumeTarget = pick.ID
 	}
 	// `--resume <id>` and the positional seed are the SAME thing asked two
 	// ways: both name the session this run continues and both resolve through
@@ -2917,6 +3088,15 @@ func runChatWithInput(args []string, provided *chatInput) int {
 		if rerr != nil {
 			return chatRefuseUsage(rerr)
 		}
+		// THE OPERATOR'S OWN STATEMENTS TRAVEL TO THE PRODUCER, which is the
+		// defect this line closes (task 01a20aca): `--from-turn N` and
+		// `--max-beats M` were accepted HERE and built into no argv at all, so
+		// every film was turn 1 → the protocol's default however the operator
+		// asked. `--max-beats` already rides beatFlag (with maxBeatsSet for the
+		// "was it stated" question); the turn is handed over on the same value
+		// because it is the same run's request and chatFilmProducerArgv is its
+		// ONE reader.
+		beatFlag.prefixTurns = fromTurn
 		return runChatFilmOut(resolved, replayTarget, gifOut, filmTerminal, beatFlag, wechatFlagStated)
 	}
 	// --film-terminal names the terminal a FILM runs inside and nothing else: with
@@ -3477,6 +3657,15 @@ func runChatWithInput(args []string, provided *chatInput) int {
 	// re-parse of os.Args — what is recorded is what this run actually got.
 	chatRecordResumeOptions(ag, chatRecordableFlags(recordable, inherited))
 	printLogPathsQuiet(ag, !verbose)
+	// THE IMAGE-DRIFT SNAPSHOT IS TAKEN HERE — once, at start, for the reason
+	// internal/tools/image_inode.go measures: this console must be able to say
+	// "the binary on disk was replaced under me" (row 01a22529 — the operator
+	// read an old console's behaviour and concluded the fix had not landed).
+	// The identity (device+inode) has to be captured BEFORE anything can replace
+	// the artifact; taken lazily at the first query it would snapshot the NEW
+	// file and then compare the new file with itself forever. A failure is said
+	// out loud and never stops the run (Rule 15b).
+	armChatImageDrift()
 	// The message boundary's spill target (chat_boundary.go): the same session
 	// directory the banner just named, resolved through chatSessionDir
 	// (lineedit_wire.go) — the SAME function the editor's own paste store is
@@ -3815,6 +4004,14 @@ func runChatWithInput(args []string, provided *chatInput) int {
 	//
 	// A refusal (no sink, an unwritable scratch) STOPS THE RUN: the driver would
 	// otherwise poll a directory nobody writes (Rule 15).
+	// A PRODUCER RUN'S PREFIX IS NOT PHOTOGRAPHED: `--from-turn N` reaches this
+	// process on its own argv (chatFilmProducerArgv), the REPL's walk already
+	// read it into fromTurn, and the beat driver needs the one fact the two
+	// share. It is handed over HERE because this is the moment both are in
+	// scope, and it is the same value the replay driver's own prefix logic uses
+	// (chat_replay.go's fromTurn) — so the turns this run types but does not
+	// film and the turns it types before playing in full are ONE set.
+	beatFlag.prefixTurns = fromTurn
 	beatDriver, berr := startChatReplayBeats(beatFlag, input)
 	if berr != nil {
 		if replay != nil {
@@ -4042,7 +4239,7 @@ func runChatWithInput(args []string, provided *chatInput) int {
 	}
 	if verbose {
 		if input.Mode() == chatInputEditor {
-			fmt.Fprintf(os.Stderr, "[gopi] line editor active — Up/Down recall, Ctrl+A/E, Alt+Enter for a newline; a pasted block stays ONE message.\n")
+			fmt.Fprintf(os.Stderr, "[gopi] line editor active — Up/Down recall, Ctrl+A/E, Enter for a newline, Ctrl+Enter (or Ctrl+O) sends; a pasted block stays ONE message.\n")
 			if input.Answer() != nil {
 				fmt.Fprintf(os.Stderr, "[gopi] scrollback-safe output active — Type / for the command menu (Tab completes, Esc closes).\n")
 			}
@@ -5515,8 +5712,10 @@ func runChatWithInput(args []string, provided *chatInput) int {
 			// this path, and the drops are recorded here rather than left silent
 			// (the lines themselves still live in master's history):
 			//
-			//   * the RETURN is what bug 01a0d513 fixed — one failed turn (the bounded
-			//     ReAct round cap the model alone can trip) ended the whole session —
+			//   * the RETURN is what bug 01a0d513 fixed — one failed turn (then: the
+			//     bounded ReAct round cap the model alone could trip; that cap was
+			//     DELETED 2026-11-30, so the reachable causes today are a silent
+			//     model and a ctx that ended) ended the whole session —
 			//     and the merged tree's own testsuite asserts the new behaviour
 			//     (testsuite/chat_test.go and testsuite/chat_pty_test.go grep
 			//     ``turn failed:``), so this arm continues the loop instead;
@@ -5533,9 +5732,11 @@ func runChatWithInput(args []string, provided *chatInput) int {
 			// goodbye.
 			// A failed turn is a failed TURN, not the end of the session
 			// (bug 01a0d513): this branch was the one place in the loop that
-			// returned on model error, so ONE unlucky turn — most often the
-			// bounded ReAct round cap, which the model alone can trip by
-			// keeping its ReAct loop open — killed the whole process. The
+			// returned on model error, so ONE unlucky turn — most often, in the
+			// incident that produced this arm, the ReAct round cap the model
+			// alone could trip (that cap was DELETED on 2026-11-30, so the cause
+			// named here is history, not a live mechanism) — killed the whole
+			// process. The
 			// operator saw the transcript stop with the input prompt on screen
 			// and nothing else: no bye, no summary, no next `you>`, the shell
 			// prompt back (measured, session bbc4efd8-6bdd-4d6c-aa16-86bae2cecc00
@@ -5560,6 +5761,20 @@ func runChatWithInput(args []string, provided *chatInput) int {
 			ag.OnThinking = prevThinking
 			ag.OnMessageEnd = prevMessageEnd
 			ag.OnUserNotice = nil
+			// DAMAGE CONTROL is NOT a failed turn (record_stop.go). The REPL
+			// deliberately continues after a failed turn (bug 01a0d513, kept
+			// below) — that rule is about a PROVIDER error, where the next turn
+			// can succeed. A record that stopped accepting writes does not come
+			// back: every further turn would be a conversation with no record of
+			// it, which is exactly the "reasoning in the air" the operator
+			// ruled out. So this class leaves through the ONE closeout, naming
+			// its own cause.
+			if agent.IsRecordUnwritable(runErr) {
+				input.WriteNotice(fmt.Sprintf("\n[gopi] stopping this session: %v\n", runErr))
+				chatOnceReportFailure(chatOnceFailureTurn, runErr)
+				return leaveChat(ag, sess, input, sessionStart, iterCount, totalTokens, chatExitFailed,
+					agent.EndCause{Reason: sessionevent.SessionEndReasonRecordUnwritable})
+			}
 			input.WriteNotice(fmt.Sprintf("\n[gopi] turn failed: %v\n", runErr))
 			// A face driving this run sees the FAILED TURN as a class of its own
 			// (chatOnceFailureObserver): the REPL continues by design (bug

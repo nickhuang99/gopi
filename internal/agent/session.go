@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -49,9 +50,16 @@ const sessionLogSyncThreshold = 64 * 1024
 // re-run) each mint a fresh uuid, so multiple <run-uuid>.jsonl files
 // coexist inside the task dir — a run never overwrites an earlier one.
 type SessionLogger struct {
-	file      *os.File
-	buf       *bufio.Writer // event buffer — flushed+fsynced via Sync()
-	buffered  int           // bytes written since the last Sync
+	file     *os.File
+	buf      *bufio.Writer // event buffer — flushed+fsynced via Sync()
+	buffered int           // bytes written since the last Sync
+	// sink is the writer the buffer is REBUILT onto after a failed write. In
+	// production it is the same *os.File as `file`; it is a separate field so
+	// the recovery path is exercised against an injected io.Writer (a test that
+	// has to produce a real ENOSPC would need a full filesystem, which cannot be
+	// made to recover inside a test). nil means "the file", so a zero-value
+	// logger still behaves.
+	sink      io.Writer
 	sessionID string
 	taskID    string // "" for bare sessions; the ledger task_id for task-run children
 	startTime time.Time
@@ -73,7 +81,7 @@ type SessionLogger struct {
 	// executed by the WORKER's executable, and that binary may come from
 	// ANOTHER checkout than the run's ground — measured 2026-10-14 (task
 	// 01a1355d): the worker was `gopi worker` with exe
-	// /home/user/work/GoPi/bin/gopi at revision adafe54b while the run's
+	// /home/user/work/gopi/bin/gopi at revision adafe54b while the run's
 	// ground was a linked worktree whose source that very run was editing. The
 	// two facts are about two code versions, and a report's `Ran:`/`Result:`
 	// lines cannot be pinned to one after the run is gone — unless the run's
@@ -138,7 +146,20 @@ type SessionLogger struct {
 	// it (newSessionLoggerOnFile's two callers); callers that log one event at
 	// a time get the error from the log call itself.
 	err error
-	mu  sync.Mutex
+	// writeFail tracks the SHAPE of a run of failed writes to this record:
+	// when the streak began, how long it is, and whether it has already been
+	// escalated to stderr. It exists because bufio.Writer is STICKY — once a
+	// write fails it returns that same error forever — so without a moment
+	// recorded here the text of a failure could not tell "the disk is full now"
+	// from "the disk was full two hours ago and I am replaying it". Guarded by
+	// mu, like buffered.
+	writeFail writeFailureTracker
+	// stop is the damage-control latch (record_stop.go) shared with the raw
+	// log: at writeAlertStreak consecutive failed writes this record is not
+	// being written at all, and the run must stop rather than reason without
+	// its own evidence. Guarded by its own mutex, taken while mu is held.
+	stop recordStop
+	mu   sync.Mutex
 }
 
 // SessionDir resolves the per-session run directory for a session: given the
@@ -407,6 +428,7 @@ func newSessionLoggerOnFile(f *os.File, path string, model string, sessionID, ti
 
 	sl := &SessionLogger{
 		file:      f,
+		sink:      f,
 		buf:       bufio.NewWriterSize(f, sessionLogSyncThreshold),
 		sessionID: sessionID,
 		taskID:    tid,
@@ -609,11 +631,85 @@ func (sl *SessionLogger) log(event map[string]interface{}) error {
 		return err
 	}
 	n, err := sl.buf.Write(append(data, '\n'))
+	if err != nil {
+		// THE BUFFER IS STICKY, SO IT MUST BE REBUILT HERE (bug 01a24761).
+		// bufio.Writer records its first error and returns it from every later
+		// Write/Flush WITHOUT attempting I/O, so leaving it as it is turns one
+		// transient ENOSPC into a log that never writes again — the measured
+		// case froze session.jsonl and raw.log for five hours while the console
+		// stayed normal. Discarding the buffer makes one failure cost exactly
+		// the line that failed; the next attempt reaches the file again.
+		sl.rebuildBufferLocked()
+		return sl.reportWriteFailureLocked(sessionLogLabel, err)
+	}
 	sl.buffered += n
-	if err == nil && sl.buffered >= sessionLogSyncThreshold {
+	// THE SAME RULE AS THE RAW LOG'S (measured 2026-12-06): a write bufio
+	// ACCEPTED has not reached the file, so it must not clear the failure
+	// streak. syncLocked is the only place that knows bytes landed, and it is
+	// where the recovery is announced. Clearing it here made a permanently
+	// broken record look healthy forever: every failed flush was followed by an
+	// accepted buffer write that reset the count to zero, so the streak could
+	// never reach writeAlertStreak.
+	// ...and while a failure streak is OPEN, "bufio accepted it" is not
+	// evidence the record recovered: the flush is. Forcing it here is what
+	// closes the streak honestly (it is also what prints the recovered line).
+	if sl.buffered >= sessionLogSyncThreshold || sl.writeFail.pending() {
 		err = sl.syncLocked()
 	}
 	return err
+}
+
+// sessionLogLabel names this record channel in every failure/recovery line, so
+// an operator reading stderr can tell which of the two logs is frozen.
+const sessionLogLabel = "session log"
+
+// rawLogLabel is the same discriminant for the other buffered record channel.
+const rawLogLabel = "raw log"
+
+// rebuildBufferLocked discards whatever the buffer holds and gives the logger a
+// fresh writer on the SAME open file — `buf.Reset(f)` is exactly that: it drops
+// the buffered bytes AND the sticky error, so the next Write attempts I/O
+// again. Caller must hold mu.
+//
+// WHAT IS LOST, EXACTLY: the bytes the failed Write had buffered. That is the
+// bound this function buys — one failure costs at most the record being
+// written, never the channel. Its opposite (doing nothing) costs everything
+// after the failure, which is what bufio's sticky error guarantees.
+func (sl *SessionLogger) rebuildBufferLocked() {
+	sink := sl.sink
+	if sink == nil {
+		sink = sl.file
+	}
+	rebuildRecordBuffer(sl.buf, sink)
+	sl.buffered = 0
+}
+
+// reportWriteFailureLocked is the ONE place a failed session-log write becomes
+// an error value, so the text and the escalation rule cannot drift from the raw
+// log's. Caller must hold mu.
+func (sl *SessionLogger) reportWriteFailureLocked(label string, cause error) error {
+	first, streak, alert := sl.writeFail.failed(time.Now())
+	if alert {
+		fmt.Fprintf(os.Stderr, "[gopi] %s: %d CONSECUTIVE failed writes to %s since %s — this record is NOT being written: %v\n",
+			label, streak, sl.path, first.Format(time.RFC3339), cause)
+		// DAMAGE CONTROL (record_stop.go): same latch, same reason as the raw
+		// log's. The session log has one advantage over the raw log — some of
+		// its callers CAN see this error — and it changes nothing here: the
+		// round boundary already discards Sync's return value, so the latch is
+		// what actually stops the run.
+		if err := sl.stop.trip(label, sl.path, first, cause); err != nil {
+			fmt.Fprintln(os.Stderr, recordStopSentence(label, sl.path))
+		}
+	}
+	return failedWrite(label, sl.path, time.Now(), first, streak, cause)
+}
+
+// noteWriteRecoveredLocked closes a failure streak and announces it on stderr,
+// naming the window the record is missing. Caller must hold mu.
+func (sl *SessionLogger) noteWriteRecoveredLocked(label string) {
+	if first, streak, ok := sl.writeFail.recovered(); ok {
+		fmt.Fprintln(os.Stderr, writeRecoveredAlert(label, sl.path, first, streak))
+	}
 }
 
 // Sync flushes the buffer to the file and fsyncs it to disk. Called at each
@@ -633,9 +729,28 @@ func (sl *SessionLogger) syncLocked() error {
 		return nil
 	}
 	if err := sl.buf.Flush(); err != nil {
-		return err
+		// SAME STICKINESS, THE FLUSH LEG: bufio records the Flush error too,
+		// so a logger that kept its writer here would never write again either.
+		sl.rebuildBufferLocked()
+		return sl.reportWriteFailureLocked(sessionLogLabel, err)
 	}
 	sl.buffered = 0
+	sl.noteWriteRecoveredLocked(sessionLogLabel)
+	return sl.fsyncLocked()
+}
+
+// fsyncLocked makes the flushed bytes durable.
+//
+// A logger built around an INJECTED io.Writer has no descriptor to sync (the
+// sink's own durability is the sink's business), and calling Sync on a nil
+// *os.File would manufacture an "invalid argument" that says nothing about the
+// sink written to. Production always has the file, so this branch is reachable
+// only from the recovery arms that inject a writer — and it is stated here
+// rather than inferred by the reader.
+func (sl *SessionLogger) fsyncLocked() error {
+	if sl.file == nil {
+		return nil
+	}
 	return sl.file.Sync()
 }
 

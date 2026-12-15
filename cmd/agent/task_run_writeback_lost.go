@@ -54,6 +54,25 @@ import (
 // documents. Every failure arm goes through here.
 func writebackFailure(taskID, status, resultSummary, reportTo, repo string) {
 	wbErr := writebackOutcome(taskID, status, resultSummary, reportTo, repo)
+	// THE DELIVERY-OWED QUESTION RUNS ON EVERY FAILURE ARM (row 01a22d41 —
+	// 「交付腿只在「正常结束」路径可达」). This is the ONE carrier that reaches them
+	// all: every failure arm in this package routes through here, including the
+	// abnormal-child-exit arm and the synthetic test escape — the two shapes that
+	// produced 113 measured `delivery-owed` rows.
+	//
+	// It runs AFTER the terminal write, because the question is read off the ROW
+	// (its status and its deliverable): before the write the row is still
+	// `in_progress` and the answer is "not a delivery candidate", which would make
+	// this a no-op exactly where it is needed. It runs BEFORE the early return
+	// below — a REFUSED writeback is the strongest case of "this run ended badly",
+	// so the question must not be skipped there.
+	//
+	// The WORK lives in internal/tools (tools.DeliverOwedAfterAbnormalEnd), not
+	// here: this package may not call DeliveryRetryTaskID at all — the cwd-release
+	// gate's recorded retirement turns red on any scanned-tree production caller
+	// (TestGateCwdReleaseDeliveryRetryRetirement). This file keeps the CARRIER;
+	// that one keeps the work. Same re-home the re-drive leg took.
+	tools.DeliverOwedAfterAbnormalEnd(taskAbnormalDeliverSay, taskID, status)
 	if wbErr == nil {
 		return
 	}
@@ -71,6 +90,18 @@ func writebackFailure(taskID, status, resultSummary, reportTo, repo string) {
 	fmt.Fprintf(execRunFacts, "%s\n", loss.Line)
 	if !writebackFailureSameSink(execRunFacts) {
 		fmt.Fprintln(os.Stderr, loss.Line)
+	}
+}
+
+// taskAbnormalDeliverSay prints one line of the delivery-owed leg on both
+// destinations the run's reader may be looking at: the run's facts log (the copy
+// that outlives the session directory) and the spawning stream. The second write
+// is skipped when the two ARE the same writer, so one fact never prints twice on
+// one stream (measured on 2026-10-29 in a live refusal proof).
+func taskAbnormalDeliverSay(line string) {
+	fmt.Fprintln(execRunFacts, line)
+	if !writebackFailureSameSink(execRunFacts) {
+		fmt.Fprintln(os.Stderr, line)
 	}
 }
 

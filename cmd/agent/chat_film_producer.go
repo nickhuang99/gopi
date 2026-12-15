@@ -79,6 +79,22 @@ const (
 	filmProducerGuardShell = "/bin/sh"
 )
 
+// filmProducerAsk is what the OPERATOR stated about the part of the recording
+// this film should hold, as opposed to the guard's own canvas.
+//
+// IT IS A STRUCT BECAUSE EACH FIELD CARRIES A PRESENCE THAT `0` CANNOT SAY
+// (Rule 15a): `--from-turn 1` and "no --from-turn" are different statements with
+// the same zero value, and the producer's argv must carry the word ONLY when it
+// was asked for — an argv that always spells `--max-beats 200` would turn the
+// protocol's own default into this driver's decision, and the operator's silence
+// would look exactly like a request for 200.
+type filmProducerAsk struct {
+	// fromTurn is `--from-turn N`'s value, 0 when it was not stated.
+	fromTurn int
+	// maxBeats is `--max-beats N`'s value, 0 when it was not stated.
+	maxBeats int
+}
+
 // chatFilmProducerArgv is the producer's own command line — ONE definition,
 // referenced by the guard (which writes it into the script) and by the terminal
 // starter (which runs the script), so the argv a run announces and the argv it
@@ -88,8 +104,19 @@ const (
 // The VALUES are arguments rather than closed over, because the canvas is
 // decided after the terminal has mapped: the same function is called twice, at
 // the two costs above.
-func chatFilmProducerArgv(exe, replayTarget, scratchDir string, cols, rows int) []string {
-	return []string{
+//
+// THE ASK TRAVELS, and this is the defect task 01a20aca closed. The driver used
+// to build this argv with the canvas and NOTHING ELSE, so `gopi chat --replay S
+// --film D --from-turn 74 --max-beats 12` accepted both words, printed neither,
+// and filmed turn 1 → 200 (the protocol's own default) — measured in memory
+// #34019/#8048/#8049, and the single most expensive shape a flag can have: not
+// "refused" (which reports) but "accepted and inert" (which does not).
+//
+// The two words go in AFTER the canvas, so the argv a reader is shown still
+// opens with the same three pairs it always did and the operator's own request
+// is the part that VARIES.
+func chatFilmProducerArgv(exe, replayTarget, scratchDir string, cols, rows int, ask filmProducerAsk) []string {
+	argv := []string{
 		exe,
 		CliVerbChat,
 		chatFlagReplay, replayTarget,
@@ -97,7 +124,35 @@ func chatFilmProducerArgv(exe, replayTarget, scratchDir string, cols, rows int) 
 		chatFlagCols, strconv.Itoa(cols),
 		chatFlagRows, strconv.Itoa(rows),
 	}
-} // guardArgv is what the terminal is asked to run: the guard's SCRIPT when one is
+	// A STATEMENT IS FORWARDED, A SILENCE IS NOT — see filmProducerAsk's own
+	// comment for why `0` is the absence and not a value.
+	if ask.maxBeats > 0 {
+		argv = append(argv, chatFlagMaxBeats, strconv.Itoa(ask.maxBeats))
+	}
+	// --from-turn is FORWARDED EVEN AT 1, unlike --max-beats: a stated 1 is not a
+	// meaningful bound on anything (the recording's first turn IS turn 1), but it
+	// is still what the operator said, and the producer's own parser is the place
+	// that decides what a turn number means.
+	if ask.fromTurn > 0 {
+		argv = append(argv, chatFlagFromTurn, strconv.Itoa(ask.fromTurn))
+	}
+	return argv
+} // filmProducerMaxBeats answers "what --max-beats does the operator's own command
+// line state, if any" — 0 when the bound came from the parser's default rather
+// than from a word the caller wrote.
+//
+// IT EXISTS SO THE DEFAULT IS NOT FORWARDED (filmProducerAsk carries the
+// reasoning): the protocol already bounds a run at chatBeatDefaultMaxBeats, and
+// an argv that spelled that number would make this driver the author of a
+// decision the operator never made.
+func filmProducerMaxBeats(beat chatBeatFlag) int {
+	if !beat.maxBeatsSet {
+		return 0
+	}
+	return beat.maxBeats
+}
+
+// guardArgv is what the terminal is asked to run: the guard's SCRIPT when one is
 // armed (the argv is still a value the driver may rewrite), and the argv itself
 // otherwise. It is a function rather than a method call at the call site so the
 // nil guard — the one case the caller has already reported — has ONE home.

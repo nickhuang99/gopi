@@ -1,7 +1,7 @@
 // cli_worker_foreground.go — the FOREGROUND worker's presence, and the control
 // face's honest answer about it.
 //
-// WHY IT EXISTS (bug 01a131c8-0500, measured 2026-10-12 on nick-HP-Laptop):
+// WHY IT EXISTS (bug 01a131c8-0500, measured 2026-10-12 on this host):
 // `gopi worker --stop` printed
 //
 //	gopi worker: no worker daemon is running (no live worker state under …);
@@ -199,12 +199,16 @@ const (
 
 	// workerForegroundStatusFmt renders ONE foreground worker for `--status`:
 	// the pid, the stable TASK FIELD (`task=<id>`, derived from the worker's own
-	// argv — epic worker-status-task-field), its command line, and how it is
-	// stopped. The field is second on the line, in the same position the record
-	// shapes put it, so one grep finds it on every shape.
-	// %s = program name, %d = pid, %s = the task field, %s = command line,
-	// %s = program name again (the stop command), %s = the stop flag.
-	workerForegroundStatusFmt = "%s pid %d: FOREGROUND %s (holds no daemon lock) — %s; `%s %s` signals it"
+	// argv — epic worker-status-task-field), the ELAPSED field (`elapsed=MM:SS`,
+	// `elapsed=HH:MM:SS` or `elapsed=DD-HH:MM:SS` — the process lifetime, same
+	// source and shape as `ps -o etime=`), its command line, and how it is
+	// stopped. The task field is second on the line, in the same position the
+	// record shapes put it, so one grep finds it on every shape; the elapsed
+	// field follows it.
+	// %s = program name, %d = pid, %s = the task field, %s = the elapsed field,
+	// %s = command line, %s = program name again (the stop command), %s = the
+	// stop flag.
+	workerForegroundStatusFmt = "%s pid %d: FOREGROUND %s %s (holds no daemon lock) — %s; `%s %s` signals it"
 
 	// workerForegroundNoCmd is the honest marker for a foreground worker whose
 	// argv could not be read (reused from the status face's own marker so the
@@ -785,7 +789,7 @@ func workerForegroundSignalIfProven(pid int, same bool, force bool) bool {
 // this one, and reports whether the process was actually signalled.
 func workerForegroundSignalDelivered(pid int, force bool) bool {
 	if force {
-		workerSignalPID(pid, syscall.SIGUSR1, "operator ran "+workerProgTopLevel+" "+workerControlStop)
+		workerSignalPID(pid, forceStopSignal(), "operator ran "+workerProgTopLevel+" "+workerControlStop)
 		// SIGTERM as well, exactly as the daemon arm does: a worker binary that
 		// predates the SIGUSR1 handler must not be left running under an
 		// operator who typed --force (its SIGTERM is the graceful stop).

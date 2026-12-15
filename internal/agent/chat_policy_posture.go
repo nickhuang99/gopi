@@ -35,9 +35,12 @@ package agent
 // CHANGES the answer, and it prints WHY — so the next operator retires the old
 // key instead of wondering which of the two knobs won.
 //
-// NOTHING HERE IS WIRED INTO A JUDGEMENT: this function is called at startup to
-// print what the run resolved; no call site consults the posture or the table
-// yet (chat_write_guard.go is untouched).
+// WHAT THE RESOLVED VALUE IS FOR, as of the 2026-12-07 ruling: REPORTING. The
+// frozen pair is still resolved once at startup and still printed, and
+// internal/tools still holds it — but no verdict it could give stops a tool call
+// any more (internal/tools/chat_write_guard.go states that in one place). So this
+// resolver answers "what did this run SAY its posture was", which is a fact about
+// the run a report can quote; it does not answer "may this call run".
 
 import (
 	"encoding/json"

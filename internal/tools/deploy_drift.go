@@ -3,10 +3,10 @@ package tools
 // deploy_drift.go — the measured DISTANCE between the artifact a checkout's bin/
 // carries and the branch that checkout would build from.
 //
-// THE MEASURED CASE (host nick-HP-Laptop, 2026-10-14, epic 01a137cb). A dispatch
+// THE MEASURED CASE (host this host, 2026-10-14, epic 01a137cb). A dispatch
 // seam's guard was correct in the source, wired at the ONE spawn seam, and green
 // for 74 commits — and absent from the artifact the machine actually ran.
-// /usr/local/bin/gopi is a SYMLINK to /home/user/work/GoPi/bin/gopi, so the
+// /usr/local/bin/gopi is a SYMLINK to /home/user/work/gopi/bin/gopi, so the
 // deployed binary IS that checkout's bin/gopi (one file, not two:
 // `sha256sum $(which gopi) <repo>/bin/gopi` printed one digest). `strings` on it
 // found the guard's SIBLING literal once and its own literal zero times — the
@@ -58,7 +58,7 @@ import (
 // written by a push-back pass and pruned by that same pass
 // (gitPushbackPruneMirrors), so on a host that never runs one it freezes and
 // falls further behind on every landing (measured 2026-10-28/29 on host
-// the host: 3 days old, 405 commits and monotonically growing, then 426).
+// this host: 3 days old, 405 commits and monotonically growing, then 426).
 // A ref that no operator action can bring the artifact to follow cannot make
 // the artifact stale; saying it did was the contradiction this file now
 // removes (its own line read "not stale behind it" beside a printed `STALE:`).
@@ -149,10 +149,73 @@ func (r DeployDriftRef) Verdict() string {
 //
 // A SCRATCH ref never votes, whatever its distance: see DeployDriftRefs' doc.
 func (r DeployDriftRef) CountsAsStale() bool {
-	if r.Scratch || r.Reason != "" || r.Follows {
+	if r.Scratch || !r.Measured() || r.Follows {
 		return false
 	}
 	return r.Behind > 0
+}
+
+// Measured reports whether a distance was actually TAKEN for this ref — the
+// OTHER half of the same single criterion CountsAsStale reads, and the one a
+// summary must consult before it may call anything clean.
+//
+// WHY THIS EXISTS, stated as the defect it closes (measured 2026-12-01 with the
+// shipped binary): CountsAsStale() answers false for TWO facts that are
+// mutually exclusive and must never be printed the same way — "measured and
+// clean" and "NOT MEASURED". A summary written on `len(behind) == 0` therefore
+// derived a clean verdict from a population in which nothing had been measured:
+// an artifact built with `-buildvcs=false` attests no revision, all three refs
+// answered `UNMEASURED — the artifact attests no revision, …`, and the line
+// under them read `CURRENT: no measured ref carries a commit this artifact
+// lacks — every ref above is either followed by the artifact or carries nothing
+// it does not already have`.
+//
+// THE REASON FIELD IS THE CRITERION, and it is the SAME field CountsAsStale
+// already reads (Reason == "" is "a measurement exists"): every non-measurement
+// this file can produce — deployDriftRefUnreadableReason,
+// deployDriftArtifactDirtyReason, deployDriftNoRevisionReason,
+// deployDriftDistanceUnreadableReason and deployDriftArtifactReplacedReason —
+// is a stated Reason, so a new reason added later is counted correctly WITHOUT
+// a new branch at the print site. That is the difference between fixing a
+// population and patching one instance of it (Rule 41: the root cause is not
+// "an unhandled Replaced").
+//
+// A SCRATCH ref IS measured: it is counted here and excluded only from VOTING
+// (CountsAsStale). The two exclusions are different questions and folding them
+// together would turn the ordinary "only the frozen push-back mirror exists"
+// report into a non-measurement.
+func (r DeployDriftRef) Measured() bool {
+	return r.Reason == ""
+}
+
+// MeasuredRefs returns the entries this measurement actually produced — one per
+// ref whose distance was taken, scratch entries included. It is what a caller
+// asks to answer "did this report measure anything", so no caller has to
+// re-derive the population from CountsAsStale (Rule 13/14: one decision, read).
+func (d DeployDrift) MeasuredRefs() []DeployDriftRef {
+	out := make([]DeployDriftRef, 0, len(d.Refs))
+	for _, r := range d.Refs {
+		if r.Measured() {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// AnyMeasured reports whether AT LEAST ONE ref's distance was taken — the
+// predicate that separates "the artifact is clean" from "this report measured
+// nothing", and the ONE place that question is answered (DeployDrift.MeasuredRefs
+// and the print site both read it, so they cannot disagree).
+//
+// It deliberately does NOT consult d.Replaced: that field is one REASON a
+// measurement can be absent (the artifact path was replaced under the running
+// process, row 01a22f65), and it is a SUBSET of "no ref was measured" — every
+// replaced report also has Reason on every entry. A summary that asked Replaced
+// first and this question second would still be reasoning about one instance;
+// asking THIS question makes the fourth reason, and every future one, correct by
+// construction.
+func (d DeployDrift) AnyMeasured() bool {
+	return len(d.MeasuredRefs()) > 0
 }
 
 // deployDriftRefIsScratch reports whether ref lives in the push-back lane's
@@ -173,7 +236,7 @@ func deployDriftRefIsScratch(ref string) bool {
 // a report about which refs were read would let the printed list and the
 // measured list disagree (Rules 1/13/14).
 //
-// WHY THIS REF IS MEASURED AT ALL (measured 2026-10-28, host the host): the
+// WHY THIS REF IS MEASURED AT ALL (measured 2026-10-28, host this host): the
 // report used to measure only the local branch and the peer mirror. The
 // deployment gap it exists to surface was 67 commits on refs/heads/master AND
 // 27 on refs/remotes/origin/master — the second number was simply absent from
@@ -202,6 +265,12 @@ type DeployDrift struct {
 	// than being dropped (an absent ref and an unreadable one are different
 	// answers).
 	Refs []DeployDriftRef
+	// Replaced is set when the artifact's PATH no longer reaches the image the
+	// measuring process is executing (unlinked and rewritten under it). Then NO
+	// distance is computed — every ref carries deployDriftArtifactReplacedReason
+	// — and Revision above is the IN-PROCESS stamp, the only measurement that
+	// describes the running binary rather than the disk's.
+	Replaced string
 }
 
 // DeployDriftRef is the artifact's distance from ONE ref.
@@ -260,8 +329,47 @@ func DeployDriftOf(repo string) DeployDrift {
 // run started anywhere else has to be able to measure THAT file rather than the
 // bin/ of whatever directory it happens to stand in.
 func DeployDriftAt(repo, artifact string) DeployDrift {
+	return deployDriftAt(repo, artifact, "")
+}
+
+// deployDriftAt is the ONE body, with the OPTIONAL identity gate the running
+// caller supplies and the offline callers leave empty.
+//
+// replaced is the sentence that says "the file at artifact was REPLACED under the
+// process that is measuring it" ("" = no replacement, or not applicable). It
+// exists because this report has two subjects and they need two different
+// answers about the SAME file:
+//
+//   - DeployDriftAt ("how far is the build in this checkout?") measures a file
+//     from outside. The inode question is meaningless there — nothing is
+//     running it — so it passes "" and the report is unchanged.
+//   - RunningDeployDrift answers "is the gopi on this machine old?" about the
+//     file that is answering it. When that file was unlinked and replaced, the
+//     revision below is NOT the revision of the image in memory (measured
+//     2026-12-01 under a resident dispatcher: the path carried a commit made
+//     three hours AFTER the process started). Reporting distances for it would
+//     measure the disk's build and caption them as the artifact's own — the
+//     exact silent substitution dispatch_self_revision.go now refuses.
+//
+// So the replacement does not just get a footnote: NO distance is computed, a
+// STATED reason rides every ref entry, and the revision field keeps the
+// in-process truth (which is the only measurement that describes the process)
+// instead of the disk's.
+func deployDriftAt(repo, artifact, replaced string) DeployDrift {
 	d := DeployDrift{Repo: strings.TrimSpace(repo), Artifact: strings.TrimSpace(artifact)}
 	if d.Repo == "" || d.Artifact == "" {
+		return d
+	}
+	if replaced != "" {
+		d.Replaced = replaced
+		d.Revision = RunningDeployDriftRevision()
+		for _, ref := range DeployDriftRefs {
+			d.Refs = append(d.Refs, DeployDriftRef{
+				Ref:     ref,
+				Scratch: deployDriftRefIsScratch(ref),
+				Reason:  deployDriftArtifactReplacedReason,
+			})
+		}
 		return d
 	}
 	_, rev, dirty := binaryVersionAt(d.Repo, d.Artifact)
@@ -355,15 +463,25 @@ func (d DeployDrift) Stale() bool {
 }
 
 // VotingRefs returns the entries that are allowed to decide the summary
-// verdict — every measured ref EXCEPT the scratch ones. It exists so the print
+// verdict — every MEASURED ref EXCEPT the scratch ones. It exists so the print
 // site can say WHICH refs the summary spoke about instead of leaving a reader to
 // infer it from a list that mixes both kinds (Rule 15: an unstated exclusion
 // reads as an oversight, and this report is the one place an operator looks to
 // decide whether to rebuild).
+//
+// BOTH conditions are in the predicate, and the doc above is why (measured
+// 2026-12-01 by the PA, after this function's name had drifted from its code): a
+// ref that carries a stated Reason cannot decide anything — its Behind is 0 and
+// CountsAsStale() is false by construction — so admitting it into "the refs
+// allowed to decide" would make the NAME a false claim about a population, and a
+// caller that asked this function "which refs may the verdict speak about" would
+// get an answer WIDER than the verdict. That is the same defect class this whole
+// row exists to close (a sentence naming a population it did not judge), one
+// layer below the printed sentence.
 func (d DeployDrift) VotingRefs() []DeployDriftRef {
 	out := make([]DeployDriftRef, 0, len(d.Refs))
 	for _, r := range d.Refs {
-		if !r.Scratch {
+		if r.Measured() && !r.Scratch {
 			out = append(out, r)
 		}
 	}
@@ -375,7 +493,7 @@ func (d DeployDrift) VotingRefs() []DeployDriftRef {
 // ("is the gopi on this machine old?"), answered about the file that is
 // answering it.
 //
-// WHY THIS IS NOT DeployDriftOf(cwd): measured 2026-10-28 on host the host.
+// WHY THIS IS NOT DeployDriftOf(cwd): measured 2026-10-28 on host this host.
 // /usr/local/bin/gopi is a SYMLINK to /home/user/work/gopi/bin/gopi. Started
 // from a task ground, `gopi version --drift` reported
 // `drift-artifact: /home/user/workspace/<task-id>/bin/gopi` and
@@ -391,12 +509,42 @@ func (d DeployDrift) VotingRefs() []DeployDriftRef {
 // because this package must stay testable against a fixture artifact — and
 // because a probe that silently substituted a different file would be the exact
 // defect this function exists to remove.
+//
+// THE IDENTITY GATE, and why this function is the one that needs it (measured
+// 2026-12-01, row 01a22f65): `self` is a PATH, and after `make build` that path
+// resolves to a file this process is NOT executing — the old inode was unlinked
+// under it. Probing it then measures the DISK's build and captions the answer as
+// "the artifact you are running", which is the substitution this function's own
+// doc calls the defect it exists to remove, one layer down. So the image
+// identity is measured FIRST (SelfImageIdentity — os.SameFile against
+// /proc/self/exe, the SAME comparison dispatch_self_revision.go uses, Rule
+// 13/14), and a replaced artifact produces a STATED non-measurement: the
+// in-process revision is reported as the process's own, every ref entry says
+// why no distance was computed, and no number pretends to describe the file on
+// disk.
 func RunningDeployDrift(repo, self string) DeployDrift {
 	d := DeployDrift{Repo: strings.TrimSpace(repo), Artifact: strings.TrimSpace(self)}
 	if d.Repo == "" || d.Artifact == "" {
 		return d
 	}
-	return DeployDriftAt(d.Repo, d.Artifact)
+	replaced := ""
+	if same, why := SelfImageIdentity(d.Artifact); !same {
+		// A path that is not the image at all (a bare file a caller named, a
+		// binary this process never executed) is NOT a replacement, and saying
+		// so would be a false claim: only the procfs channel can distinguish
+		// them, and when it answers "a different inode" the sentence is the
+		// artifact side's own.
+		replaced = why
+	}
+	return deployDriftAt(d.Repo, d.Artifact, replaced)
+}
+
+// RunningDeployDriftRevision is the revision THIS PROCESS carries in memory —
+// the only revision that describes the running image rather than a file. It is
+// what the report shows when the artifact at the path has been replaced, so the
+// number on the `drift-revision:` line is always the process's own.
+func RunningDeployDriftRevision() string {
+	return selfImageDisplayRevision()
 }
 
 // deployDriftCommitsApart reads BOTH distances between the ref and the
@@ -478,4 +626,10 @@ const (
 	deployDriftArtifactDirtyReason      = "the artifact was built from a dirty tree, so it attests no revision to compare"
 	deployDriftNoRevisionReason         = "the artifact attests no revision, so there is nothing to compare with the ref"
 	deployDriftDistanceUnreadableReason = "the commit distance behind the ref could not be read"
+	// deployDriftArtifactReplacedReason is the reason EVERY ref entry carries
+	// when the artifact's path no longer reaches the image this process is
+	// executing. It is not "unreadable": the file is perfectly readable — it is
+	// somebody else's build, and a distance computed against it would describe
+	// the disk while the reader asked about the running binary (Rule 15).
+	deployDriftArtifactReplacedReason = "the artifact at this path is NOT the image this process is executing (it was replaced under it), so no distance is measured — the revision above is this process's own build stamp"
 )

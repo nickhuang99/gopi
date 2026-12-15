@@ -4,7 +4,7 @@ package tools
 // tree that the settings `repos` table does not declare.
 //
 // WHY THIS EXISTS (measured, row 01a159a9-ecb8-7664-8beb-57438ac4023f, and the
-// rows it repeats): /home/user/work/GoPi (uppercase, a checkout frozen at
+// rows it repeats): /home/user/work/gopi (uppercase, a checkout frozen at
 // 2026-10-18) and /home/user/work/gopi (lowercase, master) both exist on this
 // machine. The settings `repos` table declares a build command for the
 // LOWERCASE path only. `task submit` WITHOUT --repo stamps the process CWD
@@ -12,11 +12,19 @@ package tools
 // uppercase checkout records a path that then sails through the ONE repo
 // check the submit seam performs — `git rev-parse --is-inside-work-tree`
 // (taskRepoVerifiable) — because it really IS a git work tree. The row queues,
-// and dispatch refuses it later and terminally:
+// and the run then delivers the WRONG CHECKOUT's content unbuilt: before the
+// 2026-11-30 operator ruling it refused at dispatch with
 //
-//	clone channel: repo "/home/user/work/GoPi" declares no build command in
-//	settings repos → /home/user/work/GoPi.build — refusing to push a workspace
+//	clone channel: repo "/home/user/work/gopi" declares no build command in
+//	settings repos → /home/user/work/gopi.build — refusing to push a workspace
 //	that was never built
+//
+// and that refusal is the one thing this warning must NOT claim any more: an
+// undeclared build now means "no build step", so the row RUNS and its code is
+// delivered exactly as written. The consequence the submitter is warned about
+// is therefore "delivered unbuilt", not "refused" (see
+// TaskSubmitRepoUndeclaredChannelUnbuilt, which quotes
+// devworkspace.BuildNotDeclaredRecord rather than re-typing the sentence).
 //
 // TWO CHECKS, TWO DIFFERENT QUESTIONS, NEVER CROSSED: "is this a work tree"
 // (git) and "does this repository declare a build contract" (settings). Both
@@ -57,24 +65,38 @@ import (
 	"strings"
 
 	"github.com/nickhuang99/gopi/internal/config"
+	"github.com/nickhuang99/gopi/internal/devworkspace"
 )
 
 // TaskSubmitRepoUndeclaredWarningFmt is the ONE spelling of "this repo is not
 // in the settings repos table" (Rules 1/13 — the template has a single
 // definition site and a single renderer). The %q slots take, in order: the
-// repo path, the settings table key, the comma-joined DECLARED repo list, the
-// repo path again, the table key again, and the channel sentence.
-const TaskSubmitRepoUndeclaredWarningFmt = "warning: repo %q is not a key of the settings %q table, so no build command is declared for it — the git check above passed only because the path IS a work tree, which says nothing about its build contract. %s Declared repos: %s. Declare this path's %q entry, or submit against a repo that is already declared (see CONFIG.md)."
+// repo path, the settings table key, the channel sentence, the comma-joined
+// DECLARED repo list, and the table key again.
+//
+// WORDING SHARPENED 2026-11-30 (the ruling that made an undeclared build a
+// legitimate skip): the warning used to be able to lean on "the channel will
+// refuse it", and that crutch is gone — so it now states the real consequence in
+// its own voice: the row will be DELIVERED UNBUILT.
+const TaskSubmitRepoUndeclaredWarningFmt = "warning: repo %q is not a key of the settings %q table, so no build command is declared for it — the repo check above passed, which says nothing about its build contract (a local work tree and a remote delivery point are both accepted here), and an undeclared build means NO BUILD RUNS: your code is delivered exactly as written, uncompiled and untested. %s Declared repos: %s. Declare this path's %q entry, or submit against a repo that is already declared (see CONFIG.md)."
 
-// TaskSubmitRepoUndeclaredChannelRefuses is the channel sentence when the
-// CLONE CHANNEL IS ON: the exact refusal this row will meet at dispatch,
-// quoted from resolveCloneChannelBuild so the submitter can grep for it.
-const TaskSubmitRepoUndeclaredChannelRefuses = "dev_repo is set, so this row's run takes the clone channel, which refuses it: clone channel: repo %q declares no build command in settings %s → %q.build — refusing to push a workspace that was never built."
+// TaskSubmitRepoUndeclaredChannelUnbuilt is the channel sentence when the
+// CLONE CHANNEL IS ON.
+//
+// IT NO LONGER SAYS "REFUSES" (operator ruling, 2026-11-30: "what the
+// configuration does not mention runs by its default"). An undeclared build used
+// to fail the row at dispatch; it is now a legitimate "this project has no build
+// step" — the delivery proceeds and RECORDS that it ran no build. So the warning
+// still has to be worth printing (the submitter should know the run will not
+// compile their code) but its consequence is a recorded skip, not a dead row. The
+// channel sentence itself is quoted from devworkspace.BuildNotDeclaredRecord —
+// the ONE spelling — so this warning cannot drift from what the run will say.
+const TaskSubmitRepoUndeclaredChannelUnbuilt = "dev_repo is set, so this row's run takes the clone channel, which will deliver it WITHOUT BUILDING ANYTHING: " + devworkspace.BuildNotDeclaredRecord + " (nothing is discovered or guessed — declare the command in settings %s → %q.build if this repository really has a build step)."
 
 // TaskSubmitRepoUndeclaredChannelWaits is the channel sentence when the clone
 // channel is OFF: today's run would work (the worktree channel asks for no
 // build contract), and the warning says so rather than crying wolf.
-const TaskSubmitRepoUndeclaredChannelWaits = "dev_repo is empty, so the worktree channel is in force today and this row would still run — the refusal arrives the day the clone channel is switched on."
+const TaskSubmitRepoUndeclaredChannelWaits = "dev_repo is empty, so the worktree channel is in force today and this row would still run — the no-build delivery arrives the day the clone channel is switched on."
 
 // taskSubmitRepoUndeclaredSep joins the declared repo list. A named separator
 // keeps the render in one place (Rule 1) and matches the ledger's own
@@ -129,10 +151,10 @@ func taskSubmitRepoUndeclaredWarningFor(repo string, declared []string, cloneCha
 			return ""
 		}
 	}
-	channel := fmt.Sprintf(TaskSubmitRepoUndeclaredChannelWaits)
+	channel := TaskSubmitRepoUndeclaredChannelWaits
 	if cloneChannelOn {
-		channel = fmt.Sprintf(TaskSubmitRepoUndeclaredChannelRefuses,
-			repo, config.ReposSettingsKey, repo)
+		channel = fmt.Sprintf(TaskSubmitRepoUndeclaredChannelUnbuilt,
+			config.ReposSettingsKey, repo)
 	}
 	list := taskSubmitRepoUndeclaredNone
 	if len(declared) > 0 {

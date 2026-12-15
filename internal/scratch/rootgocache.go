@@ -27,7 +27,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"syscall"
 )
 
 const (
@@ -116,17 +115,22 @@ func AssertGoCacheOffRootFS(root string) error {
 //
 // An unreadable path is reported as an error, never guessed (Rule 15).
 func MemoryFilesystem(path string) (bool, string, error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
+	// The statfs binding is a per-platform primitive (tmproot_statfs_{linux,
+	// darwin,other}.go). On a target with no binding it returns the NAMED
+	// refusal, which this function forwards verbatim as its error — an
+	// unmeasurable host is reported, never classified as "block-backed"
+	// (Rule 15: "I could not look" and "nothing is there" must not read alike).
+	f, err := statfsAt(path)
+	if err != nil {
 		return false, fmt.Sprintf("statfs(%s) failed: %v", path, err), err
 	}
-	switch uint64(st.Type) {
+	switch uint64(uint32(f.fsType)) {
 	case tmpfsMagic:
 		return true, "tmpfs (memory filesystem)", nil
 	case ramfsMagic:
 		return true, "ramfs (memory filesystem)", nil
 	}
-	return false, fmt.Sprintf("block-backed filesystem type 0x%x", uint64(st.Type)), nil
+	return false, fmt.Sprintf("block-backed filesystem type 0x%x", uint64(uint32(f.fsType))), nil
 }
 
 // tmpfsMagic / ramfsMagic are the Linux statfs magic numbers of the two memory

@@ -1855,7 +1855,7 @@ func workerControlForceOne(st workerStateFile) bool {
 	if err := workerRequestForceFile(dir, pid); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", workerProgTopLevel, err)
 	}
-	workerSignalPID(pid, syscall.SIGUSR1, "operator ran "+workerProgTopLevel+" "+workerControlForce)
+	workerSignalPID(pid, forceStopSignal(), "operator ran "+workerProgTopLevel+" "+workerControlForce)
 	// SIGTERM as well: a worker binary that predates this epic has no SIGUSR1
 	// handler, and an operator who typed --force must not be left with a process
 	// that ignored the request. (That old binary's SIGTERM is a graceful stop,
@@ -1873,7 +1873,7 @@ func workerControlForceOne(st workerStateFile) bool {
 func workerSignalPID(pid int, sig syscall.Signal, reason string) {
 	// A signal to a pid that is already gone is not an event: record nothing
 	// (an intent line for a dead process would be a false record).
-	if err := syscall.Kill(pid, 0); err != nil {
+	if err := probePID(pid); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
 			return
 		}
@@ -1884,7 +1884,7 @@ func workerSignalPID(pid int, sig syscall.Signal, reason string) {
 		// and the signal, and the exit code is decided by the worker).
 		fmt.Fprintf(os.Stderr, "%s: note — the forensic intent record could not be filed (%v); the stop itself is unaffected and proceeds\n", workerProgTopLevel, err)
 	}
-	if err := syscall.Kill(pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
+	if err := killPID(pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
 		fmt.Fprintf(os.Stderr, "%s: could not signal pid %d with %v: %v (the request file is still in place — the worker reads it at its next claim boundary)\n",
 			workerProgTopLevel, pid, sig, err)
 	}
@@ -2108,7 +2108,7 @@ func acquireWorkerLock() (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := lockFileTry(f); err != nil {
 		f.Close() //stylegate:ignore close of the lock we could not take; releasing it is the point of the refusal
 		return nil, fmt.Errorf(workerLockRefusal, path, serveLockHolder(f))
 	}
@@ -2774,7 +2774,7 @@ func workerClearStopRequestFor(dir string, pid int) {
 // things (Rule 2).
 //
 // WHY THE ANCHOR IS THE RECEIPT'S OWN req_ts AND NOT THE FILE'S MTIME (measured
-// 2026-10-16 on the host): the first shape compared the receipt file's mtime
+// 2026-10-16 on this host): the first shape compared the receipt file's mtime
 // against the instant the poll was armed, and on this filesystem mtime is
 // TRUNCATED to a granularity coarser than time.Now() — a file created 1.6ms
 // AFTER the reading still carried an mtime BEFORE it, so a legitimate receipt
@@ -3029,7 +3029,7 @@ func (c workerDaemonCtx) consumeDrainRequests() {
 	}
 	if workerFileStopRequested(c.dir, c.pid) {
 		// FRESHNESS, AND WHY IT IS NOT AN OPTIMISATION (measured 2026-10-15,
-		// host the host). consumeDrainRequests is called from THREE places: the
+		// host this host). consumeDrainRequests is called from THREE places: the
 		// loop's claim boundary, the ticker watcher, and — decisively — the
 		// forwarder ITSELF, as its first act (forwardWorkerStopDuringRound).
 		// With the wake-up unconditional, that was a self-re-arming loop: the
@@ -3193,7 +3193,7 @@ func workerRequestCtxFor(pid int) workerDaemonCtx {
 // including SIGUSR1, so the signal is not "unhandled" and the escalation is
 // decided by the same one flag every other exit path reads.
 func workerForceSignalRequested(sig os.Signal) bool {
-	return sig == syscall.SIGUSR1
+	return sig == forceStopSignal()
 }
 
 // --- the read-only status face -------------------------------------------

@@ -2,8 +2,6 @@ package lineedit
 
 import (
 	"encoding/binary"
-
-	"golang.org/x/sys/unix"
 )
 
 // winsizeBytes is the wire size of a TIOCGWINSZ reply (4 × uint16).
@@ -42,11 +40,11 @@ func ParseWinSize(b []byte) winSize {
 // would be a second copy of this request that drifts the moment either side
 // changes.
 func TerminalCols(fd int) int {
-	ws, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)
+	ws, err := getWinsize(fd)
 	if err != nil {
 		return 0
 	}
-	return int(ws.Col)
+	return int(ws.Cols)
 }
 
 // TerminalRows reports fd's height in rows, read through the SAME TIOCGWINSZ
@@ -63,9 +61,9 @@ func TerminalCols(fd int) int {
 // question, and `TerminalCols` staying a one-number answer is what keeps the
 // wrap path's call sites readable.
 func TerminalRows(fd int) int {
-	ws, err := unix.IoctlGetWinsize(fd, unix.TIOCGWINSZ)
+	ws, err := getWinsize(fd)
 	if err != nil {
 		return 0
 	}
-	return int(ws.Row)
+	return int(ws.Rows)
 }

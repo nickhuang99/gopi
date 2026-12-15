@@ -112,6 +112,22 @@ func HTTPDetailIndex(rounds []HTTPRound, round int) int {
 	return selectIndex(len(rounds), round)
 }
 
+// HTTPRoundIndexResolved resolves a round selector against a round COUNT and
+// REJECTS one that names no round (ok=false) instead of clamping. It is the
+// range-checked form of HTTPDetailIndex, and the arithmetic underneath is still
+// selectIndex, so "what does -2 mean" has ONE answer in this package.
+//
+// The accepted set is the selectors' own: a positive round within 1..total, and a
+// zero/negative one within -total..0 (0 and -1 are the last round). Everything
+// outside it — round 7 of 5, or -7 of 5 — names nothing, and a caller must say so
+// rather than print a neighbour's bytes (Rule 15).
+func HTTPRoundIndexResolved(total, round int) (idx int, ok bool) {
+	if total == 0 || round > total || round < -total {
+		return 0, false
+	}
+	return selectIndex(total, round), true
+}
+
 // selectIndex is the ONE place the from-the-end counting rule and its clamp
 // live, expressed over a list LENGTH so it serves every list a round selector
 // can address (raw rounds, session iterations) instead of only []HTTPRound
@@ -162,19 +178,43 @@ func orDash(s string) string {
 // them (markers and payload lines, byte-exact modulo the trailing per-line
 // newline stripped by the scanner, then re-added). A best-effort copy of the
 // round's payload region: parse already validated the file once.
-func readRawLogLineSpan(path string, first, last int) ([]string, error) {
+//
+// THE BYTE BUDGET IS SPENT INSIDE THE SCAN LOOP, and that is the whole point of
+// this signature. Accumulating the span and trimming it afterwards cost peak RSS
+// proportional to the SPAN, not to the view: `--lines A-` asks for [A, EOF], so on
+// a multi-GB raw log the old shape appended every line of the file to a []string
+// and only then let the caller drop all but maxRawViewBytes (measured: 9.28 GB RSS
+// on a 4.97 GB log — 77% of the 12 GiB ulimit -v, i.e. one slightly larger log from
+// an OOM kill). Now the scan STOPS at the budget and reports truncated, so a view
+// costs the cap whatever the file weighs, and both span shapes (A-B and A-) ride
+// the same bounded path — the open end is not a special case, it is `last` being
+// rawLineSpanOpenEnd.
+//
+// Truncation means "the budget stopped the scan", never "the span ended early":
+// a span that ends at `last` or at EOF within budget reports false.
+func readRawLogLineSpan(path string, first, last, budget int) (lines []string, truncated bool, err error) {
 	if last < first {
-		return nil, fmt.Errorf("empty line span %d..%d", first, last)
+		return nil, false, fmt.Errorf("empty line span %d..%d", first, last)
 	}
 	format, err := rawlogfmt.Detect(path)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	sc, err := rawlogfmt.OpenLineScanner(path, format)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	var lines []string
+	return boundedRawLineScan(sc, first, last, budget)
+}
+
+// boundedRawLineScan is the budgeted walk itself, over an ALREADY-OPEN scanner: it
+// is where the byte budget is spent (see readRawLogLineSpan for why the spending
+// moved here), and it is separate from the path-opening half so the budget can be
+// measured with a COUNTING reader — the instrument that proves the scan stops
+// early instead of reading the file and trimming the result.
+func boundedRawLineScan(sc *rawlogfmt.LineScanner, first, last, budget int) (lines []string, truncated bool, err error) {
+	var out []string
+	total := 0
 	lineNo := 0
 	for sc.Scan() {
 		lineNo++
@@ -184,10 +224,23 @@ func readRawLogLineSpan(path string, first, last int) ([]string, error) {
 		if lineNo < first {
 			continue
 		}
-		lines = append(lines, sc.Text())
+		l := sc.Text()
+		need := len(l) + rawViewNewlineBytes // the re-added newline
+		if total+need > budget {
+			// This line does not fit whole. Emit what fits — a rune-safe prefix
+			// of the line when part of it still fits, nothing when the budget was
+			// reached exactly at its start — and report the cut.
+			if remaining := budget - total; remaining > 1 {
+				head, _ := capRuneSafe(l, remaining-1)
+				return append(out, head), true, nil
+			}
+			return out, true, nil
+		}
+		total += need
+		out = append(out, l)
 	}
 	if err := sc.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return lines, nil
+	return out, false, nil
 }

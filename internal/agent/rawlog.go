@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -105,7 +106,21 @@ type RawLogger struct {
 	file     *os.File
 	buf      *bufio.Writer // chunk buffer — flushed+fsynced via Sync()
 	buffered int           // bytes written since the last Sync
-	path     string
+	// sink is the writer the buffer is rebuilt onto after a failed write — the
+	// same *os.File as `file` in production, a separate field so the recovery
+	// path can be exercised against an injected io.Writer. nil means "the file".
+	sink io.Writer
+	// writeFail is the session log's own tracker, for the session log's own
+	// reason: bufio.Writer is sticky, so a failure streak needs a first moment
+	// recorded here or the error text cannot distinguish "failing now" from
+	// "replaying a failure from hours ago" (bug 01a24761). Guarded by mu.
+	writeFail writeFailureTracker
+	// stop is the damage-control latch (record_stop.go): once this channel's
+	// failure streak means "the raw log is not being written", the latch trips
+	// and the run's round boundary ends it. The callback has no error return, so
+	// this latch is the only way a failed write can stop anything.
+	stop recordStop
+	path string
 	// format is the on-disk framing THIS file writes (rawlogfmt.Format). It is
 	// decided ONCE, when the file is opened, and never changes: a raw log is
 	// created by one run and appended to by later runs of the same row, and a file
@@ -322,7 +337,7 @@ func newRawLoggerInTaskRunDir(dir string, id RunIdentity) (*RawLogger, error) {
 	} else {
 		writeRawLogResumeHeader(f, path, RunIdentity{SessionID: runID, ResumedFrom: rawLogResumeSource(id)})
 	}
-	return &RawLogger{file: f, buf: bufio.NewWriterSize(f, rawLogSyncThreshold), path: path, format: format}, nil
+	return &RawLogger{file: f, sink: f, buf: bufio.NewWriterSize(f, rawLogSyncThreshold), path: path, format: format}, nil
 }
 
 // openRawLoggerAppending opens an EXISTING raw log and appends to it — the one
@@ -351,7 +366,7 @@ func openRawLoggerAppending(path string, id RunIdentity) (*RawLogger, error) {
 		return nil, ferr
 	}
 	writeRawLogResumeHeader(f, path, id)
-	return &RawLogger{file: f, buf: bufio.NewWriterSize(f, rawLogSyncThreshold), path: path, format: format}, nil
+	return &RawLogger{file: f, sink: f, buf: bufio.NewWriterSize(f, rawLogSyncThreshold), path: path, format: format}, nil
 }
 
 // writeRawLogResumeHeader appends the resume witness to a raw log this run
@@ -438,7 +453,7 @@ func newRawLoggerInDir(dir, runUUID string) (*RawLogger, error) {
 		_ = f.Close() //stylegate:ignore the handle is abandoned because the framing could not be decided; that error is returned
 		return nil, ferr
 	}
-	rl := &RawLogger{file: f, buf: bufio.NewWriterSize(f, rawLogSyncThreshold), path: path, format: format}
+	rl := &RawLogger{file: f, sink: f, buf: bufio.NewWriterSize(f, rawLogSyncThreshold), path: path, format: format}
 	// THE HEADER IS ALREADY ON DISK (writeRawLogHeader writes straight to the
 	// file), so the framing detector above sees a header-only file and answers
 	// "this run decides" — which it does. Nothing else has to be re-decided.
@@ -557,10 +572,53 @@ func (rl *RawLogger) syncLocked() error {
 		return nil
 	}
 	if err := rl.buf.Flush(); err != nil {
-		return err
+		return rl.reportWriteFailureLocked(err)
 	}
 	rl.buffered = 0
+	rl.noteWriteRecoveredLocked()
+	if rl.file == nil {
+		// An injected sink (the recovery arms): nothing here owns a descriptor,
+		// and fsyncing a nil *os.File would report "invalid argument" about a
+		// file that does not exist rather than about the sink. See the session
+		// log's fsyncLocked for the same statement.
+		return nil
+	}
 	return rl.file.Sync()
+}
+
+// reportWriteFailureLocked is the raw log's half of the ONE recovery rule
+// (bug 01a24761): rebuild the buffer so the channel survives, accumulate the
+// streak so a persistent failure escalates to stderr, and return an error whose
+// text says whether THIS attempt failed or this is the Nth replay. Caller must
+// hold mu.
+func (rl *RawLogger) reportWriteFailureLocked(cause error) error {
+	sink := rl.sink
+	if sink == nil {
+		sink = rl.file
+	}
+	rebuildRecordBuffer(rl.buf, sink)
+	rl.buffered = 0
+	first, streak, alert := rl.writeFail.failed(time.Now())
+	if alert {
+		fmt.Fprintf(os.Stderr, "[gopi] %s: %d CONSECUTIVE failed writes to %s since %s — this record is NOT being written: %v\n",
+			rawLogLabel, streak, rl.path, first.Format(time.RFC3339), cause)
+		// DAMAGE CONTROL (record_stop.go): the streak is now long enough to mean
+		// "not being written", so the run must not go on reasoning with no
+		// record of it. This latch is the ONLY channel the raw log has — LogFunc
+		// returns no error — and the round boundary is what reads it.
+		if err := rl.stop.trip(rawLogLabel, rl.path, first, cause); err != nil {
+			fmt.Fprintln(os.Stderr, recordStopSentence(rawLogLabel, rl.path))
+		}
+	}
+	return failedWrite(rawLogLabel, rl.path, time.Now(), first, streak, cause)
+}
+
+// noteWriteRecoveredLocked announces the end of a failure streak, naming the
+// window the raw log is missing. Caller must hold mu.
+func (rl *RawLogger) noteWriteRecoveredLocked() {
+	if first, streak, ok := rl.writeFail.recovered(); ok {
+		fmt.Fprintln(os.Stderr, writeRecoveredAlert(rawLogLabel, rl.path, first, streak))
+	}
 }
 
 // Close flushes any buffered bytes, fsyncs, and closes the raw log file.
@@ -606,8 +664,30 @@ func (rl *RawLogger) LogFunc() func(tag, annotation string, payload []byte) {
 		rl.mu.Lock()
 		defer rl.mu.Unlock()
 		n, werr := rl.buf.Write(record)
+		if werr != nil {
+			// THE CALLBACK CANNOT RETURN AN ERROR, so the escalation rule is the
+			// only thing that keeps a failed raw-log write from being invisible:
+			// the tracker prints on the writeAlertStreak-th consecutive failure.
+			// The buffer is rebuilt so the NEXT record reaches the file (bug
+			// 01a24761: without this the raw log stayed frozen for seven hours).
+			_ = rl.reportWriteFailureLocked(werr) //stylegate:ignore the callback's signature has no error return; reportWriteFailureLocked already escalated the streak to stderr, which is this channel's reporting surface
+			return
+		}
 		rl.buffered += n
-		if werr == nil && rl.buffered >= rawLogSyncThreshold {
+		// A SUCCESSFUL BUFFER WRITE IS NOT A SUCCESSFUL WRITE (measured
+		// 2026-12-06). This line used to call noteWriteRecoveredLocked() here,
+		// and that cleared the failure streak on the strength of a write that
+		// never touched the file: bufio accepted the bytes, the flush that
+		// carries them to disk happened later (or at Sync), and when IT failed
+		// the streak restarted from 1 on the next accepted record. The result
+		// was a channel that could be permanently full — 131072 bytes, the
+		// kernel's own RLIMIT_FSIZE ceiling, measured on a real `gopi chat` —
+		// while the streak never reached writeAlertStreak and NOT ONE line was
+		// printed. The recovery is announced by syncLocked, which is the only
+		// place that knows bytes actually reached the file — and while a streak
+		// is OPEN this record must PROVE recovery, not assume it: a flush that
+		// succeeds is the proof, and it is what prints the recovered line.
+		if rl.buffered >= rawLogSyncThreshold || rl.writeFail.pending() {
 			rl.syncLocked()
 		}
 	}

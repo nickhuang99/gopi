@@ -773,6 +773,19 @@ type TaskProcessStatus struct {
 	RunLockWhy   string `json:"run_lock_why,omitempty"`
 	RunLockPath  string `json:"run_lock_path,omitempty"`
 
+	// RunLockPidNote is the SIDE EVIDENCE about RunLockPid — whether a process
+	// with that pid exists — rendered through runlock's ONE sentence
+	// (LiveHolder.CreatorNote). It is NOT the verdict and never replaces the
+	// state above (bug epic 01a22eb8).
+	//
+	// WHY IT IS A SEPARATE FIELD: a held flock whose /proc/locks row names a pid
+	// that no longer exists is a MEASURED shape, not a paradox — `fork` inherits
+	// the open description the flock lives on, so a child keeps the directory
+	// held under its creator's name after the creator exits. Reported as one
+	// sentence next to the state, a reader learns two facts; folded into the
+	// state line, the dead pid would look like the reason the lock is held.
+	RunLockPidNote string `json:"run_lock_pid_note,omitempty"`
+
 	// LockStamp is the lock file's CONTENT as the last holder wrote it, rendered
 	// as DIAGNOSIS and labelled as such at the render site. It is evidence about
 	// who held the directory ONCE, never evidence that anything holds it now.
@@ -905,6 +918,7 @@ func taskProcessStatusRunDirAxes(t *Task, st *TaskProcessStatus) {
 	st.RunLockState = live.State
 	st.RunLockPid = live.Pid
 	st.RunLockWhy = live.Why
+	st.RunLockPidNote = live.CreatorNote()
 	st.LockStamp = runlock.StampOf(path)
 }
 
@@ -1222,7 +1236,7 @@ const taskProcessStateNotApplicable = "n/a"
 // no verdict this build reports is weaker than what the ledger said before.
 //
 // THE HOST IS PART OF THE IDENTITY (and this is the arm that was missing). A
-// pid is a number in ONE kernel's namespace: `nick-HP:4242` and this host's
+// pid is a number in ONE kernel's namespace: `this host:4242` and this host's
 // 4242 are unrelated processes, so every /proc reading of a foreign stamp is a
 // reading of a STRANGER — it can say "running" about a pid that happens to be
 // alive here (a false double-run refusal) or "dead" about a run that is very
@@ -1279,6 +1293,33 @@ func taskHolderVerdictFor(t *Task, pid int) (string, taskJudgedPidReading) {
 		// live process this host cannot tie to the work either.
 		v := taskIdentityVerdict(t.ProcPid, taskRecordedProcIdentity(t))
 		if v.State != TaskProcessStateRunning {
+			// THE EXCEPTION, and it is a MEASUREMENT rather than a relaxation
+			// (bug epic 01a248ec, measured on row 01a2484c 2026-12-06): when the
+			// stamp's pid is ALSO provably gone, the two half-evidences are no
+			// longer half — every process this row records has been measured off
+			// the machine, so `unknown` would be withholding an answer both
+			// probes gave. The epic's own defect was exactly that split: the
+			// `holder:` line (taskHolderGoneProof) rendered "holder dead" while
+			// this ladder said "unknown", and the resume gate refused on the
+			// second word. One row, two verdicts on one fact is what Rule 14
+			// forbids; the conservative arm above stays for the shape its own
+			// sentence describes (a stamp naming a pid this host MEASURES ALIVE),
+			// and only the provably-dead stamp takes this one.
+			//
+			// THE EVIDENCE CHAIN IS NOT RE-IMPLEMENTED HERE: taskHolderGoneProof
+			// (taskholder_gone.go) is the ONE predicate answering "has every
+			// process this row records been measured off this machine" — it asks
+			// the identity ladder for ① and vetoes on a MEASURABLY LIVE claim
+			// stamp for ②. Asking it here is what makes the `holder:` marker and
+			// the `verdict:` line unable to disagree (the exact split this epic
+			// was filed on), and it adds no second probe (Rule 14).
+			if deadPid, proof := taskHolderGoneProof(t); proof != "" {
+				return taskHolderProofState(proof), taskJudgedPidReading{
+					Pid:  deadPid,
+					Role: taskJudgedPidRoleRecordedExecutor,
+					Why:  fmt.Sprintf(taskJudgedPidAllRecordsGoneFmt, pid, v.Reason),
+				}
+			}
 			return TaskProcessStateUnknown, taskJudgedPidReading{}
 		}
 		return TaskProcessStateRunning, taskJudgedPidReading{
@@ -1307,6 +1348,14 @@ const (
 // the recorded executor.
 const taskJudgedPidDifferingWhyFmt = "the claim stamp names pid %d — a differing pid is not by itself " +
 	"unjudgeable, so the row's RECORDED executor was measured on its own identity: %s"
+
+// taskJudgedPidAllRecordsGoneFmt is the sentence printed when the verdict moved
+// from `unknown` to a DEATH because the claim stamp's pid was ALSO measured off
+// this machine (bug epic 01a248ec). Same two verbs as the sentence above — the
+// stamp's pid and the ladder's line for the recorded executor — because it is
+// the same measurement reaching a definite answer instead of abstaining.
+const taskJudgedPidAllRecordsGoneFmt = "the claim stamp names pid %d, and BOTH records were measured: " +
+	"the stamp's pid is provably gone too, so no process this row names is alive here — %s"
 
 // taskJudgedPidReading is the answer to "which pid did this verdict measure, and
 // why that one": Pid == 0 means the verdict rests on nothing measurable (the
@@ -1858,7 +1907,17 @@ func TaskProcessStatusReport(st *TaskProcessStatus) string {
 	if st.RunLockState != "" {
 		switch st.RunLockState {
 		case runlock.LockStateHeld:
-			fmt.Fprintf(&b, "%s%s — held by pid %d (%s)\n", taskStatusRunLockLabel, st.RunLockState, st.RunLockPid, st.RunLockPath)
+			// THE STATE IS THE VERDICT, THE PID IS EVIDENCE (bug epic 01a22eb8).
+			// The old line was `held by pid %d`, which read as "that process is
+			// executing this row" — and the pid can be gone while the lock is
+			// still held (an inherited descriptor; measured). The two facts are
+			// now two sentences: what the kernel holds, then what the pid it
+			// names actually is.
+			fmt.Fprintf(&b, "%s%s — the kernel holds a FLOCK on this row's run directory, so a process is holding it now (%s)\n",
+				taskStatusRunLockLabel, st.RunLockState, st.RunLockPath)
+			if st.RunLockPidNote != "" {
+				fmt.Fprintf(&b, "%s%s\n", taskStatusLockPidNoteLabel, st.RunLockPidNote)
+			}
 		default:
 			fmt.Fprintf(&b, "%s%s — %s (%s)\n", taskStatusRunLockLabel, st.RunLockState, st.RunLockWhy, st.RunLockPath)
 		}

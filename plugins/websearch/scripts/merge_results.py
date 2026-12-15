@@ -23,7 +23,9 @@ Usage:
   {"status":"ok|empty","method":"merged","query":"...","elapsed_ms":N,"count":N,
    "inputs":[{"method","status","count"},...],
    "results":[{"title","url","snippet","source","sources","score", ...方法透传字段}]}
-  source = 首个命中该结果的来源；sources = 所有命中的来源列表；
+  source = 代表该结果的来源（决定它的 title/url 等字段与 method_weight）；
+           sources = 所有报告过它的来源列表（按到达顺序，生成类方法也在内）；
+           n_sources = 其中真检索方法的个数（见下），决定一致性加分；
   score = 排序分（见 score_result）。
 
 去重规则（is_duplicate）：
@@ -32,12 +34,22 @@ Usage:
   2) domain 相同 且 title 归一化后相等或 difflib 相似度 >= threshold（默认 0.85）
 
 排序（score_result，保留各方法原始顺序权重）：
-  score = method_weight*10 - rank*0.5 + min(matched_tokens,3)*2.0 + (n_sources-1)*1.5
+  score = method_weight*10 - rank*0.5 + min(matched_tokens,3)*2.0 + max(n_sources-1,0)*1.5
   - method_weight：bing/google=1.0, arxiv=0.8, deepseek=0.6（--weights 可覆盖）
   - rank：该方法内原始位置（越靠前分越高）——保留方法内原始顺序
   - matched_tokens：query 分词中出现在 title（deepseek 无 title 用 text）里的个数
-  - n_sources：跨方法命中次数（多方法一致 = 更可信，加分）
+  - n_sources：**真检索方法**的跨方法命中次数（多源一致 = 更可信，加分）。
+    生成类方法（GENERATIVE_METHODS —— 返回的是模型写的一段答案，不是对索引的
+    检索结果）照常参与去重、排序并出现在输出里，`source`/`sources` 如实标注
+    归属，但**不计数**：一条没有任何检索印证的生成断言，不能因为"另一个生成物
+    说了差不多的话"就被读成多源交叉验证（那正是本脚本修过的缺陷 ——
+    n_sources 把 deepseek 与 bing 同场计数，令一条未检索的断言凭空 +1.5 分）。
+    真检索方法之间（bing/google/arxiv）的一致性加分不变。
   并列时：method_weight 高者优先，再按方法内原始 rank。
+
+输出每条结果除 source/sources/score 外还带 n_sources —— 上式里那个数，即
+"有几个真检索方法印证了它"。所以 `sources` 是"谁报告了这条"的完整事实（生成类
+方法也在里面），`n_sources` 是"有几个检索源印证了它"，两者刻意分开。
 """
 import argparse
 import difflib
@@ -50,7 +62,22 @@ import time
 # ---------------------------------------------------------------------------
 # 常量 — 单一事实来源，无内联魔法数
 # ---------------------------------------------------------------------------
-DEFAULT_WEIGHTS = {"bing": 1.0, "google": 1.0, "arxiv": 0.8, "deepseek": 0.6}
+# deepseeksearch 是 DeepSeek 官方 Search API 腿（Go net/http，带 url/date/
+# authority），是**真检索**，所以权重与 bing/google 同级；它不在此表时
+# weights.get() 会落到 0.5 —— 一个没人决定过的数。写进表里就是把那个决定
+# 明说出来（Rule 15：别让默认值悄悄替人做决定）。
+# freeserp 同样是真检索腿（Go net/http 的 FreeSerp 全文索引，带 url/title/
+# snippet/domain/language/published_at），与 bing/google/deepseeksearch 同级。
+# 不进这张表就会落到 0.5 —— 那是一个没人决定过的数。
+DEFAULT_WEIGHTS = {"bing": 1.0, "google": 1.0, "arxiv": 0.8, "deepseek": 0.6,
+                   "deepseeksearch": 1.0, "freeserp": 1.0}
+# 生成类（ask）方法：结果是一条模型生成的答案，不是对网页索引的检索命中。
+# 它们照常去重/排序/输出、method 归属如实标注，但不参与 n_sources 计数 ——
+# 唯一的判据是"这条命中有没有经过检索印证"，与它的分数高低无关。
+GENERATIVE_METHODS = frozenset({"deepseek"})
+# 「被反爬墙住」—— 与 empty 截然不同：那个源根本没被读到，不是「没有资料」。
+# 空结果时由它决定合并层的 status/message，好让下游 agent 知道该换路而不是收工。
+STATUS_BLOCKED = "blocked"
 DEFAULT_THRESHOLD = 0.85      # domain+title 相似判重阈值
 DEFAULT_MAX_RESULTS = 20      # 输出条数上限（0-token：结果精简才进 context）
 RANK_PENALTY = 0.5            # 方法内 rank 每往后一名扣分
@@ -147,11 +174,34 @@ def matched_token_count(tokens, haystack):
 # ---------------------------------------------------------------------------
 # 融合主逻辑
 # ---------------------------------------------------------------------------
+def is_retrieval_method(method):
+    """该方法的结果是不是"对检索索引的命中"（而不是模型生成的答案）。
+
+    生成类方法返回的一段文字可以碰巧与某条真结果高度相似（甚至复述同一个
+    URL），那仍然是**一个**来源的断言被写了两遍，不是两个源印证。
+    """
+    return method not in GENERATIVE_METHODS
+
+
+def retrieval_source_count(sources):
+    """n_sources：`sources` 里真正算得上检索印证的来源个数（生成类不计）。
+
+    它是 score_result 里"多源一致"那项的输入，也是输出每条结果上的
+    `n_sources` 字段 —— 下游据此判断可信度时不必自己知道哪些方法是生成类。
+    """
+    return sum(1 for m in sources if is_retrieval_method(m))
+
+
 def score_result(method_weight, rank, matched, n_sources):
-    """排序分：方法权重（原始顺序权重）主导 + rank 位置 + 关键词加分 + 多源加分。"""
+    """排序分：方法权重（原始顺序权重）主导 + rank 位置 + 关键词加分 + 多源加分。
+
+    n_sources 只数真检索方法，且 max(...,0) 兜底：一条只被生成类方法命中的
+    结果 n_sources = 0，绝不能因为"少了一个来源"变成负分（那是把不可信
+    惩罚成不可见的另一种缺陷）。
+    """
     return (method_weight * METHOD_SCALE - rank * RANK_PENALTY
             + min(matched, MAX_QUERY_TOKENS) * KEYWORD_BONUS
-            + (n_sources - 1) * AGREEMENT_BONUS)
+            + max(n_sources - 1, 0) * AGREEMENT_BONUS)
 
 
 def load_input(path):
@@ -201,6 +251,17 @@ def merge(payloads, query, weights, threshold, max_results):
                 for k in ("abstract_snippet", "published"):
                     if k in item and k not in dup["_item"]:
                         dup["_item"][k] = item[k]
+                # 生成类先到时不许占住位置：这条命中如果此刻由一个生成物代表，
+                # 而真检索方法刚刚也报告了它，就用检索结果的身份（title/url/
+                # 方法权重/方法内 rank）代表它 —— 否则一个生成物能把一条真结果
+                # 的分数从 16.0 拖到 12.0（deepseek 的 method_weight 0.6），
+                # 那是同一类缺陷的另一面：生成物的影响不该落到别人的分数上。
+                if (not is_retrieval_method(dup["_method"])
+                        and is_retrieval_method(method)):
+                    dup["_item"] = dict(item)
+                    dup["_method"] = method
+                    dup["_rank"] = rank
+                    dup["_matched"] = matched_token_count(tokens, haystack)
                 continue
             survivors.append({
                 "_item": dict(item),
@@ -212,15 +273,16 @@ def merge(payloads, query, weights, threshold, max_results):
 
     results_out = []
     for s in survivors:
-        n_sources = len(s["_sources"])
+        n_sources = retrieval_source_count(s["_sources"])
         score = score_result(weights.get(s["_method"], 0.5), s["_rank"],
                              s["_matched"], n_sources)
         out = dict(s["_item"])
         out.setdefault("title", "")      # 统一形状：每条都有 title/url/snippet
         out.setdefault("url", "")
         out.setdefault("snippet", out["text"][:SNIPPET_CHARS] if "text" in out else "")
-        out["source"] = s["_sources"][0]
-        out["sources"] = s["_sources"]
+        out["source"] = s["_method"]   # 代表这条结果的来源（决定它的字段与权重）
+        out["sources"] = s["_sources"]   # 谁报告了这条，按到达顺序（生成类也在内，如实标注）
+        out["n_sources"] = n_sources     # 有几个真检索源印证了它（决定加分）
         out["score"] = round(score, 2)
         results_out.append((score, s["_method"], s["_rank"], out))
 
@@ -238,7 +300,18 @@ def merge(payloads, query, weights, threshold, max_results):
         "results": final,
     }
     if not final:
-        payload["message"] = "no usable results across inputs"
+        # 「被墙」与「没结果」必须分开（本次修复的核心，见 google_search.py）。
+        # 已经确认被反爬拦截时合并结果为空，绝不写成 empty —— 下游 agent 读到
+        # empty 会当作「网上没有资料」，而真相是「这个源根本没被读到」。
+        walled = [i["method"] for i in inputs_info if i.get("status") == STATUS_BLOCKED]
+        if walled:
+            payload["status"] = STATUS_BLOCKED
+            payload["message"] = (
+                "no results — %s was blocked by an anti-bot wall (this is NOT an "
+                "empty result set: %s could not be read at all)"
+                % ("/".join(walled), "that source" if len(walled) == 1 else "those sources"))
+        else:
+            payload["message"] = "no usable results across inputs"
     return payload
 
 

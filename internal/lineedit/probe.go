@@ -62,7 +62,6 @@ import (
 	"time"
 
 	"github.com/nickhuang99/gopi/internal/sgr"
-	"golang.org/x/sys/unix"
 )
 
 // The probe's own bounds. Each is a policy decision with a failure mode behind
@@ -88,6 +87,37 @@ const (
 	// parameters); a longer unterminated run is not a reply waiting to finish,
 	// it is input, and it must not be held indefinitely.
 	probePartialBytes = 64
+	// probeTailQueriesMS is the extra window the probe leaves open AFTER its
+	// answers are in, so that a question whose reply is still travelling (or
+	// arrives out of order) is read rather than left in the tty queue.
+	//
+	// WHY A BOUND MUST COVER THIS AT ALL (measured 2026-12-08, task
+	// 01a25195-f595). The stop predicate settles on "every question has an
+	// answer", which is a statement about the STREAM, not about the terminal:
+	// a pty takes about SLICE_MS + 15ms to echo one question back (measured —
+	// see the task's evidence dir, answer_phase.py), so the four queries'
+	// replies travel with a spread of tens of milliseconds. A stop taken on the
+	// first complete answer set left the replies that were still in flight in
+	// the input queue, and when the run ENDED inside that spread the bytes were
+	// read by the next owner of the terminal — the operator's shell.
+	probeTailQueriesMS = 40
+	// closeEvacuateMS bounds the queue evacuation Close performs before it
+	// restores the terminal's attributes WHEN NOTHING IS OWED — the terminal
+	// never answered anything, so nothing can still be travelling. It is a bound
+	// on one liveness poll, never a delay: with nothing pending it returns at
+	// once, which is the ordinary case.
+	closeEvacuateMS = 20
+	// closeEvacuatePendingMS is the budget when the terminal HAS answered and
+	// its answer set is INCOMPLETE: the replies that never arrived are still
+	// owed, and a run that exits without giving them their window hands them to
+	// the shell instead (measured 2026-12-08: a pty that answers 250ms after the
+	// query left 50 bytes in the queue when the chat exited on the next
+	// keystroke). It is the probe's own window, so no exit can wait longer for
+	// these answers than the probe itself would have.
+	closeEvacuatePendingMS = probeWindowMS
+	// probeDrainReads bounds how many reads that evacuation makes, so a
+	// terminal that keeps writing cannot keep the exit path here.
+	probeDrainReads = 16
 )
 
 // probeDepthQueries is HOW MANY questions in the probe's own query list ask for
@@ -99,6 +129,427 @@ const (
 // TestProbeStopPredicateCountsTheDepthQueriesItAsks, which drives the predicate
 // over one answer per query the probe actually writes.
 var probeDepthQueries = len(sgr.CapabilityQueryNames())
+
+// The BARE form of the background-colour answer — the spelling a transport can
+// leave behind when the `ESC ]` introducer does not survive it (measured
+// 2026-12-08: a chat whose FIRST input row was `11;rgb:3030/0a0a/2424`, the
+// terminal's own answer to `OSC 11 ; ?`, replayed to the decoder as typing).
+// Task 01a25195 drained the whole packet; the bare payload is the same answer
+// one introducer short, and it is claimed by the SAME grammar so the two
+// spellings cannot drift apart.
+//
+// THE SHAPE IS MATCHED, NOT PREFIXED: an optional lone `]`, the `11;` selector,
+// `rgb:`, three `/`-separated channels of EXACTLY the width a truecolour report
+// uses, and a terminator (BEL or ST). A longer token — the same bytes followed
+// by anything — is the operator's line, not an answer, and is never swallowed
+// (Rule 15: an evacuation is a measurement, never a licence to delete whatever
+// happens to be in the queue).
+const (
+	// bareOSC11IntroducerBracket is the `]` that can survive when the ESC before
+	// it did not — the second half of an OSC introducer, alone.
+	bareOSC11IntroducerBracket = ']'
+	// bareOSC11ChannelSeparator separates the report's colour channels.
+	bareOSC11ChannelSeparator = '/'
+	// bareOSC11Channels is how many channels an `rgb:` triplet carries.
+	bareOSC11Channels = 3
+	// bareOSC11ChannelDigits is one channel's width. It is FOUR because that
+	// width IS the truecolour signal (sgr.OSCColourPrefix): a narrower channel
+	// is a legal OSC colour, but it is not the report this probe asked for, and
+	// claiming it would widen the shape into "anything that starts with 11;rgb:".
+	bareOSC11ChannelDigits = 4
+)
+
+// The verdicts the bare-payload scanner can reach. Named (Rule 1b) because its
+// callers ask OPPOSITE questions of the same scan — "is this the whole token"
+// and "could this still become it" — and a boolean pair would let them disagree
+// about which is which.
+const (
+	// bareScanNo: these bytes are not, and cannot become, the payload.
+	bareScanNo = iota
+	// bareScanPrefix: what is here so far is a proper prefix — hold it for the
+	// next read rather than deciding it is input.
+	bareScanPrefix
+	// bareScanComplete: the whole token, terminator included.
+	bareScanComplete
+)
+
+// The BARE REPLY BUNDLE — the shape measured on searchbot (a pty relay that
+// strips BOTH the `ESC ]` / `ESC P` introducers and the string terminators),
+// written here as one string so the test and the parser cannot disagree:
+//
+//	11;rgb:0000/0000/00001+r636F6C6F7273=3235360+r524742
+//
+// It is a BARE OSC 11 payload followed directly by bare XTGETTCAP replies
+// (`1+r<hex name>=<hex value>` = value, `0+r<hex name>` = refusal), with no
+// terminator between them. Claimed only by strict grammar: every piece complete
+// and every DCS name a capability this probe asked (sgr.CapabilityQueryNames);
+// anything else stays the operator's input (Rule 15).
+const (
+	bareDCSStatusValid    = '1'
+	bareDCSStatusUnknown  = '0'
+	bareDCSReplyPlus      = '+'
+	bareDCSReplyFinal     = 'r'
+	bareDCSEquals         = '='
+	bareDCSMaxValueHexLen = 256
+)
+
+// bareHexPrefix encodes s the way XTGETTCAP's hex payload spells it.
+func bareHexPrefix(s string) string {
+	const hexUpper = "0123456789ABCDEF"
+	out := make([]byte, 0, len(s)*2)
+	for i := 0; i < len(s); i++ {
+		out = append(out, hexUpper[s[i]>>4], hexUpper[s[i]&0x0f])
+	}
+	return string(out)
+}
+
+// bareCapabilityHexNames returns the hex spellings (lower-cased) of the
+// capability names this probe asks — the ONLY names a bare DCS reply may carry
+// (sgr.CapabilityQueryNames, Rule 13: derived, never typed twice).
+func bareCapabilityHexNames() []string {
+	names := sgr.CapabilityQueryNames()
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		out = append(out, strings.ToLower(bareHexPrefix(n)))
+	}
+	return out
+}
+
+// matchBareCapabilityHex returns the length of the known capability hex name at
+// the head of b, or 0. partial reports whether b is a proper prefix of one of
+// the names (the terminal may still be writing it).
+func matchBareCapabilityHex(b []byte) (nameLen int, partial bool) {
+	lower := strings.ToLower(string(b))
+	for _, hx := range bareCapabilityHexNames() {
+		if strings.HasPrefix(lower, hx) {
+			return len(hx), false
+		}
+		if len(lower) < len(hx) && strings.HasPrefix(hx, lower) {
+			partial = true
+		}
+	}
+	return 0, partial
+}
+
+// bareOSC11BodyLen returns the byte length of a bare OSC 11 payload body
+// (fixed-width: three channels of four hex digits) at p[0:]. ok=false with
+// prefix=true means p is a proper prefix of one; ok=false prefix=false means p
+// is not one.
+func bareOSC11BodyLen(p []byte) (n int, prefix bool, ok bool) {
+	i := 0
+	if i < len(p) && p[i] == bareOSC11IntroducerBracket {
+		i++
+	}
+	for k := 0; k < len(bareOSC11Head); k++ {
+		if i+k >= len(p) {
+			return 0, true, false
+		}
+		if p[i+k] != bareOSC11Head[k] {
+			return 0, false, false
+		}
+	}
+	i += len(bareOSC11Head)
+	for c := 0; c < bareOSC11Channels; c++ {
+		for d := 0; d < bareOSC11ChannelDigits; d++ {
+			if i >= len(p) {
+				return 0, true, false
+			}
+			if !isHexDigit(p[i]) {
+				return 0, false, false
+			}
+			i++
+		}
+		if c == bareOSC11Channels-1 {
+			break
+		}
+		if i >= len(p) {
+			return 0, true, false
+		}
+		if p[i] != bareOSC11ChannelSeparator {
+			return 0, false, false
+		}
+		i++
+	}
+	return i, false, true
+}
+
+// consumeBareTerminator consumes an optional BEL or ST right after a piece.
+func consumeBareTerminator(p []byte, i int) int {
+	if i < len(p) && p[i] == oscBEL {
+		return i + 1
+	}
+	if i+1 < len(p) && p[i] == sgr.Esc && p[i+1] == oscSTFinal {
+		return i + 2
+	}
+	return i
+}
+
+// bareDCSReplyEnds lists EVERY legal end offset of ONE bare XTGETTCAP reply at
+// p[0:] (`1+r<HEX name>=<hex value>` or `0+r<HEX name>`). prefix reports whether
+// p is a proper prefix of a reply that could still complete.
+//
+// THE AMBIGUOUS END. A value reply's hex run may be followed by the next
+// reply's status digit directly (`=3235360+r…`: value `323536`, then status
+// `0`). The value's hex has EVEN length (bytes), so every even-length prefix of
+// the hex run is a candidate end, legal only when what follows it is a reply
+// boundary: BEL or ST, or the next reply's status digit with its `+r`. A run
+// that reaches the end of the buffer is a PREFIX, never a complete end — the
+// next read may extend it (the drain holds a prefix instead of replaying it as
+// typing; probePartialBytes bounds how long).
+func bareDCSReplyEnds(p []byte) (ends []int, prefix bool) {
+	if len(p) == 0 {
+		return nil, true
+	}
+	if p[0] != bareDCSStatusValid && p[0] != bareDCSStatusUnknown {
+		return nil, false
+	}
+	if len(p) < 2 {
+		return nil, true
+	}
+	if p[1] != bareDCSReplyPlus {
+		return nil, false
+	}
+	if len(p) < 3 {
+		return nil, true
+	}
+	if p[2] != bareDCSReplyFinal {
+		return nil, false
+	}
+	nameLen, partial := matchBareCapabilityHex(p[3:])
+	if nameLen == 0 {
+		return nil, partial
+	}
+	base := 3 + nameLen
+	if p[0] == bareDCSStatusUnknown {
+		// A refusal is complete once its name matches: the name's length is
+		// fixed, so no further byte can extend it.
+		return []int{base}, false
+	}
+	if base >= len(p) {
+		return nil, true
+	}
+	if p[base] != bareDCSEquals {
+		return nil, false
+	}
+	valStart := base + 1
+	j := 0
+	for valStart+j < len(p) && isHexDigit(p[valStart+j]) && j < bareDCSMaxValueHexLen {
+		j++
+	}
+	if j == 0 {
+		return nil, valStart == len(p)
+	}
+	runEnd := valStart + j
+	if runEnd == len(p) {
+		// The value run reaches the end of the buffer: it may still grow (or
+		// end at an earlier even prefix followed by a not-yet-arrived `+r`).
+		prefix = true
+	}
+	for e := 2; e <= j; e += 2 {
+		end := valStart + e
+		if end < runEnd {
+			// A split inside the hex run: p[end] must be the next reply's
+			// status digit and the next two bytes its `+r`.
+			if p[end] != bareDCSStatusValid && p[end] != bareDCSStatusUnknown {
+				continue
+			}
+			rest := p[end+1:]
+			switch {
+			case len(rest) >= 2 && rest[0] == bareDCSReplyPlus && rest[1] == bareDCSReplyFinal:
+				ends = append(ends, end)
+			case len(rest) < 2 && strings.HasPrefix("+r", string(rest)):
+				prefix = true
+			}
+			continue
+		}
+		// end == runEnd (j even, the run's natural end). If the run reached
+		// end-of-buffer this is the ambiguous case handled above; otherwise the
+		// next byte must be a legal boundary.
+		if runEnd == len(p) {
+			continue
+		}
+		switch {
+		case p[runEnd] == oscBEL:
+			ends = append(ends, end)
+		case p[runEnd] == sgr.Esc:
+			rest := p[runEnd+1:]
+			switch {
+			case len(rest) > 0 && rest[0] == oscSTFinal:
+				ends = append(ends, end)
+			case len(rest) == 0:
+				prefix = true
+			}
+		case p[runEnd] == bareDCSStatusValid || p[runEnd] == bareDCSStatusUnknown:
+			rest := p[runEnd+1:]
+			switch {
+			case len(rest) >= 2 && rest[0] == bareDCSReplyPlus && rest[1] == bareDCSReplyFinal:
+				ends = append(ends, end)
+			case len(rest) < 2 && strings.HasPrefix("+r", string(rest)):
+				prefix = true
+			}
+		}
+	}
+	// A hex run interrupted by an odd-length prefix followed by a status
+	// digit with `+r` (j odd): the loop's split arm already handled it.
+	return ends, prefix
+}
+
+// bareDCSChain returns the longest complete run of bare XTGETTCAP replies at
+// p[0:] (0 when none), whether p is a proper prefix of a longer chain (a reply
+// still growing at the end of p, or a complete reply that may gain a successor
+// on the next read), and whether the chain read the whole of p.
+func bareDCSChain(p []byte) (best int, prefix bool, all bool) {
+	ends, pref := bareDCSReplyEnds(p)
+	prefix = pref
+	for _, e := range ends {
+		for _, ee := range []int{e, consumeBareTerminator(p, e)} {
+			if ee > len(p) {
+				continue
+			}
+			if ee > best {
+				best = ee
+			}
+			if ee == len(p) {
+				all = true
+				continue
+			}
+			if p[ee] != bareDCSStatusValid && p[ee] != bareDCSStatusUnknown {
+				continue
+			}
+			n2, p2, all2 := bareDCSChain(p[ee:])
+			if n2 > 0 && ee+n2 > best {
+				best = ee + n2
+			}
+			if p2 {
+				prefix = true
+			}
+			if all2 && ee+n2 == best {
+				all = true
+			}
+		}
+	}
+	return best, prefix, all
+}
+
+// scanBareReplyBundle classifies the bytes at p[0:] against a bare reply
+// bundle: a bare OSC 11 payload (an optional BEL/ST terminator) followed by one
+// or more bare XTGETTCAP replies, OR one or more bare XTGETTCAP replies alone.
+// It returns (bytes, verdict): bareScanComplete with the
+// LONGEST complete bundle at the head, bareScanPrefix when p is a proper prefix
+// of one (hold it for the next read — a pty read boundary can split a bundle
+// anywhere, including inside the last reply's value, and the split prefix is
+// still NOT typing), or bareScanNo.
+//
+// WHY THE PREFIX MATTERS: a read boundary inside a value (`…=32`) yields a
+// byte string that is itself a complete shorter value; only the NEXT read
+// tells the two apart. A read ending inside a bundle is therefore held, not
+// prefetched as typing — the same policy the bare payload scanner uses for its own
+// prefix, and the same truncation bound (probePartialBytes) keeps it finite.
+//
+// A terminated bare OSC 11 alone (no DCS replies after it) is also a complete
+// bundle; an UNTERMINATED body alone is a prefix (its terminator or a DCS
+// reply may still arrive).
+func scanBareReplyBundle(p []byte) (int, int) {
+	bodyLen, bodyPrefix, bodyOK := bareOSC11BodyLen(p)
+	if bodyOK {
+		best := 0
+		prefix := false
+		for _, e := range []int{bodyLen, consumeBareTerminator(p, bodyLen)} {
+			if e > len(p) {
+				continue
+			}
+			if e == len(p) {
+				terminated := e > bodyLen
+				if terminated && e > best {
+					best = e
+				}
+				if !terminated {
+					prefix = true
+				}
+				continue
+			}
+			if p[e] != bareDCSStatusValid && p[e] != bareDCSStatusUnknown {
+				// A lone ESC right after the body may complete into an ST
+				// terminator on the next read.
+				if p[e] == sgr.Esc && e+1 == len(p) {
+					prefix = true
+				}
+				continue
+			}
+			n2, p2, _ := bareDCSChain(p[e:])
+			if n2 > 0 && e+n2 > best {
+				best = e + n2
+			}
+			if p2 {
+				prefix = true
+			}
+		}
+		if best > 0 {
+			if best < len(p) && bareDCSChainHasPrefix(p[best:]) {
+				return 0, bareScanPrefix
+			}
+			return best, bareScanComplete
+		}
+		if prefix {
+			return 0, bareScanPrefix
+		}
+		return 0, bareScanNo
+	}
+	if bodyPrefix {
+		return 0, bareScanPrefix
+	}
+	best, prefix, _ := bareDCSChain(p)
+	if best > 0 {
+		if best < len(p) && bareDCSChainHasPrefix(p[best:]) {
+			return 0, bareScanPrefix
+		}
+		return best, bareScanComplete
+	}
+	if prefix {
+		return 0, bareScanPrefix
+	}
+	return 0, bareScanNo
+}
+
+// bareDCSChainHasPrefix reports whether p could still grow into a bare DCS
+// reply (p is a proper prefix of one).
+func bareDCSChainHasPrefix(p []byte) bool {
+	if len(p) == 0 {
+		return false
+	}
+	_, pref, _ := bareDCSChain(p)
+	return pref
+}
+
+// stripBareReplyBundles removes complete bare reply bundles from a raw input
+// read, leaving every other byte in order. It is the editor-seam belt to the
+// probe's braces: a terminal answer that arrives after the probe windows closed
+// is still a terminal answer, not typing (Rule 15: only an exactly-matching
+// bundle is removed; partial or near-miss bytes stay input).
+func stripBareReplyBundles(p []byte) []byte {
+	if len(p) == 0 {
+		return p
+	}
+	out := make([]byte, 0, len(p))
+	for i := 0; i < len(p); {
+		n, v := scanBareReplyBundle(p[i:])
+		if n > 0 && v == bareScanComplete {
+			i += n
+			continue
+		}
+		out = append(out, p[i])
+		i++
+	}
+	return out
+}
+
+// bareOSC11Selector and bareOSC11Head are the payload's fixed prefix, DERIVED
+// from the same vocabulary sgr composes the `OSC 11 ; ?` QUERY from, so the
+// answer and the question cannot disagree about which report this is (Rule 13).
+var (
+	bareOSC11Selector = strconv.Itoa(sgr.OSCBackgroundColour)
+	bareOSC11Head     = bareOSC11Selector + sgr.OSCParamSeparator + sgr.OSCColourPrefix
+)
 
 // colorEntries256 is the terminfo `colors` value at which a terminal has the
 // 256-entry palette (Rule 1b: the outside world's vocabulary, compared in
@@ -325,11 +776,21 @@ func (t *Terminal) collectAnswers() []byte {
 		return nil
 	}
 	deadline := time.Now().Add(probeWindowMS * time.Millisecond)
+	// settle is the moment the answers are known to be IN, which is not the same
+	// as the moment the loop stops: from here on the probe keeps reading for the
+	// tail bound (probeTailQueriesMS) so a reply still travelling is taken rather
+	// than left in the tty queue — see that constant's measurement.
+	var settle time.Time
 	var out, held []byte
 	seen := CapabilityMeasurement{}
 	for {
 		if probeAnswersComplete(seen) {
-			break
+			if settle.IsZero() {
+				settle = time.Now()
+			}
+			if !time.Now().Before(settle.Add(probeTailQueriesMS * time.Millisecond)) {
+				break
+			}
 		}
 		if !time.Now().Before(deadline) {
 			break
@@ -362,7 +823,82 @@ func (t *Terminal) collectAnswers() []byte {
 	// Whatever is still held when the window closes was never an answer: it is
 	// the operator's input, and it is replayed in order with the rest.
 	t.addPrefetch(held)
+	// THE QUEUE IS NOT THIS FUNCTION'S TO LEAVE DIRTY. The answers are in hand,
+	// but the terminal may still have a reply in flight — one that landed after
+	// the last read and was never claimed by a loop that has now stopped. It is
+	// this probe's own question, so it is this probe's own answer to take:
+	// whatever the answer grammar can claim is discarded here instead of being
+	// handed to whoever owns the terminal next.
+	t.drainProbeAnswers(probeTailQueriesMS)
 	return out
+}
+
+// drainProbeAnswers reads for at most windowMS and DISCARDS the bytes that parse
+// as capability-probe answers, prefetching everything else for the decoder.
+//
+// It is the ONE evacuation policy, used twice: the keyboard probe's tail
+// (keyprotocol.go — the negotiation ends before the colour probe even runs) and
+// Close's exit evacuation (raw.go — the last word on the queue before the
+// terminal is handed back). Both call it for the same reason: an ANSWER left in
+// the tty input queue is read by the next owner of the terminal, and a shell
+// cannot tell `\x1b[12;34R` from a command it was asked to run.
+//
+// The grammar is probe.go's own (sortProbeBytes → probeReplyLen), so a byte that
+// does not belong to a reply — the operator's keystroke — is never swallowed: it
+// takes the same prefetch road it takes during the probe itself.
+//
+// The count of discarded answers is recorded on the terminal
+// (evacuatedAnswers), so the evacuation is a MEASUREMENT a caller — a test, a
+// report — can read rather than a silent drain (Rule 15).
+func (t *Terminal) drainProbeAnswers(windowMS int) {
+	if t.inputFD < fdMinValid || windowMS <= 0 {
+		return
+	}
+	deadline := time.Now().Add(time.Duration(windowMS) * time.Millisecond)
+	var held, out []byte
+	for reads := 0; reads < probeDrainReads; reads++ {
+		if !time.Now().Before(deadline) {
+			break
+		}
+		fds := []pollFd{{Fd: int32(t.inputFD), Events: pollIn}}
+		n, err := poll(fds, probeSliceMS)
+		if err != nil {
+			if errIsEINTR(err) {
+				continue
+			}
+			break
+		}
+		if n == 0 || fds[0].Revents&(pollIn|pollHup) == 0 {
+			break
+		}
+		buf := make([]byte, probeReadBytes)
+		got, rerr := fdRead(t.inputFD, buf)
+		if got > 0 {
+			held = append(held, buf[:got]...)
+			held, out = sortProbeBytes(held, out, t)
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	// Whatever is still held was a prefix of a reply that never completed inside
+	// the bound. It is prefetched rather than dropped: it may equally be the
+	// operator's lone ESC, and losing a keystroke to be tidy would be the
+	// opposite of what this function is for.
+	//
+	// AN UNTERMINATED BARE PAYLOAD IS DELIBERATELY *NOT* CLAIMED HERE. It is a
+	// prefix of the answer, and the same argument as above applies with the same
+	// force: bytes that end mid-token are indistinguishable from the operator's
+	// paste, and an OSC string is an answer only once it is TERMINATED. The
+	// shapes this function claims are therefore the ones that carry their own
+	// proof (see scanBareReplyBundle), never the ones a longer window might have
+	// completed.
+	if len(held) > 0 {
+		t.addPrefetch(held)
+	}
+	if len(out) > 0 {
+		t.recordEvacuation(len(out))
+	}
 }
 
 // probeAnswersComplete reports whether EVERY question the probe asked has a
@@ -414,6 +950,21 @@ func sortProbeBytes(held, out []byte, t *Terminal) ([]byte, []byte) {
 			i += n
 			continue
 		}
+		// THE BARE PAYLOAD (the shape a transport leaves once the `ESC ]`
+		// introducer is gone, and the bundle form with XTGETTCAP replies
+		// abutting it without terminators — see scanBareReplyBundle). It is
+		// asked SECOND so a full packet keeps going through the packet
+		// grammar; what reaches here is either a stripped answer or the
+		// operator's typing.
+		n, verdict := scanBareReplyBundle(held[i:])
+		if n > 0 {
+			out = append(out, held[i:i+n]...)
+			i += n
+			continue
+		}
+		if verdict == bareScanPrefix {
+			break
+		}
 		if probeReplyIncomplete(held[i:]) {
 			break
 		}
@@ -436,13 +987,13 @@ func sortProbeBytes(held, out []byte, t *Terminal) ([]byte, []byte) {
 // must not be left undrained (the read loop's own wake would then find the pipe
 // full and the editor would resize one keystroke late).
 func (t *Terminal) pollAnswer() (bool, error) {
-	fds := []unix.PollFd{
-		{Fd: int32(t.inputFD), Events: unix.POLLIN},
-		{Fd: int32(t.winchPipeReadFD), Events: unix.POLLIN},
+	fds := []pollFd{
+		{Fd: int32(t.inputFD), Events: pollIn},
+		{Fd: int32(t.winchPipeReadFD), Events: pollIn},
 	}
-	n, err := unix.Poll(fds, probeSliceMS)
+	n, err := poll(fds, probeSliceMS)
 	if err != nil {
-		if err == unix.EINTR {
+		if errIsEINTR(err) {
 			return false, nil
 		}
 		return false, fmt.Errorf("lineedit: poll during the capability probe: %w", err)
@@ -450,10 +1001,10 @@ func (t *Terminal) pollAnswer() (bool, error) {
 	if n == 0 {
 		return false, nil
 	}
-	if fds[1].Revents&unix.POLLIN != 0 {
+	if fds[1].Revents&pollIn != 0 {
 		t.drainWinchPipe()
 	}
-	return fds[0].Revents&(unix.POLLIN|unix.POLLHUP) != 0, nil
+	return fds[0].Revents&(pollIn|pollHup) != 0, nil
 }
 
 // probeReplyLen reports the length of the complete probe reply starting at

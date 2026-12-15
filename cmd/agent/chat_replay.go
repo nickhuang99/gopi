@@ -56,6 +56,7 @@ import (
 	"github.com/nickhuang99/gopi/internal/agent"
 	"github.com/nickhuang99/gopi/internal/deepseek"
 	"github.com/nickhuang99/gopi/internal/gopilog"
+	"github.com/nickhuang99/gopi/internal/lineedit"
 	"github.com/nickhuang99/gopi/internal/replaydrive"
 	"github.com/nickhuang99/gopi/internal/replaymode"
 )
@@ -942,9 +943,15 @@ func (r *chatReplay) injectLine(input *chatInput, text string) error {
 	if r.stopped(input) {
 		return nil
 	}
-	res := input.injector.InjectBytesBounded(chatReplayKeyEnter, r.injectBound)
+	// THE SUBMIT KEY, not Return: a bare Return is a NEWLINE now (a replay's
+	// typed chunks carry the recorded text verbatim, and a turn ends with the
+	// submit gesture — Ctrl+Enter's CSI 13;5u on a protocol-capable terminal,
+	// the same key the operator presses). The named key is the table entry in
+	// internal/lineedit/inject.go (KeyNameSubmit); the old chatReplayKeyEnter
+	// byte is gone with the old binding.
+	res := input.injector.InjectKeyBounded(lineedit.KeyNameSubmit, r.injectBound)
 	if !res.Accepted {
-		return fmt.Errorf("%s injecting Return was refused: %s", chatReplayNotice, res.Why)
+		return fmt.Errorf("%s injecting the submit key was refused: %s", chatReplayNotice, res.Why)
 	}
 	return nil
 }
@@ -986,9 +993,12 @@ func joinChatReplay(r *chatReplay) {
 // left is to say so.
 const chatReplayJoinTimeout = 5 * time.Second
 
-// chatReplayKeyEnter is the byte a terminal delivers for Return (the same value
-// internal/replay injects; spelled here because it is this file's vocabulary).
-const chatReplayKeyEnter = "\r"
+// chatReplayKeySubmit is the SUBMIT key name a replay injects at the end of a
+// recorded turn: the lineedit injector's named Ctrl+Enter (CSI 13;5u) — the
+// submit gesture now that a bare Return is a newline. The name comes from the
+// injector's own vocabulary (lineedit.KeyNameSubmit), so the replay and the
+// injector table cannot drift.
+const chatReplayKeySubmit = lineedit.KeyNameSubmit
 
 // chatReplayChunks splits text into the injector's read units. The split is
 // RUNE-safe on purpose: a chunk that cut a multi-byte rune would hand the

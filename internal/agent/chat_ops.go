@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -72,8 +71,7 @@ const chatOpsEndTurnContinuation = harnessMessagePrefix + "Continue: you have to
 
 // chatOpsTurnStoreMarker opens the per-turn memory checkpoint message. It is
 // named (Rule 13) so the message and any assertion about it share ONE
-// definition instead of two copies of the same prose drifting apart — the
-// same discipline chatOpsRoundsWarnMarker applies to the wrap-up warning.
+// definition instead of two copies of the same prose drifting apart.
 const chatOpsTurnStoreMarker = "CHAT TURN CHECKPOINT"
 
 // chatOpsTurnStoreCheckpoint is the ONE-SHOT per-TURN memory(action=store)
@@ -186,71 +184,54 @@ func (a *Agent) resetChatOpsTurnCheckpoint() {
 	a.Hippocampus.turnStored = false
 }
 
-// maxChatOpsToolRounds caps a single tool-enabled chat turn's ReAct rounds —
-// a safety net against a model that keeps issuing tool calls forever.
-// Generous (a turn of real work: search → read → edit → verify fits easily);
-// the task loop by contrast has no cap at all (model decides). On hitting
-// the cap the turn fails with an error — the REPL surfaces it and the user
-// can /clear or reseed.
-const maxChatOpsToolRounds = 40
-
-// chatOpsRoundsWarnLead is how many rounds BEFORE the cap the turn warns. The
-// cap itself is invisible from the outside until the moment it fires, and by
-// then the turn has spent real money (measured: session bbc4efd8 ran 39 tool
-// rounds, ~1.5M prompt tokens, and the FIRST thing the operator ever learned
-// about the cap was the process ending). A lead of a few rounds is enough for
-// the model to wrap up with what it has and for the operator to see it coming.
-const chatOpsRoundsWarnLead = 5
-
-// chatOpsRoundsWarnAt is the 1-based round index at which the warning fires:
-// the last chatOpsRoundsWarnLead rounds of the budget.
-const chatOpsRoundsWarnAt = maxChatOpsToolRounds - chatOpsRoundsWarnLead
-
-// chatOpsRoundsWarnMarker opens the wrap-up warning. It is named (Rule 13) so
-// the message and any assertion about it share ONE definition instead of two
-// copies of the same prose drifting apart.
-const chatOpsRoundsWarnMarker = "Round budget almost spent"
-
-// chatOpsRoundsWarnMessage is the round-boundary inbox message injected at
-// chatOpsRoundsWarnAt. It is a HARNESS message (the chatOpsEndTurnContinuation
-// family), not user input: it tells the model the budget is nearly spent so it
-// can answer with what it already has, which converts the cap from "the turn
-// dies" into "the turn lands a partial answer".
-var chatOpsRoundsWarnMessage = fmt.Sprintf(harnessMessagePrefix+
-	"%s: this turn stops after %d tool rounds. Stop calling tools and answer now "+
-	"with what you have — say plainly what is verified and what is not.",
-	chatOpsRoundsWarnMarker, maxChatOpsToolRounds)
-
-// chatOpsCapSignalNote / chatOpsCapTimeoutNote are the two clauses the round-cap
-// error carries when the turn ended for a reason OTHER than the model looping.
-// The user reads this one line to decide what to do next, so "the model would
-// not stop" and "you interrupted it" must not be confused (Rule 15: a failure
-// names its cause).
-const (
-	chatOpsCapSignalNote  = " (you interrupted the turn — the session is still open; send it again, /clear to reset, or /quit to exit)"
-	chatOpsCapTimeoutNote = " (the turn hit its time budget)"
-)
-
-// chatOpsCapAdvice is the tail every round-cap error carries: the state the
-// session is left in and the two ways out. Without it the failure line read
-// "chat turn exceeded 40 tool rounds without a final answer" and the process
-// then DIED — the operator had no way to tell a dead REPL from a live one.
-const chatOpsCapAdvice = " — the session is still open; rephrase, /clear to reset, or /quit to exit"
-
-// chatOpsCapNote renders the clause the round-cap error appends when the run ctx
-// ended for an external reason. The cap is only reached while the ctx is NOT
-// done (the round boundary returns on ctx.Done()), so an empty note means the
-// cap really was the model looping.
-func (a *Agent) chatOpsCapNote(ctx context.Context) string {
-	if ctx == nil || ctx.Err() == nil {
-		return ""
-	}
-	if a.interruptedBySignal() {
-		return chatOpsCapSignalNote
-	}
-	return chatOpsCapTimeoutNote
-}
-
+// THIS TURN HAS NO ROUND CAP, ON PURPOSE — do not add one back.
+//
+// Operator ruling 2026-11-30: the 40-round ceiling this file used to carry was a
+// hand-guessed "safety net" (no measurement behind it, no incident that set the
+// number) and it ended real turns that were still doing work — while the worker
+// loop, which does the same kind of work, has never had a cap at all
+// (workerDefaultMaxRounds = 0 = unlimited, cmd/agent/cli_tasks_worker.go).
+//
+// The turn now ends for exactly ONE of these reasons, and every one of them is
+// visible to somebody:
+//
+//  1. THE MODEL ANSWERS — a no-tool round with text is the turn's answer.
+//  2. THE MODEL GOES SILENT TWICE — two consecutive no-tool rounds that say
+//     nothing at all (the one-shot continuation is spent, then the silence is
+//     accepted). This is the ONLY way a turn ends without an answer, and the
+//     error below names exactly that cause.
+//  3. THE CTX ENDS — the operator's Ctrl-C / Escape, a closed carrier, or (on the
+//     carriers that set one) the carrier's own turn budget. `gopi cli` sets
+//     ag.Timeout = termTurnTimeout() (10 min, cmd/agent/term.go) and `gopi web`
+//     sets webTurnTimeout(); `gopi chat` sets NO turn timeout (measured: no
+//     `ag.Timeout =` site on that path), so there the operator's interrupt IS the
+//     bound. Either way the ctx ending `return`s inside the loop with the
+//     interrupt error and never reaches the empty-answer branch.
+//  4. A STALL IS DETECTED — the model issued the identical tool call (or got the
+//     identical result back from a poll) N rounds running, with no progress in
+//     between. This is a JUDGEMENT on evidence, never a count, and it is the
+//     ONLY automatic exit this file has that is not "the model finished": see
+//     the toolStreak block below for why detector ② was chosen and ③ was not.
+//
+// WHAT IS *NOT* HERE, stated so a future reader does not read it as a deletion
+// that must be undone: the task loop's THREE loop-stuck detectors live in
+// loop.go and are wired into runEngine. TWO of them are deliberately not run on
+// this path, and each has its own reason rather than an omission:
+//
+//   - stuckState (①) is STRUCTURALLY UNREACHABLE here: it counts consecutive
+//     no-tool rounds with identical text, and a chat no-tool round can survive
+//     at most two rounds (reason 2 above accepts the silence). Wiring it in
+//     would be dead code.
+//   - observationState (③) is REFUSED ON PURPOSE: its threshold is
+//     maxObservationRounds = 40 — the very number this file just had deleted.
+//     Adopting it would re-add the round cap under another name, which is
+//     exactly what operator ruling 2026-11-30 forbids.
+//
+// toolStreakState (②) IS wired in, below. Its honest boundary, so the loop is
+// not overstated as closed: it catches the REPEAT (a model re-issuing one
+// fingerprint) and the FROZEN POLL. A turn whose model varies its arguments
+// every round while never converging is still bounded only by the operator — no
+// count exists here to stop it, by design.
 // ToolEventKind distinguishes the two halves of one tool activity the
 // OnToolEvents callback reports: KindCall fires before execution,
 // KindResult fires after.
@@ -600,8 +581,11 @@ func chatScopedToolDefs(a *Agent) []deepseek.ClaudeToolDef {
 //   - shared ReAct machinery reused: trimContext (compaction), job notices,
 //     parallel tool batches, per-round log sync.
 //
-// Exit conditions: model ends without tool calls (answer returned), ctx
-// cancelled (timeout), or maxChatOpsToolRounds exceeded (error).
+// Exit conditions — the turn has NO round cap (the block above states why), so
+// these are all of them: the model answers (a no-tool round with text); the ctx
+// ends (the operator's interrupt, a closed carrier, or the carrier's own turn
+// budget), which returns inside the loop; or two consecutive no-tool rounds say
+// nothing at all, which is the ONLY path that reaches the error below.
 //
 // R5: images (non-empty = image turns) attach to the turn's user message —
 // the same native image-block shape the task path uses (runEngine's first
@@ -620,6 +604,17 @@ func (a *Agent) ChatOpsOnCarrier(carrier, userInput string, history []deepseek.M
 
 func (a *Agent) ChatOps(userInput string, history []deepseek.Message, images ...*deepseek.ClaudeImageSource) (result string, err error) {
 	startTime := time.Now()
+
+	// THE RECORD GATE, answered BEFORE a single token is spent (record_stop.go).
+	// A carrier that drives turns one at a time (term, web) asks this function
+	// again after the latch has tripped; without this line the check at the
+	// round boundary would already have stopped the run, and the NEXT turn would
+	// open a fresh request on a record that is still broken — the exact
+	// "reasoning with no record" the operator ruled out. Cheap, and it makes the
+	// latch sticky across turns rather than per-turn.
+	if stopErr := a.recordFailure(); stopErr != nil {
+		return "", stopErr
+	}
 
 	// Cost invariant — see Agent.Chat (the chats-table registration reads it).
 	if a.Cost == nil {
@@ -648,7 +643,7 @@ func (a *Agent) ChatOps(userInput string, history []deepseek.Message, images ...
 	// images ride in ONE user message: image blocks first, then the text (the
 	// wire's user case builds exactly that order) — the same shape runEngine
 	// and Agent.Chat use.
-	a.Ctx.Messages = append([]deepseek.Message{}, history...)
+	a.Ctx.seedMessages(history)
 	if len(images) > 0 {
 		a.Ctx.AddMessage(deepseek.Message{Role: "user", Content: userInput, Images: derefImages(images)})
 	} else {
@@ -670,6 +665,11 @@ func (a *Agent) ChatOps(userInput string, history []deepseek.Message, images ...
 		a.TurnOpenedAt = time.Time{}
 		a.SessionLog.LogUserFromAt(newUUIDv4(), userInput, source, at)
 	}
+	// THE TURN'S INPUT: the request that answers it carries the stamp; every
+	// request this turn builds AFTER a tool result carries none (clock.go
+	// openTurn). Said unconditionally — the caller's turn is an input whether or
+	// not a session log is wired.
+	a.openTurn()
 
 	// The caller's prefetched retrieval enters as the model's OWN
 	// memory(action=search) pair, immediately after the turn it answers — so the
@@ -698,16 +698,43 @@ func (a *Agent) ChatOps(userInput string, history []deepseek.Message, images ...
 	// reset: it is the run-level store latch shared with the task loop, and a
 	// persistent chat's earlier turn really did satisfy the store.
 	a.resetChatOpsTurnCheckpoint()
-	for round := 0; round < maxChatOpsToolRounds; round++ {
+	// The tool-protocol leak latch is per TURN for the same reason: a persistent
+	// chat spans every turn on ONE Agent, so turn 2 must get its own shot at
+	// recovering from a model that wrote a call block as text.
+	a.resetToolProtocolLeakLatch()
+
+	// THE STALL DETECTOR THIS TURN RUNS — and it is a JUDGEMENT, never a count.
+	//
+	// The 40-round ceiling was deleted (f4bdba6d, operator ruling 2026-11-30:
+	// "only time limits"). Deleting it left this path with NO automatic exit for
+	// the shape a chat turn actually dead-ends in: a model that keeps issuing
+	// tool calls while making no progress. This wires in the SECOND of the task
+	// loop's three loop-stuck detectors (toolStreakState, loop.go) — REUSED, not
+	// re-implemented (Rule 35: no new mechanism), constructed through its ONE
+	// factory so this path and runEngine cannot drift about the threshold or the
+	// env override (GOPI_STUCK_TOOLFUL_ROUNDS).
+	//
+	// WHY ② AND NOT ③: observationState's threshold is maxObservationRounds = 40
+	// — the very number that was just deleted. Wiring it in would add the round
+	// cap back under another name, which is exactly what this change must not do.
+	// ②'s threshold means something else entirely: N consecutive rounds whose
+	// tool_use fingerprint (tool name + normalized parameter hash + text prefix)
+	// is BYTE-IDENTICAL. Its evidence is the repetition itself, so a turn doing
+	// real work — every round varying its arguments — never reaches it.
+	//
+	// WHAT ② DOES NOT COVER, stated so nobody reads this as "the loop is now
+	// closed": a model that varies its arguments every round while never
+	// converging is still bounded only by the operator (ctrl-C) or the carrier's
+	// own turn budget. ② catches the REPEAT; nothing here counts rounds.
+	toolStreak := newToolStreakState()
+
+	// NO ROUND BOUND — `round` is only an ordinal handed to the wire/telemetry
+	// (see the block above this method). The turn's exits are the model
+	// answering, the ctx ending, the degenerate empty pair, or the stall
+	// detector below tripping on evidence.
+	for round := 0; ; round++ {
 		// Hippocampus round stamp (nil-safe: no host, no stamp).
 		a.stampHippocampusRound()
-		// Round cap, made VISIBLE before it fires: the last
-		// chatOpsRoundsWarnLead rounds inject a harness message telling the
-		// model to wrap up, so a turn that would have been killed lands a
-		// partial answer instead (and the operator sees it coming).
-		if round >= chatOpsRoundsWarnAt {
-			a.Ctx.AddUserMessage(chatOpsRoundsWarnMessage)
-		}
 		// Round boundary: persist buffered session/raw events (mirrors the
 		// task loop — one fsync per round, not per event).
 		if a.SessionLog != nil {
@@ -715,6 +742,16 @@ func (a *Agent) ChatOps(userInput string, history []deepseek.Message, images ...
 		}
 		if a.RawLog != nil {
 			a.RawLog.Sync()
+		}
+		// DAMAGE CONTROL (record_stop.go), the SAME seam as the task loop's:
+		// a chat turn whose record stopped accepting writes must not build the
+		// next request. The chat surface is where the measured incident
+		// happened (a 7h turn with both logs frozen), and it has no ledger row
+		// to record the truth about itself — so stopping is the only honest
+		// answer it has. The task loop reaches the same decision at the same
+		// seam; no carrier is special-cased.
+		if stopErr := a.recordFailure(); stopErr != nil {
+			return "", stopErr
 		}
 
 		// NOTHING IS REMOVED HERE. This is the chat surface's round boundary and
@@ -781,10 +818,14 @@ func (a *Agent) ChatOps(userInput string, history []deepseek.Message, images ...
 		// request is built (a surface installed after start-up adds one).
 		a.RecordChatToolDefs()
 
+		// THE ROUND'S STAMP DECISION, TAKEN ONCE (clock.go takeTurnStamp): the
+		// request that answers this turn's INPUT carries the stamp; the requests
+		// that answer this turn's TOOL RESULTS carry none.
+		stampCarried := a.takeTurnStamp()
 		buildOpsRequest := func() *deepseek.ClaudeRequest {
 			return deepseek.BuildClaudeRequest(
 				a.Model,
-				a.requestMessages(a.KeepThinking),
+				a.requestMessagesWithStamp(a.KeepThinking, stampCarried),
 				// UNION of two independent chat-wire contributions that meet at
 				// this call: master's def axis (a.chatOpsToolDefs() — the ordinary
 				// surface plus the chat-scoped def) and the branch's prompt axis
@@ -850,6 +891,36 @@ func (a *Agent) ChatOps(userInput string, history []deepseek.Message, images ...
 		}
 		content, toolCalls := res.content, res.toolCalls
 
+		// STALL CHECK (the fingerprint half) — fed at ONE point, immediately
+		// after response extraction, so no `continue` below can bypass it (the
+		// same single feed point runEngine uses). A round with a byte-identical
+		// tool_use (tool name + normalized parameter hash + text prefix)
+		// accumulates; a DIFFERENT parameter — real work — resets to 1.
+		//
+		// Tripped means the model has issued the same call N times running:
+		// that is EVIDENCE of a loop, which is what licenses ending the turn.
+		// It is deliberately NOT "the turn ran N rounds" — a chat turn with 45
+		// distinct tool rounds never reaches this branch, and the arm that
+		// proves it is TestChatOps_TurnPastFortyRoundsKeepsGoing.
+		//
+		// THIS TRIP POINT ANSWERS ONLY FOR ITS OWN HALF: trippedBy(fingerprint)
+		// refuses a streak the POLLING half accumulated, so the mechanism this
+		// message reports is always the one that billed. Reading the bare
+		// tripped() here — or letting the polling trip point below read it —
+		// is how a repeated `read` used to come out as a frozen poll (see
+		// streakOrigin's comment; the red proof is chat_ops_stall_test.go's
+		// short-circuit-B arm).
+		//
+		// The turn ends by RETURNING AN ERROR, exactly the way the degenerate
+		// empty pair below does: the SESSION stays open and can be asked again.
+		// This is the one thing a chat must not inherit from runEngine, which
+		// ends the whole run here.
+		toolStreak.observe(toolCalls, content)
+		if toolStreak.trippedBy(streakOriginFingerprint) {
+			return "", fmt.Errorf("chat turn ended: STALL DETECTED — %d consecutive rounds issued the identical tool call (tool=%s, param hash=%s) with no progress between them; the session is still open — send the request again, /clear to reset, or /quit to exit (see GOPI_TASK_NOTIFY loop-stuck-toolful)",
+				toolStreak.streak, toolStreak.toolName, toolStreak.paramHash)
+		}
+
 		// IS THIS ROUND THE TURN'S ANSWER? Decided HERE — before the round's rows
 		// are written — because a `request` row CLOSES the round it follows
 		// (gopilog's reader stamps the content accumulated before the row with
@@ -867,7 +938,14 @@ func (a *Agent) ChatOps(userInput string, history []deepseek.Message, images ...
 		//
 		// It is the SAME order the task loop already uses (loop.go: assistant
 		// content, then LogRequest), which is why the task path never showed it.
-		acceptAnswer := len(toolCalls) == 0 && strings.TrimSpace(content) != ""
+		// A LEAKED CALL BLOCK IS NOT AN ANSWER: the round counts as this turn's
+		// answer only when its text is not a tool call written as prose
+		// (tool_protocol_leak.go). Keeping it out of this predicate is what keeps
+		// the leaked markup out of the session log's assistant-answer row; the
+		// branch that HANDLES the leak (one-shot correction, then a named refusal)
+		// sits below beside the other no-tool outcomes.
+		leakedMarker, protocolLeak := toolProtocolLeak(content, toolCalls)
+		acceptAnswer := len(toolCalls) == 0 && strings.TrimSpace(content) != "" && !protocolLeak
 
 		// Session JSONL: tool_use blocks + request stats are recorded per ROUND
 		// (each round really did happen on the wire), and the assistant's TEXT is
@@ -925,6 +1003,31 @@ func (a *Agent) ChatOps(userInput string, history []deepseek.Message, images ...
 			// round: the model ended its turn having said NOTHING. Nothing was
 			// streamed there, so asking again duplicates nothing.
 			if strings.TrimSpace(content) != "" {
+				// A CALL BLOCK WRITTEN AS TEXT IS NOT AN ANSWER (row 01a257b0,
+				// tool_protocol_leak.go). This round emitted zero tool_use blocks
+				// and its text IS a call block — the model diverged from the tool
+				// protocol, nothing executed, and accepting the text would render
+				// raw markup to the operator and end the turn as if answered.
+				//
+				// The harness cannot re-parse it into a call (that would be a
+				// second, unreviewed tool-call channel — Rule 3). What it can do
+				// is refuse to call it an answer: correct the model ONCE through
+				// the existing harness-message channel, and if it leaks again end
+				// the turn with a NAMED error rather than a silent stop (Rule 15).
+				if protocolLeak {
+					if a.noteToolProtocolLeak() {
+						// Never accepted as the answer, so never the round the
+						// session log records as the assistant's text — the leak
+						// rides the harness message's own row instead.
+						if a.SessionLog != nil {
+							a.SessionLog.LogUser(newUUIDv4(), toolProtocolLeakCorrection)
+						}
+						a.Ctx.AddAssistantMessageWithThinking(content, nil, res.thinking, res.thinkingSig)
+						a.Ctx.AddUserMessage(toolProtocolLeakCorrection)
+						continue
+					}
+					return "", toolProtocolLeakError(leakedMarker)
+				}
 				// SELF-RECORDING for the tool-enabled chat path: the same ONE
 				// capture the plain path does (loop.go), reached from the round
 				// whose text is the turn's answer — the block the model wrote
@@ -967,6 +1070,27 @@ func (a *Agent) ChatOps(userInput string, history []deepseek.Message, images ...
 		eventSummaries := a.emitToolEvents(toolCalls)
 		results := a.executeToolBatchCtx(ctx, toolCalls)
 		a.emitToolEventResults(toolCalls, results, eventSummaries)
+
+		// STALL CHECK (the polling half) — the same single feed point runEngine
+		// uses, for the same reason: a POLLING round (job action=output) is
+		// legitimate waiting when its arguments repeat, so its stuck signal is
+		// the POLLED STATE instead — a byte-identical RESULT N times running
+		// means the target is frozen. A changed result (a ticking elapsed, a
+		// status flip, a new job id) is a live wait and resets. Non-polling
+		// rounds are handled by the fingerprint check above and are a no-op
+		// here, so the two halves never bill the same round twice.
+		//
+		// THIS TRIP POINT ANSWERS ONLY FOR ITS OWN HALF: trippedBy(poll)
+		// refuses a streak the FINGERPRINT half accumulated. That refusal is
+		// this detector's correctness — without it, the identical `read` shape
+		// above arrives here as "polling rounds returned the identical result …
+		// the polled state is frozen", a diagnosis of a mechanism the round
+		// never used (measured: chat_ops_stall_test.go's mutation-B arm).
+		toolStreak.observeResults(toolCalls, results)
+		if toolStreak.trippedBy(streakOriginPoll) {
+			return "", fmt.Errorf("chat turn ended: STALL DETECTED — %d consecutive polling rounds returned the identical result (tool=%s, param hash=%s), so the polled state is frozen; the session is still open — send the request again, /clear to reset, or /quit to exit (see GOPI_TASK_NOTIFY loop-stuck-toolful)",
+				toolStreak.streak, toolStreak.toolName, toolStreak.paramHash)
+		}
 		for j, tc := range toolCalls {
 			id := tc.ID
 			if id == "" {
@@ -1011,8 +1135,12 @@ func (a *Agent) ChatOps(userInput string, history []deepseek.Message, images ...
 		a.whitelistContextSlim(currentMemorySearchIDs(toolCalls))
 	}
 	if finalContent == "" {
-		return "", fmt.Errorf("chat turn exceeded %d tool rounds without a final answer%s%s",
-			maxChatOpsToolRounds, a.chatOpsCapNote(ctx), chatOpsCapAdvice)
+		// The ONLY way out of the loop without text: the degenerate pair — the
+		// model ended a no-tool round having said nothing, the one-shot
+		// continuation was spent, and the next round did it again. Say THAT
+		// (Rule 15): this file has no round budget any more, so there is no
+		// other cause to name and nothing to blame on a count.
+		return "", fmt.Errorf("chat turn produced no answer: two consecutive rounds ended without text and without tool calls, and the one-shot continuation was already spent — the session is still open; send the request again, /clear to reset, or /quit to exit")
 	}
 
 	// Session JSONL: the turn's answer was already written by the round that

@@ -281,6 +281,17 @@ type MemoryAssetSyncStats struct {
 	// transfer (Rule 15).
 	IncrementDegraded bool
 	IncrementReason   string
+	// MaxRows is the per-session row cap this session ran under, and
+	// RemainingRows is how many eligible rows it did NOT ship because of it.
+	// Capped is true when the cap actually truncated the export.
+	//
+	// These three are the "you stopped early, run again" facts. They are
+	// carried on the SESSION's own report because only the export knows them,
+	// and a capped session that did not say so is indistinguishable from a
+	// converged one — the exact silent-shortfall shape Rule 15 forbids.
+	MaxRows       int
+	Capped        bool
+	RemainingRows int
 }
 
 // SyncImportTally is the peer-side import outcome a serve handler reports
@@ -414,6 +425,30 @@ func MemoryAssetsPeerSession(peer string, cliPeers []string, dbPath string) (*Me
 // keeps the unique-only contract — identity is the exact question, an
 // existing row is never touched, and re-running imports ~0.
 func MemoryAssetsPeerSessionMode(peer string, cliPeers []string, dbPath, mode string) (*MemoryAssetSyncStats, error) {
+	maxRows, err := config.ResolveMemorySyncMaxRows()
+	if err != nil {
+		return nil, fmt.Errorf("memsync assets: %w", err)
+	}
+	return MemoryAssetsPeerSessionModeCapped(peer, cliPeers, dbPath, mode, maxRows)
+}
+
+// MemoryAssetsPeerSessionModeCapped is MemoryAssetsPeerSessionMode with the
+// PER-SESSION ROW CAP given explicitly — how many rows THIS invocation may put
+// on the wire.
+//
+// The cap rides the OUTBOUND patch (SyncExportOptions.MaxRows), which is the
+// only place it can bound both costs the ssh bound competes with: the bytes
+// uploaded AND the peer's apply work. The import side is already insert-only,
+// unique-only and one-COMMIT-per-batch, so the rows a capped session leaves
+// behind are exactly the rows the next session exports — repeating the command
+// converges a corpus larger than one bound, and a kill mid-session keeps every
+// batch it had committed.
+//
+// A caller with maxRows <= 0 gets NO cap: that is the export's own 0-means-
+// unbounded convention, and every channel that can reach here resolves a
+// positive value (config.ResolveMemorySyncMaxRows refuses anything else), so
+// this is the "cap not wired" arm of a test, never a reachable operator state.
+func MemoryAssetsPeerSessionModeCapped(peer string, cliPeers []string, dbPath, mode string, maxRows int) (*MemoryAssetSyncStats, error) {
 	started := time.Now()
 	if err := syncAssetsPeerWhitelisted(peer, cliPeers); err != nil {
 		return nil, err
@@ -436,7 +471,7 @@ func MemoryAssetsPeerSessionMode(peer string, cliPeers []string, dbPath, mode st
 	// export to FULL and says so in one line (Rule 15) — never a silent
 	// asymmetry, and never a run that reports a saving it did not achieve.
 	identities, degraded, cause := syncAssetsPeerIdentitiesOrDegrade(peer, cliPeers, dbPath)
-	patch, exportStats, err := SyncExport(SyncExportOptions{DBPath: dbPath, ExcludeIdentities: identities})
+	patch, exportStats, err := SyncExport(SyncExportOptions{DBPath: dbPath, ExcludeIdentities: identities, MaxRows: maxRows})
 	if err != nil {
 		return nil, fmt.Errorf("memsync assets: export: %w", err)
 	}
@@ -481,6 +516,14 @@ func MemoryAssetsPeerSessionMode(peer string, cliPeers []string, dbPath, mode st
 	caller.IncrementDegraded = degraded
 	if cause != nil {
 		caller.IncrementReason = cause.Error()
+	}
+	// The cap's facts ride from the CALLER for the same reason the increment's
+	// do: they are properties of the export this side ran, not of the ssh leg,
+	// and the session returns the LEG's object.
+	if exportStats != nil {
+		caller.MaxRows = maxRows
+		caller.Capped = exportStats.Capped
+		caller.RemainingRows = exportStats.Remaining
 	}
 	pushRows := len(patch.Rows)
 	if !push {
@@ -565,6 +608,12 @@ func MemoryAssetsSessionApplyReport(legStats *MemoryAssetSyncStats, caller Memor
 	stats.PeerIdentities = caller.PeerIdentities
 	stats.IncrementDegraded = caller.IncrementDegraded
 	stats.IncrementReason = caller.IncrementReason
+	// The per-session cap is a caller fact for the same reason: only the
+	// export knows whether it truncated. Copied unconditionally so a leg that
+	// reports nothing cannot make a capped session look converged.
+	stats.MaxRows = caller.MaxRows
+	stats.Capped = caller.Capped
+	stats.RemainingRows = caller.RemainingRows
 	if !push {
 		// A pull-only leg ships an EMPTY patch (see the session's own note),
 		// so the peer imported nothing from us.
@@ -693,7 +742,15 @@ func MemoryAssetsDryRun(peer string, cliPeers []string, dbPath string) (*SyncPat
 		return nil, nil, nil, err
 	}
 	identities, degraded, cause := syncAssetsPeerIdentitiesOrDegrade(peer, cliPeers, dbPath)
-	patch, exportStats, err := SyncExport(SyncExportOptions{DBPath: dbPath, ExcludeIdentities: identities})
+	// The SAME per-session cap the real session runs under: a rehearsal that
+	// sized a different patch than the run it rehearses would answer a
+	// question nobody asked (the cap is exactly what an operator uses
+	// --dry-run to check).
+	maxRows, err := config.ResolveMemorySyncMaxRows()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("memsync assets: %w", err)
+	}
+	patch, exportStats, err := SyncExport(SyncExportOptions{DBPath: dbPath, ExcludeIdentities: identities, MaxRows: maxRows})
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("memsync assets: export: %w", err)
 	}
@@ -707,6 +764,11 @@ func MemoryAssetsDryRun(peer string, cliPeers []string, dbPath string) (*SyncPat
 	report.IncrementDegraded = degraded
 	if cause != nil {
 		report.IncrementReason = cause.Error()
+	}
+	report.MaxRows = maxRows
+	if exportStats != nil {
+		report.Capped = exportStats.Capped
+		report.RemainingRows = exportStats.Remaining
 	}
 	return patch, exportStats, report, nil
 }

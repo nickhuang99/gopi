@@ -49,6 +49,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -161,6 +162,33 @@ func (r *DeliveryRetryReport) Owed() bool {
 	return r != nil && r.Status == deliveryRetryStatusBlocked
 }
 
+// Undelivered reports whether this attempt left the row's work where no peer can
+// reach it — the "the debt is REAL and still unpaid" predicate. It is wider than
+// Owed() on purpose, and the difference is a fact an operator acts on:
+//
+//	blocked     the gates refused and the peer does not hold the branch;
+//	no-channel  no peer resolved on this host, so no delivery is possible here;
+//	unreadable  the row or its deliverable could not be read, so nothing was
+//	            even attempted.
+//
+// The remaining dispositions are all NOT debts: delivered / already-delivered /
+// already-merged / inherited / no-local-branch each mean the work reaches the
+// peer, or that there was never anything to hand over. A caller that has just
+// closed a row on an ABNORMAL end (cmd/agent's delivery-owed leg) asks this to
+// decide whether its one line is owed, so it never has to restate the vocabulary
+// above as bare string literals (Rules 1/14: this table has exactly one owner,
+// this file).
+func (r *DeliveryRetryReport) Undelivered() bool {
+	if r == nil {
+		return false
+	}
+	switch r.Status {
+	case deliveryRetryStatusBlocked, deliveryRetryStatusNoChannel, deliveryRetryStatusUnreadable:
+		return true
+	}
+	return false
+}
+
 // DeliveryRetryLine renders the one line an operator (and the pass log) reads.
 func DeliveryRetryLine(r *DeliveryRetryReport) string {
 	if r == nil {
@@ -266,6 +294,55 @@ func deliveryRetryOne(ctx context.Context, db *sql.DB, row deliveryRetryRow) *De
 			// newest trail entry is the record), and re-appending it on every
 			// tick would drip identical lines down an append-only trail.
 			return rep
+		}
+	}
+	// A ROW THAT NAMES ITS REPO BUT NO BRANCH IS STILL DELIVERABLE when a
+	// ground exists on disk (task_delivery_retry_branch.go): the branch is
+	// read back from the directories that already exist instead of being
+	// declared unreadable. Measured (row 01a22d5e, 2026-12-01): three failed
+	// rows carried their work on a live clone workspace while the ledger field
+	// was blank, so the delivery face answered `unreadable` and the work was
+	// never even looked at.
+	//
+	// THE RESOLUTION IS WRITTEN BACK (the row is the place the next reader
+	// looks, and a field that stays blank would re-derive this every time), and
+	// it is written through the ONE stamp writer so the ONE-OWNER guards still
+	// apply — a branch another row names is not adopted here either. A
+	// resolution that cannot be WRITTEN still DELIVERS: the measurement is what
+	// this pass needs, the stamp is a convenience (Rule 15: the ledger hiccup is
+	// reported, the run continues).
+	if row.Repo != "" && row.Branch == "" && taskTerminalStatus(row.Status) {
+		ground := deliveryRetryResolveGround(ctx, row)
+		if ground.Branch == "" {
+			rep.Status = deliveryRetryStatusUnreadable
+			rep.Detail = "the row records no branch, and no ground on disk named one — " +
+				deliveryRetryGroundProbes(ground.Sources)
+			deliveryRetryRecord(ctx, db, rep)
+			return rep
+		}
+		row.Branch = ground.Branch
+		rep.Branch = ground.Branch
+		// THE ONE-OWNER RULE STILL GOVERNS THE WRITE (the same guard the claim
+		// seam applies, and the reason three measured rows carry no branch at
+		// all: `branch master is already named by row 01a1b44b-…`). A
+		// resolution another row already names is NOT bound to this one — the
+		// delivery still proceeds (the branch is a fact of the ground, and this
+		// leg exists to ask whether the work is reachable), but the LEDGER is
+		// not given a second owner.
+		owner, oErr := taskBranchRowOwner(row.TaskID, row.Repo, ground.Branch)
+		switch {
+		case oErr != nil:
+			taskNotifyLog("delivery retry: row %s: the branch %s was read from %s but cannot be PROVEN unowned (%v) — the row keeps no branch",
+				row.TaskID, ground.Branch, ground.Dir, oErr)
+		case owner != "":
+			taskNotifyLog("delivery retry: row %s: the branch %s read from %s is already named by row %s — not binding this row to another row's branch",
+				row.TaskID, ground.Branch, ground.Dir, owner)
+		default:
+			if _, err := taskBackfillDeliverableWorktreeAt(
+				row.TaskID, "", ground.Branch, &row.Repo, taskWorktreeStampMomentClaim); err != nil {
+				taskNotifyLog("delivery retry: row %s: recording the branch %s read from %s: %v",
+					row.TaskID, ground.Branch, ground.Dir, err)
+			}
 		}
 	}
 	if !taskTerminalStatus(row.Status) || row.Repo == "" || row.Branch == "" {
@@ -852,9 +929,19 @@ func deliveryRetryCloneConfig(ctx context.Context, ground string, row deliveryRe
 	// cmd/agent uses, so a repair pushes to the repository the row names rather
 	// than the host's dev_repo — the defect measured 2026-11-22 (row
 	// 01a20059-fc11) where a sudoku row was grounded on a gopi clone.
+	//
+	// AND A REFUSED CONTRACT IS REFUSED HERE TOO. The resolver's third verdict
+	// (Refuse) means the row's own deliverable.repo cannot receive this push;
+	// repairing by publishing to a different repository would move this row's
+	// commits somewhere the row never named, so the repair leg declines with the
+	// same sentence the run-time legs return.
+	cloneSrc := devworkspace.ResolveCloneSource(row.Repo, root, devRepo, row.TaskID)
+	if cloneSrc.Refuse {
+		return devworkspace.Config{}, errors.New(cloneSrc.RefuseReason)
+	}
 	cfg := devworkspace.Config{
 		TaskID:  row.TaskID,
-		DevRepo: devworkspace.ResolveCloneSource(row.Repo, root, devRepo).Repo,
+		DevRepo: cloneSrc.Repo,
 		// THE ROW'S DECLARATION, BESIDE THE RESOLVED SOURCE (epic measured
 		// 2026-11-22, row 01a200a0-6062): a repair leg runs on the same ground the
 		// run-time leg opened, so its empty sentence must carry the same scope —
@@ -909,6 +996,21 @@ func deliveryRetryCloneConfig(ctx context.Context, ground string, row deliveryRe
 		cfg.GroundBranch = own
 		cfg.BaseBranch = devworkspace.DefaultBranch
 	}
+	// THE DECLARED DELIVERY TARGET IS READ BEFORE THE BUILD LOOP, and that order
+	// is load-bearing (epic 01a20a61): the loop below RETURNS as soon as a repo
+	// declares a build, so a Delivery assignment placed inside it would be
+	// skipped on every ordinary repo — the knob would appear to exist and would
+	// do nothing on the one leg that repairs a delivery. ONE resolver
+	// (devworkspace.ResolveDeclaredDelivery), the same one the spawn leg and the
+	// run-time fallback use, so the three sites cannot drift.
+	if target, source, derr := devworkspace.ResolveDeclaredDelivery(row.Repo); derr != nil {
+		fmt.Fprintf(cfg.Log, "%sthe declared delivery target for %s could not be read (%v) — "+
+			"delivering into %s instead\n", devworkspace.CloneChannelPrefix, row.Repo, derr, cfg.DevRepo)
+	} else if target != "" {
+		cfg.Delivery = target
+		fmt.Fprintf(cfg.Log, "%sdelivery point %s (declared by %s)\n",
+			devworkspace.CloneChannelPrefix, target, source)
+	}
 	var looked []string
 	if origin := deliveryProofGitRead(ctx, ground,
 		"remote", "get-url", deliveryProofOriginRemote); origin != "" {
@@ -934,8 +1036,9 @@ func deliveryRetryCloneConfig(ctx context.Context, ground string, row deliveryRe
 		}
 	}
 	// NO DECLARATION IS NOT AN ERROR HERE: cfg.Build stays empty on purpose so
-	// AttemptDelivery refuses with its own sentence (Rule 12 — the command is
-	// declared, never discovered, never defaulted).
+	// AttemptDelivery SKIPS the build and records the skip with its own sentence
+	// (Rule 12 — the command is declared, never discovered, never defaulted), and
+	// the delivery proceeds UNBUILT rather than failing the row.
 	return cfg, nil
 }
 

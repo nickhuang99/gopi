@@ -65,13 +65,11 @@ package scratch
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -280,7 +278,7 @@ func probeMountPoint(target string) (bool, error) {
 	if err == nil {
 		return false, nil
 	}
-	if errors.Is(err, syscall.ENOTCONN) {
+	if mountEndpointDisconnected(err) {
 		return true, nil
 	}
 	return false, fmt.Errorf("stat %s: %w", target, err)

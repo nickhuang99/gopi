@@ -161,11 +161,28 @@ const (
 // one place the clock's own vocabulary had a second, hand-written copy
 // (Rule 1/13/14 — the change that folded ticks into minutes would have left it
 // saying "t+300s" about a clock that never paints that).
+//
+// The THRESHOLD is shared by both clock spellings in loop.go; what each one
+// attaches to it is not (see tickDecisionAction, and clockRuleUnlimited's own
+// comment for why the "cut scope" half belongs only to the budgeted line).
 const tickDecisionAfter = 5 * time.Minute
 
 // tickDecisionLabel is tickDecisionAfter written the way the clock writes
 // (durationTier + the tick spelling), e.g. "[t+~5m]".
 var tickDecisionLabel = tickLabelOf(tickDecisionAfter)
+
+// tickDecisionAction is the BUDGET-INDEPENDENT half of the tick's decision: past
+// tickDecisionAfter a single call is the wrong tool and must be backgrounded.
+// That is true whatever the session budget is, which is why it is ONE constant
+// both clock spellings in loop.go share (Rule 1/13/14) and not a sentence typed
+// at each site.
+//
+// The other half — "or cut scope" — deliberately does NOT live here: scope is
+// cut against a ceiling, so only the BUDGETED spelling (clockRuleBase) may say
+// it. The unlimited spelling exists because there is no ceiling, and teaching
+// the cut there contradicted the "BUDGET: unlimited — no planning ceiling" line
+// carried in the same prompt.
+const tickDecisionAction = "job(action=start)"
 
 // TurnStamp is the PER-REQUEST time signal — the tick a REQUEST carries, plus
 // how long passed since the previous one.
@@ -382,60 +399,25 @@ func (a *Agent) turnStampLine() string {
 	return msg
 }
 
-// turnStampForRequest is turnStampLine PLUS the one request-level exemption the
-// wire shape imposes on it: the FIRST request of a PLAIN PROMPT run carries no
-// stamp at all.
+// requestMessages is the ONE request-assembly entry point: the conversation the
+// wire would send, plus — when this request OPENS the turn — the turn stamp
+// appended as the last user message.
 //
-// WHY THE EXEMPTION IS DECIDED BEFORE THE MINT. Minting a stamp is not a pure
-// read — SessionClock.TurnStamp advances lastRequest, the field that makes the
-// NEXT request's gap measurable — so the order of the two facts decides which
-// number the run gets. Deciding the exemption FIRST (on a.plainPrompt and the
-// clock's own First, both readable without minting) means the tick this request
-// never carried is genuinely absent, and the run's FIRST MINTED stamp is the
-// one its second request really received — the gap it reports is measured from
-// a moment the model was actually spoken to. The rejected alternative, minting
-// and then discarding the text, would report the second request's gap from a
-// stamp nobody received: an invented number rather than a missing one (Rule 15).
-//
-// WHY ONLY THE FIRST REQUEST, AND ONLY FOR A PLAIN PROMPT. The exemption exists
-// because on this surface the stamp has nowhere to sit: requestMessages appends
-// it as a user-role message, consecutive user text is MERGED on the wire
-// (deepseek/claude_client.go BuildClaudeRequest keeps roles alternating), and on
-// a plain prompt the preceding user message IS the operator's text — so the
-// stamp would land INSIDE the prompt, and `gopi -h`'s `"<prompt>"  The task
-// text` is the whole promise of that surface (RP-1;
-// cmd/agent/cli_runpath_boundary_rp1_test.go measures it at the real boundary).
-// From the second request on there is an assistant turn in between, so the
-// stamp sits in its own user slot where it belongs: the exemption costs the
-// prompt's run ONE tick, not its time base — every later request of the SAME
-// run takes the normal branch, because the clock's First is false by then.
-//
-// A chat surface (plainPrompt false) is untouched: its first request keeps the
-// stamp its own fixtures pin (cmd/agent/cli_lineedit_test.go's
-// stamps == requests, internal/agent/sessionbudget_everyround_test.go).
-func (a *Agent) turnStampForRequest() string {
-	if a == nil || a.Clock == nil {
-		return ""
-	}
-	if a.plainPrompt && a.Clock.TurnStamp().First {
-		return ""
-	}
-	return a.turnStampLine()
-}
-
-// requestMessages returns the message list for ONE request: the conversation
-// the wire would send, plus the CURRENT turn stamp appended as the last user
-// message.
+// IT CONSUMES THE TURN OPENING (takeTurnStamp), which is what makes the tool
+// loop silent: an input arms the stamp once (openTurn), the request that answers
+// it carries it, and the requests that answer TOOL RESULTS afterwards find
+// nothing armed. One loop round therefore carries at most one stamp whatever it
+// does, and a rebuilt request (the send-time cap's shrink retry) goes through
+// requestMessagesWithStamp with the round's OWN answer instead of consuming a
+// second time.
 //
 // WHY THE STAMP IS APPENDED HERE RATHER THAN STORED IN Ctx.Messages. It is a
 // property of NOW, not of the conversation: a stored stamp would be a second
 // copy that goes stale the moment the next request is assembled (and a
 // persistent chat would accumulate one per round forever). Appending at the
-// request-assembly point gives every request — including a pure conversation
-// round with no tool call, which is the whole defect this closes — the current
-// tick and the gap since the previous request, while costing exactly ONE extra
-// message of O(1) length per request and leaving the conversation itself
-// (compaction, checkpoints, the operator's transcript) untouched.
+// request-assembly point keeps the conversation itself — compaction,
+// checkpoints, the operator's transcript — untouched, while costing exactly ONE
+// message of O(1) length per CARRIED request.
 //
 // LAST is also the safe position on the wire: a user text message appended at
 // the end merges into the preceding block (the "extra text block in a
@@ -444,21 +426,107 @@ func (a *Agent) turnStampForRequest() string {
 //
 // A nil Clock (or nil Ctx) returns the plain wire messages: an Agent{} literal
 // in a test sends exactly the request it sent before, byte for byte.
-//
-// THE STAMP IS MINTED BY turnStampForRequest, not by turnStampLine directly:
-// that is the one place that knows a plain prompt's FIRST request must reach the
-// model with nothing around the operator's text (see its comment — the wire
-// merges consecutive user messages, so an appended stamp lands INSIDE the
-// prompt). The exemption is decided before the mint, so the run's time base
-// survives it.
 func (a *Agent) requestMessages(keepThinking bool) []deepseek.Message {
+	return a.requestMessagesWithStamp(keepThinking, a.takeTurnStamp())
+}
+
+// requestMessagesWithStamp is requestMessages with the round's stamp decision
+// already taken, so every build of ONE request agrees with itself: the send-time
+// cap may rebuild a request after shrinking the context, and a rebuild that
+// re-consumed the turn opening would send the round's second build with no stamp
+// at all — a turn-opening request silently losing its time signal to a retry
+// (Rule 15: the decision is taken once per ROUND, not once per build).
+func (a *Agent) requestMessagesWithStamp(keepThinking bool, stampCarried bool) []deepseek.Message {
 	if a == nil || a.Ctx == nil {
 		return nil
 	}
 	msgs := a.Ctx.WireMessages(keepThinking)
-	stamp := a.turnStampForRequest()
+	stamp := a.turnStampForRequest(stampCarried)
 	if stamp == "" {
 		return msgs
 	}
-	return append(msgs, deepseek.Message{Role: "user", Content: stamp})
+	return append(msgs, deepseek.Message{Role: roleUserMessage, Content: stamp})
+}
+
+// turnStampForRequest renders THIS request's stamp, or "" when the request
+// carries none. TWO exemptions, composed here so the three assembly sites share
+// one answer (Rules 1/13/14):
+//
+//  1. THE OPERATOR'S RULING (2026-12-06, final; it supersedes the earlier
+//     "throttle by elapsed span" proposal): only the request opened by an INPUT
+//     carries a stamp. A request the turn opened answers TOOL RESULTS — its own
+//     work coming back — and carries nothing. That decision is taken by the
+//     caller (openTurn/takeTurnStamp, one round at a time) and arrives here as
+//     stampCarried; this function never re-derives it.
+//  2. A PLAIN PROMPT's FIRST request still carries no stamp TEXT.
+//
+// WHY THE PLAIN-PROMPT EXEMPTION IS DECIDED BEFORE THE MINT. Minting is not a
+// pure read — SessionClock.TurnStamp advances lastRequest, the field the NEXT
+// stamp's gap is measured from — so minting and then discarding the text would
+// make a later gap count from a moment nobody was spoken to: an invented number
+// instead of an absent one (Rule 15). The exemption is therefore decided on
+// a.plainPrompt and the clock's own First, both readable without minting.
+//
+// WHY ONLY THE FIRST REQUEST, AND ONLY FOR A PLAIN PROMPT. On that surface the
+// stamp has nowhere to sit: consecutive user text is MERGED on the wire
+// (deepseek/claude_client.go BuildClaudeRequest keeps roles alternating) and the
+// preceding user message IS the operator's text, so an appended stamp lands
+// INSIDE the prompt — while `gopi -h` promises `"<prompt>"  The task text`
+// (RP-1; cmd/agent/cli_runpath_boundary_rp1_test.go measures it at the real
+// boundary). A plain prompt's LATER requests are in-turn by the ruling above, so
+// that surface carries no stamp at all — the honest consequence of having
+// nowhere to put one, not a second exemption invented to hide it.
+func (a *Agent) turnStampForRequest(stampCarried bool) string {
+	if a == nil || a.Clock == nil || !stampCarried {
+		return ""
+	}
+	if a.plainPrompt && a.Clock.TurnStamp().First {
+		return ""
+	}
+	return a.turnStampLine()
+}
+
+// openTurn reports that a TURN-OPENING input has just entered the conversation:
+// the next request assembled will carry the turn stamp, and every request after
+// it in the same turn will not.
+//
+// IT IS THE ONE PRODUCER of the request-level stamp decision (Rule 14). The
+// inputs that call it are exactly the ones the session record already calls turn
+// openings — the person's text, a resumed continuation, a briefing, a
+// `gopi notify` delivery, a `chat_surface action=type` instruction — and the
+// predicate that decides that class for the RECORD is
+// sessionevent.IsTurnOpeningRow. The conversation cannot answer it on its own
+// (`deepseek.Message` carries no source face), which is why the caller — the
+// only party that knows what it just appended — states it here rather than a
+// reader guessing it later.
+//
+// EVERYTHING ELSE THE HARNESS APPENDS INSIDE A TURN IS MACHINERY and calls
+// nothing: a truncation notice, an end-turn nudge, a dead-end reminder, a task
+// checkpoint, a job-completion notice, a hippocampus memo. They are appended
+// mid-turn, so they neither open one nor need a clock reading of their own.
+//
+// Nil-safe: an Agent{} literal in a test has no clock, and turnStampForRequest
+// returns "" for it whatever this flag says.
+func (a *Agent) openTurn() {
+	if a == nil {
+		return
+	}
+	a.turnStampPending = true
+}
+
+// takeTurnStamp answers "does the request about to be built carry the turn
+// stamp" and CLEARS the arming — the consumption that makes a turn carry exactly
+// one stamp however many rounds it runs.
+//
+// It is called ONCE PER ROUND by the three assembly sites (loop.go runEngine,
+// loop.go Agent.Chat, chat_ops.go), and the answer is handed down through
+// requestMessagesWithStamp, so a request the send-time cap has to rebuild
+// carries the same answer as the first build. A nil Agent (or one with nothing
+// armed) answers false: no input, no stamp.
+func (a *Agent) takeTurnStamp() bool {
+	if a == nil || !a.turnStampPending {
+		return false
+	}
+	a.turnStampPending = false
+	return true
 }

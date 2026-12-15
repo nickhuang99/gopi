@@ -403,7 +403,7 @@ func sessionContextExport(sessionID string, turn, round int, out string, section
 			return ctxdump.Summary{}, err
 		}
 	}
-	req, err := ctxdump.RequestAtTurn(rawLog, addr)
+	req, err := ctxdump.RequestAtTurn(rawLog, sessionPath, addr)
 	if err != nil {
 		return ctxdump.Summary{}, err
 	}

@@ -6,7 +6,7 @@ package shot
 // WHY THIS EXISTS. Filming a terminal used to be a shell pipeline whose display
 // logic lived in scripts/replay/display.sh, and its failure path was a GUESS
 // written as a conclusion ("no free X display in :62..:73 — a leaked server is
-// holding them"). Three defects were measured in that one sentence (zbook
+// holding them"). Three defects were measured in that one sentence (peer1
 // 2026-10-02): the range was the AUTHOR'S MACHINE written as a constant (this
 // host held servers at :0 :1 :62 :85 :97 :240); Xvfb's OWN diagnostic for every
 // attempt was already on disk at <scratch>/xvfb-<n>.log and was never read, so
@@ -407,7 +407,7 @@ func displayKillIncarnation(pid int, startTicks string, sig syscall.Signal) erro
 		return fmt.Errorf("refusing to signal display server pid %d: its incarnation changed (started at %s, the record says %s) — a recycled pid must never be signalled",
 			pid, strings.TrimSpace(nowTicks), strings.TrimSpace(startTicks))
 	}
-	if err := syscall.Kill(pid, sig); err != nil {
+	if err := killPID(pid, sig); err != nil {
 		if errors.Is(err, syscall.ESRCH) || strings.Contains(err.Error(), "process already finished") {
 			return nil
 		}
@@ -516,7 +516,7 @@ func tryFilmDisplay(serverExe string, number int, socketDir, logPath string) (*F
 		}
 		// A server that already exited will never register: stop early so the
 		// classification reads ITS log rather than waiting out the settle.
-		if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
+		if err := probeAlive(cmd.Process); err != nil {
 			break
 		}
 		time.Sleep(displayPollStep) //stylegate:allow-sleep polling the server's own registration socket

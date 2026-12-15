@@ -577,6 +577,25 @@ func (v *Value) suppressEnterAt(origin ReadOrigin, now time.Time) bool {
 	return origin == ReadOriginTyped && v.burstActive && now.Sub(v.burstEnd) <= v.burstWindow()
 }
 
+// SubmitSuppressed reports whether a SUBMIT key (KeySubmit — Ctrl+Enter on a
+// protocol-capable terminal, or the fallback Ctrl+O) arriving at now from origin
+// falls inside a paste burst and must be read as pasted content instead. It is
+// the SAME predicate Enter uses (suppressEnterAt): one paste-burst policy, asked
+// by every key that could end the line.
+func (v *Value) SubmitSuppressed(origin ReadOrigin, now time.Time) bool {
+	return v.suppressEnterAt(origin, now)
+}
+
+// ResetBurst drops the paste-burst state (a submitted line ends the burst).
+func (v *Value) ResetBurst() { v.resetBurst() }
+
+// NoteSubmitSuppressed records a suppressed submit key: the newline it turned
+// into is already in the buffer, and the burst's window is extended so a run of
+// them inside one paste stays content (the same tail-extend Enter does).
+func (v *Value) NoteSubmitSuppressed(now time.Time) {
+	v.burstEnd = now
+}
+
 // Enter classifies an Enter arriving at now from origin and returns whether it
 // was suppressed as pasted content.
 //

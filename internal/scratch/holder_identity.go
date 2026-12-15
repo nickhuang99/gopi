@@ -1,7 +1,7 @@
 // holder_identity.go — WHO is holding a candidate, and does that holder have any
 // business with it.
 //
-// THE DEFECT THIS FILE CLOSES (measured 2026-11-17, host the host, task
+// THE DEFECT THIS FILE CLOSES (measured 2026-11-17, host this host, task
 // 01a1e663). `gopi tool scratch-gc --explain` judged 2997 candidates and found 0
 // collectable. Twelve roots whose OWNER the kernel had proven GONE (`outcome=gone`)
 // were kept by one sentence: "a live process holds it (the /proc cwd|fd|exe|maps

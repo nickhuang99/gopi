@@ -202,6 +202,36 @@ var baseClaimRefTokens = []string{"origin/master", "refs/remotes/origin/master"}
 // ordinary prose.
 var baseClaimRefQualifiers = []string{"origin/", "refs/"}
 
+// baseClaimGroundHeadWord is the word that names a GROUND's own HEAD — the THIRD
+// declaration shape this scanner reads, and the one this epic was filed for.
+//
+// THE MEASURED CASE (rows 01a20a3d / 01a20a49 / 01a20a5f, 2026-11-24). A PA
+// measured a gate inside ANOTHER ROW'S GROUND and reported the result as
+// "the gate is RED on HEAD", naming the ground's HEAD in the way that ground's
+// own record spells it:
+//
+//   - 在 origin/master 的祖先 HEAD 上（worktree `/home/user/workspace/<id>`，HEAD `576b3a0e4e20c8a0ca45297a5c4aae370945f736`），…
+//
+// That revision was SIX commits behind the integration tip and the defect it
+// pointed at had already been fixed there (520203e8f), so three rows were
+// dispatched to repair work that no longer existed — and the seam this file
+// feeds was SILENT on the line (measured: claims=0 misses=0, while the sibling
+// controls "on master a802b47" answer 1). A measurement object named as a
+// ground's HEAD is a base declaration in the exact sense this scanner exists
+// for: it states WHERE the briefing's numbers were taken, and it is the element
+// that goes stale.
+//
+// It is matched CASE-SENSITIVELY and as a whole word: git spells HEAD in upper
+// case, and the lower-case English word ("the head of the queue") names no
+// revision.
+const baseClaimGroundHeadWord = "HEAD"
+
+// baseClaimHeadOperandRunes are the characters that turn a HEAD into an
+// OPERAND instead of a measurement object: `HEAD:cmd/agent/x.go` is a git
+// object path, `HEAD~3` / `HEAD^2` are relative revisions of whatever tree the
+// reader happens to stand in. None of them states "this is the tree I measured".
+const baseClaimHeadOperandRunes = ":~^!"
+
 // baseClaimRefBranchLeadIns are the words that pin a revision to a BARE branch
 // name — the spelling "on master a802b47", which names exactly the same
 // measurement object as "origin/master a802b47" (row 01a18231's epic names both
@@ -281,7 +311,8 @@ func BaseClaimMissesIn(body string) []BaseClaimMiss {
 	var out []BaseClaimMiss
 	seen := map[string]bool{}
 	for _, line := range strings.Split(body, "\n") {
-		if baseClaimBaseWordIn(line) < 0 && baseClaimRefPinIn(line) < 0 {
+		headPins := baseClaimGroundHeadPinsIn(line)
+		if baseClaimBaseWordIn(line) < 0 && baseClaimRefPinIn(line) < 0 && len(headPins) == 0 {
 			continue
 		}
 		for _, tok := range baseClaimRefusedTokensIn(line) {
@@ -292,6 +323,10 @@ func BaseClaimMissesIn(body string) []BaseClaimMiss {
 			out = append(out, BaseClaimMiss{Line: strings.TrimSpace(line), Token: tok})
 		}
 		if tok := baseClaimRefMissTokenIn(line); tok != "" && !seen[tok] {
+			seen[tok] = true
+			out = append(out, BaseClaimMiss{Line: strings.TrimSpace(line), Token: tok})
+		}
+		if tok := baseClaimGroundHeadMissTokenIn(line, headPins); tok != "" && !seen[tok] {
 			seen[tok] = true
 			out = append(out, BaseClaimMiss{Line: strings.TrimSpace(line), Token: tok})
 		}
@@ -365,7 +400,15 @@ func BaseClaimLineExcerpt(line string) string {
 func baseClaimCommitIn(line string) string {
 	i := baseClaimBaseWordIn(line)
 	if i < 0 {
-		return baseClaimRefCommitIn(line)
+		if c := baseClaimRefCommitIn(line); c != "" {
+			return c
+		}
+		// THE THIRD SPELLING (this epic): the revision a GROUND's own HEAD was
+		// at when the briefing measured something in it. It is a measurement
+		// object in exactly the sense the other two are, and it is the one that
+		// goes stale silently — three rows were dispatched to repair a defect the
+		// integration branch had already fixed because this arm did not exist.
+		return baseClaimGroundHeadCommitIn(line)
 	}
 	commit := baseClaimCommitAfter(line, i)
 	if commit == "" || baseClaimRevisionVerbBefore(line, i, commit) {
@@ -480,6 +523,28 @@ func baseClaimTallyAfter(line string, after int, commit string) bool {
 		}
 	}
 	return false
+}
+
+// baseClaimGroundHeadMissTokenIn returns the revision-LENGTH token pinned to a
+// GROUND-HEAD word that the shape predicate REFUSES — the ground-HEAD arm's half
+// of the miss record, and the one that makes "HEAD `deadbeef`" audible instead of
+// silent (Rule 15: a refusal the seam cannot see is the same as declaring
+// nothing).
+//
+// Only a pin that COULD declare is examined (baseClaimGroundHeadPinsIn already
+// refused commands, operands and longer words), so a `git show HEAD:…` line never
+// grows a record, and only the tokens inside baseClaimLookaheadRunes count — the
+// same distance bound the declaration arm reads.
+func baseClaimGroundHeadMissTokenIn(line string, pins []int) string {
+	for _, at := range pins {
+		for _, tok := range baseClaimTokensWithin(line[at:], baseClaimLookaheadRunes) {
+			if len(tok) < baseClaimMinMissTokenLen || implClaimShaShape(tok) {
+				continue
+			}
+			return tok
+		}
+	}
+	return ""
 }
 
 // baseClaimRefMissTokenIn returns the revision-LENGTH token pinned to a ref that
@@ -626,10 +691,53 @@ func baseClaimRefQuotedShape(line string, after int, commit string) bool {
 	if q == 0 {
 		return false
 	}
+	return baseClaimQuoteClosesAfter(line, after, commit, q)
+}
+
+// baseClaimSpanQuotedShape is the ONE quotation criterion the ref arm and the
+// ground-HEAD arm read, minus the ref arm's own "the quotation hugs the pin"
+// exception: does the span from start (the pin's own first rune) through the end
+// of commit stand inside a quotation whose closing rune is the one that opened
+// it?
+//
+// It is factored out rather than copied so the two arms cannot drift: the
+// measured failures this criterion closed (row 01a1a620's quoted positive
+// controls, row 01a18232's probe table) are failures of the CRITERION, not of one
+// spelling, and this epic's ground-HEAD arm must not re-open them in a third
+// spelling.
+//
+// The hug exception is deliberately NOT read here: for the ground-HEAD spelling
+// the repo's ordinary declaration is "- …，HEAD `576b3a0e4`" — a fence on the
+// REVISION — so a hug test would silence exactly the shape this arm was added
+// for. What keeps its specimens out is the quotation SPAN: "`HEAD 2f697e5`"
+// carries an opening fence before the WORD and its closing fence after the
+// revision, so the pair sits inside one quotation; a declaration's fence opens
+// and closes on the revision alone.
+func baseClaimSpanQuotedShape(line string, start, after int, commit string) bool {
 	at := strings.Index(line[after:], commit)
 	if at < 0 {
 		// The revision was read off this line by construction; a location that
 		// cannot be re-found is not a reason to invent a quotation (Rule 15).
+		return false
+	}
+	q := baseClaimSpanOpenQuote(line, start, after+at+len(commit))
+	if q == 0 {
+		return false
+	}
+	return baseClaimQuoteClosesAfter(line, after, commit, q)
+}
+
+// baseClaimQuoteClosesAfter reports condition B of the specimen criterion: the
+// first quoting rune after the revision is the one that opened the span, or the
+// line reports this scanner's OWN answer after it (baseClaimProbeTallyWords).
+//
+// B reads "the first quoting rune after" rather than "immediately after" because
+// a CJK clause closes AFTER its prose (`BaseClaimsIn("rebase 到 origin/master
+// f2d6d39 之上")`), and a closure that demanded adjacency would miss exactly the
+// quoted sample row 01a1a620 was filed for.
+func baseClaimQuoteClosesAfter(line string, after int, commit string, q rune) bool {
+	at := strings.Index(line[after:], commit)
+	if at < 0 {
 		return false
 	}
 	tail := line[after+at+len(commit):]
@@ -642,6 +750,126 @@ func baseClaimRefQuotedShape(line string, after int, commit string) bool {
 		}
 	}
 	return false
+}
+
+// baseClaimGroundHeadCommitIn returns the revision a GROUND's own HEAD is named
+// at on this line — the THIRD declaration shape (this epic), and the only one
+// whose staleness is invisible: a base word or a ref names a revision the
+// briefing was measured against, while "HEAD `<rev>`" names the tree, and a
+// reader who takes it for the integration tip measures the wrong repository.
+//
+//   - 在 origin/master 的祖先 HEAD 上（worktree `/home/user/workspace/<id>`，
+//     HEAD `576b3a0e4e20c8a0ca45297a5c4aae370945f736`），…       DECLARES — the
+//     measured case: 6
+//     commits behind
+//     HEAD `576b3a0e4`                                           DECLARES
+//     the gate is red at HEAD 576b3a0e4                          DECLARES
+//     $ git show HEAD:cmd/agent/x_test.go | grep '"/tmp"'        COMMAND — a git
+//     object path, not
+//     a measurement
+//     git rev-parse HEAD                                          COMMAND — and it
+//     names no revision
+//     HEAD~3 / HEAD^2                                            OPERAND — a
+//     relative
+//     revision, not a
+//     tree that was
+//     measured
+func baseClaimGroundHeadCommitIn(line string) string {
+	for _, at := range baseClaimGroundHeadPinsIn(line) {
+		commit := baseClaimCommitAfter(line, at)
+		if commit == "" {
+			continue
+		}
+		if baseClaimGroundHeadQuotedShape(line, at, commit) {
+			// The pair stands inside one quotation — a probe table's specimen or a
+			// `BaseClaimsIn("HEAD …")` sample (rows 01a18232/01a1a620's criterion,
+			// applied to this spelling).
+			continue
+		}
+		return commit
+	}
+	return ""
+}
+
+// baseClaimGroundHeadQuotedShape is the ground-HEAD arm's half of the specimen
+// criterion, reading the SAME span test as the ref arm (baseClaimSpanQuotedShape)
+// so the two cannot drift.
+func baseClaimGroundHeadQuotedShape(line string, after int, commit string) bool {
+	start := after - len(baseClaimGroundHeadWord)
+	if start < 0 {
+		return false
+	}
+	// The tally arm is read BEFORE the span test, and the ground-HEAD spelling is
+	// why: a probe table writes the specimen as "| HEAD `2f697e5` | claims=1 |",
+	// where the fence hugs the REVISION rather than the pin — so the span test's
+	// own-fence rule (which keeps "- detached at origin/master `b12e9c743`" a
+	// declaration) would read the specimen as a declaration. A line that reports
+	// this scanner's answer about the pair is a specimen however it fences it.
+	if baseClaimTallyAfter(line, after, commit) {
+		return true
+	}
+	return baseClaimSpanQuotedShape(line, start, after, commit)
+}
+
+// baseClaimGroundHeadPinsIn returns the byte offsets just past every ground-HEAD
+// word on line that could name a MEASUREMENT OBJECT, in order, or nil.
+//
+// The four conditions are all SHAPE, never resolvability (the epic's constraint:
+// a criterion that asked "does this revision resolve here" would silently excuse
+// a mis-typed but real base — the very false negative this family of fixes
+// exists to close):
+//
+//  1. the word is a WHOLE word, matched case-sensitively (git spells HEAD in
+//     upper case; the English "head" names no revision);
+//  2. it is not an OPERAND of a git object expression — the rune immediately
+//     after it is no `:`, `~`, `^` or `!` (baseClaimHeadOperandRunes), so
+//     `HEAD:cmd/...` and `HEAD~3` are refused;
+//  3. the line is not a git COMMAND (baseClaimRefIsACommand) — `$ git show
+//     HEAD …` names HEAD as its own argument, never as what was measured;
+//  4. a commit-shaped token follows inside baseClaimLookaheadRunes, and it is
+//     not a FRAGMENT of a ref name (baseClaimTokensWithin already refuses those).
+//
+// EVERY occurrence is offered, not just the first, and the measured line is why:
+// the epic's own specimen leads with the SENTENCE "在 origin/master 的祖先 HEAD 上"
+// — a HEAD the worktree path follows, whose own hex run is a path fragment and
+// therefore names no revision — and only then spells the real pin ("，HEAD
+// `576b3a0e4…`"). Stopping at the first HEAD would find no revision and go
+// silent on exactly the line this arm exists for.
+func baseClaimGroundHeadPinsIn(line string) []int {
+	if baseClaimRefIsACommand(line) {
+		return nil
+	}
+	w := baseClaimGroundHeadWord
+	var out []int
+	for from := 0; ; {
+		j := strings.Index(line[from:], w)
+		if j < 0 {
+			return out
+		}
+		at := from + j
+		from = at + len(w)
+		if !baseClaimGroundHeadWordBoundary(line, at, len(w)) {
+			continue
+		}
+		out = append(out, at+len(w))
+	}
+}
+
+// baseClaimGroundHeadWordBoundary reports whether the ground-HEAD word at at is a
+// whole word: no ref-name rune glued on either side (so `HEADER` and `XHEAD` are
+// longer words), and no operand rune directly after it.
+func baseClaimGroundHeadWordBoundary(line string, at, n int) bool {
+	if at > 0 && baseClaimRefNameRune(rune(line[at-1])) {
+		return false
+	}
+	end := at + n
+	if end >= len(line) {
+		return true
+	}
+	if baseClaimRefNameRune(rune(line[end])) {
+		return false
+	}
+	return !strings.ContainsRune(baseClaimHeadOperandRunes, rune(line[end]))
 }
 
 // baseClaimRefQuoteSpanRune returns the quoting rune that OPENS a quotation
@@ -661,6 +889,22 @@ func baseClaimRefQuoteSpanRune(line string, start int, commit string, after int)
 		// reading it as a specimen would silence the arm's positive controls.
 		return 0
 	}
+	at := strings.Index(line[after:], commit)
+	if at < 0 {
+		return 0
+	}
+	return baseClaimSpanOpenQuote(line, start, after+at+len(commit))
+}
+
+// baseClaimSpanOpenQuote returns the quoting rune that is still OPEN across the
+// span [start, end) — the last quoting rune before start that does not recur
+// inside the span — or 0 when nothing quotes the span.
+//
+// It carries NO "the quotation hugs the pin" exception: that exception belongs to
+// the REF arm (where a fence on the branch name is this repo's ordinary
+// declaration spelling), and it is applied there by baseClaimRefQuoteSpanRune
+// before calling this.
+func baseClaimSpanOpenQuote(line string, start, end int) rune {
 	q := rune(0)
 	for _, r := range line[:start] {
 		if strings.ContainsRune(baseClaimQuoteRunes, r) {
@@ -670,11 +914,10 @@ func baseClaimRefQuoteSpanRune(line string, start int, commit string, after int)
 	if q == 0 {
 		return 0
 	}
-	at := strings.Index(line[after:], commit)
-	if at < 0 {
-		return 0
+	if end > len(line) {
+		end = len(line)
 	}
-	if strings.ContainsRune(line[start:after+at+len(commit)], q) {
+	if strings.ContainsRune(line[start:end], q) {
 		return 0
 	}
 	return q

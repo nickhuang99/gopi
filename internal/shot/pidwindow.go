@@ -37,7 +37,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/nickhuang99/gopi/internal/procname"
 )
@@ -264,11 +263,11 @@ func holdsPTYMaster(procRoot string, pid int, ino string) bool {
 // statInode extracts the inode from the platform-specific Stat_t that
 // os.FileInfo.Sys returns.
 func statInode(sys any) uint64 {
-	st, ok := sys.(*syscall.Stat_t)
+	ino, ok := fileInode(sys)
 	if !ok {
 		return 0
 	}
-	return st.Ino
+	return ino
 }
 
 // ttyInode returns the inode of a device path, as a decimal string.

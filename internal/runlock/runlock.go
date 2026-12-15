@@ -50,7 +50,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/nickhuang99/gopi/internal/procname"
@@ -218,7 +217,10 @@ func Lock(dir string) (*Handle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("runlock: open lock file %q: %w", path, err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	// lockTry / lockUnlock are the per-platform flock primitives
+	// (flock_posix.go / flock_windows.go): a target with no flock binding refuses
+	// here, BY NAME, instead of pretending the lock was taken.
+	if err, wouldBlock := lockTry(int(f.Fd())); err != nil {
 		// THE verdict: the kernel refused. Everything below is diagnosis for
 		// the refusal's text, never a second opinion about the verdict.
 		holder, readErr := readHolder(path)
@@ -227,7 +229,7 @@ func Lock(dir string) (*Handle, error) {
 		// refusal names the flock, and closing an unheld descriptor cannot
 		// leave a lock behind.
 		_ = f.Close() //stylegate:ignore the refusal is the result; closing a refused descriptor cannot fail meaningfully
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+		if wouldBlock {
 			return nil, &HeldError{Path: path, Holder: holder, ReadErr: readErr}
 		}
 		return nil, fmt.Errorf("runlock: flock %q: %w", path, err)
@@ -257,7 +259,7 @@ func (h *Handle) Release() error {
 	// The close alone would drop the lock; the explicit unlock is the tidy
 	// path and its failure is reported (never swallowed: Rule 15) while the
 	// close still runs.
-	unlockErr := syscall.Flock(int(h.f.Fd()), syscall.LOCK_UN)
+	unlockErr := lockUnlock(int(h.f.Fd()))
 	closeErr := h.f.Close()
 	h.f = nil
 	if unlockErr != nil {

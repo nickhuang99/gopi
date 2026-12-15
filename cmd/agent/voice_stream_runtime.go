@@ -212,6 +212,20 @@ type voiceLiveRunConfig struct {
 	// nil for the tool arms, whose utterance ends when the audio does or when the
 	// budget expires.
 	Stop <-chan struct{}
+	// OnEnergy is called with every packet's measured loudness (RMS amplitude in
+	// PCM16 counts, and that packet's duration in seconds) at the instant it goes
+	// out. It is the live arm's ONLY seam onto the silence bound
+	// (chat_voice_silence.go): a streaming utterance has no window boundary, so
+	// the loop cannot judge it per round — the packets are the rounds here.
+	//
+	// nil is "this caller has no bound", which is what the tool arms pass.
+	OnEnergy func(rms, seconds float64)
+	// SilenceStop ends the utterance when it is closed, exactly as Stop does, and
+	// it is a SECOND channel rather than a reuse of Stop for one reason: the two
+	// endings must stay distinguishable so the report can say WHY the utterance
+	// ended (an operator's key press is not an empty room), and the mode's leaving
+	// row is attributed from that difference.
+	SilenceStop <-chan struct{}
 	// Budget is the longest this runner waits for the utterance to end on its own
 	// (a file that the service never answers about, a microphone that keeps
 	// delivering). 0 = no bound, which is only correct for a shape whose end is a
@@ -257,7 +271,16 @@ type voiceLiveRun struct {
 	// BudgetExpired reports that the budget ran out while the capture was still
 	// delivering: the utterance was CUT, and the caller's own report says so.
 	BudgetExpired bool
+	// SilenceExit reports that the SILENCE BOUND ended this utterance
+	// (chat_voice_silence.go). It is a field of its own because the ending has to
+	// be attributed: an empty room is not a key press and it is not a failure.
+	SilenceExit bool
 }
+
+// neverClosed is the channel a run with NO bound selects on: a nil channel in a
+// select never fires, so a nil would read as "the bound can never fire" by
+// accident rather than by statement. This one says it on purpose.
+var neverClosed = make(chan struct{})
 
 // error is WHY the utterance did not produce a transcript, in the order the three
 // shapes already reported it: a SEND failure is named ahead of a FINISH failure,
@@ -329,6 +352,18 @@ func runVoiceLiveSession(stream *voiceStagedStream, cfg voiceLiveRunConfig) voic
 // the WHOLE of the shape all three arms used to spell out.
 func runVoiceLiveUtterance(stream *voiceStagedStream, sess voiceLiveSession, cfg voiceLiveRunConfig, run voiceLiveRun) voiceLiveRun {
 	feed := newVoiceLiveFeeder(stream, sess, run.Clock, cfg.Backend.IsRaceRefusal)
+	// THE LOUDNESS OF EVERY PACKET IS MEASURED WHERE IT IS SENT, so the silence
+	// bound costs neither a second capture nor an engine call: the bytes are in
+	// hand at this instant, and `absorb` is the one place a chunk becomes the
+	// packets the service is asked about (Rule 14 — one arithmetic, one site).
+	feed.onEnergy = cfg.OnEnergy
+	// A NIL BOUND IS A CLOSED-NEVER CHANNEL, not nil: a `select` case on a nil
+	// channel simply never fires, so the arm would silently lose the bound rather
+	// than the compile-time error that would have been the honest signal.
+	silenceStop := cfg.SilenceStop
+	if silenceStop == nil {
+		silenceStop = neverClosed
+	}
 	stopFeed := make(chan struct{})
 	go feed.run(stopFeed)
 
@@ -340,8 +375,17 @@ func runVoiceLiveUtterance(stream *voiceStagedStream, sess voiceLiveSession, cfg
 	var tail []byte
 	switch {
 	case cfg.Stop != nil:
+		// THE SILENCE BOUND IS A THIRD ENDING, and it sits INSIDE this arm because
+		// a chat utterance always has a Stop channel: the bound ends the same
+		// utterance through the same finish (audio in hand up, end-of-stream flag
+		// sent), it only differs in WHY. A nil SilenceStop makes this a two-case
+		// select again, which is what the tool arms and every recorder without the
+		// seam get — the behaviour they had (Rule 15: an unbind is not a bound of
+		// zero).
 		select {
 		case <-cfg.Stop:
+		case <-silenceStop:
+			run.SilenceExit = true
 		case tail = <-feed.ended:
 			run.CaptureEnded = true
 		}

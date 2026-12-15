@@ -41,8 +41,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/mattn/go-runewidth"
-
 	"github.com/nickhuang99/gopi/internal/gopilog"
 	"github.com/nickhuang99/gopi/internal/lineedit"
 	"github.com/nickhuang99/gopi/internal/sessionevent"
@@ -1008,7 +1006,7 @@ func LoadDump(path string) (Material, error) {
 			if sc.AttrsRecorded && i < len(sc.AttrRuns) {
 				runs = sc.AttrRuns[i]
 			}
-			rows = append(rows, FrameRow{Cells: fitCells(g, sc.Cols), Runs: runs})
+			rows = append(rows, FrameRow{Cells: fitGridCells(g, sc.Cols), Runs: runs})
 		}
 		m.DumpFrames = append(m.DumpFrames, Frame{Kind: FrameScreen, Label: frameScreenLabel, Rows: rows})
 	}
@@ -1036,8 +1034,22 @@ const (
 	// else in the system used, so a reader comparing the two views (or grepping
 	// for the marker the operator's own report used) scored this one ZERO tool
 	// calls while it printed eight (measured 2026-10-26, session 80c07a7d).
-	roundToolLabel        = lineedit.ToolGlyph + " "
-	roundResultLabel      = lineedit.NoteContinuation
+	roundToolLabel = lineedit.ToolGlyph + " "
+	// roundResultLabel opens a RESULT row — the note row that answers a call, the
+	// sibling of roundToolLabel above. It is a MARK OF KIND (this row is a
+	// result), never a wrap continuation, and it therefore keeps its glyph.
+	roundResultLabel = lineedit.NoteContinuation
+	// roundWrapIndent is the CONTINUATION gutter: what a row carries when it is
+	// the tail of the row above it (a call or a result wider than the canvas).
+	//
+	// IT IS BLANK CELLS, NOT `↳ ` (measured 2026-11-27, task 01a21a06, and the
+	// same change landed in internal/lineedit — Rule 14: the live screen and this
+	// replay must not diverge). The glyph was written into cells, so a reader
+	// selecting a wrapped command out of the replay copied U+21B3 into their
+	// shell; the indent says the same thing visually and produces a paste that
+	// runs (see internal/lineedit's note_continuation.go for the whole argument
+	// and the `bash -n` measurement).
+	roundWrapIndent       = lineedit.NoteWrapIndent
 	roundHarnessLabel     = "HARNESS:"
 	roundNoResultLabel    = "(the tool recorded no result)"
 	roundTruncatedRowFmt  = "(round truncated: %d more row(s) of this round are not laid out)"
@@ -1405,7 +1417,7 @@ func roundRows(r Round, dims Dims) []FrameRow {
 		if atCeiling() {
 			return
 		}
-		for _, line := range wrapPrefixed(text, "", roundResultLabel, dims.Cols) {
+		for _, line := range wrapPrefixed(text, "", roundWrapIndent, dims.Cols) {
 			if atCeiling() {
 				return
 			}
@@ -1477,7 +1489,7 @@ func countRoundRows(r Round, dims Dims) int {
 	// counts the rows the layout would really produce (and the two now produce
 	// different rows for the same text — a carried mark versus an inset).
 	countCarrying := func(text string) {
-		n += len(wrapPrefixed(text, "", roundResultLabel, dims.Cols))
+		n += len(wrapPrefixed(text, "", roundWrapIndent, dims.Cols))
 	}
 	countContent := func(text string) { n += len(contentLines(text, dims.Cols)) }
 	if s := strings.TrimSpace(r.Opening); s != "" {
@@ -1665,10 +1677,11 @@ func chunkLines(lines []string, n int) [][]string {
 	return pages
 }
 
-// fitCells pads or truncates s to exactly cols CELLS (never bytes, never array
-// slots): a wide rune costs 2 columns, its CONTINUATION slot costs none (the
-// wide rune already painted that column — see isContinuationCell), and an SGR
-// sequence costs none.
+// fitCells pads or truncates a TEXT row to exactly cols CELLS (never bytes,
+// never array slots): a wide rune costs 2 columns and an SGR sequence costs
+// none. A space is a character here and spends a column — that is the difference
+// between this function and fitGridCells, and the one the separator row needed
+// (see gridContinuation*).
 //
 // THE CONTROL-SEQUENCE HALF IS NOT OPTIONAL AND IT IS NOT NEW POLICY. A dump's
 // scrollback rows carry the colour the surface painted with, and this function
@@ -1684,8 +1697,41 @@ func chunkLines(lines []string, n int) [][]string {
 // A truncation stops at the last rune that fits whole, so it can never cut a
 // wide rune in half and leave a spurious column behind.
 func fitCells(s string, cols int) string {
-	return fitCellsLabelled(s, cols, "")
+	return fitCellsLabelled(s, cols, "", gridContinuationText)
 }
+
+// fitGridCells is fitCells for a row that came out of a dump's CELL GRID: one
+// rune per cell, with a continuation space in the second column of every wide
+// rune (see isContinuationCell). That space is a COLUMN of the rune before it,
+// not a character, so it is dropped rather than spent — keeping it would push
+// every later column on the row one to the right. Its output is ordinary text
+// (the continuation halves are gone), so a second pass over it — render.go
+// re-fits every row — is TEXT semantics and idempotent.
+func fitGridCells(s string, cols int) string {
+	return fitCellsLabelled(s, cols, "", gridContinuationGrid)
+}
+
+// gridContinuation* are the two meanings a space after a wide rune can have. They
+// are named values so a call site STATES which one it means instead of relying on
+// a bare bool at the argument position (Rule 1b).
+//
+// THE DISTINCTION IS THE BUG THIS PAIR REPAIRS (2026-12-10, task 01a25bfc). A
+// space following a wide rune is the continuation half of that rune in a dump's
+// CELL GRID (it paints nothing, so it is dropped), and an ordinary space in
+// TEXT (it paints a column, so it is kept). Treating both as the grid's meaning
+// ate a real space — and the row it ate it from is the one this task names: the
+// between-exchanges separator `· · ·`, whose dots carry East Asian Width
+// AMBIGUOUS, so in a CJK reading each dot is two cells and the space after it
+// looked like a continuation half. The row came out `···`. Under LC_ALL=C the
+// dots are one cell, no space followed a wide rune, and the defect was
+// invisible — which is why ONE green reading proved nothing.
+const (
+	// gridContinuationText: a space is a character. It spends a column.
+	gridContinuationText = false
+	// gridContinuationGrid: a space directly after a wide rune is that rune's
+	// continuation column — it paints nothing and is dropped.
+	gridContinuationGrid = true
+)
 
 // fitReportRow lays a REPORT row out for the canvas: the row this package prints
 // to say something about the view (a cut, an omission) rather than to carry
@@ -1701,13 +1747,15 @@ func fitCells(s string, cols int) string {
 // room for one cell states nothing either way, so it is returned as fitCells
 // would return it (and never padded into a lie about having spoken).
 func fitReportRow(s string, cols int) string {
-	return fitCellsLabelled(s, cols, reportRowCutLabel)
+	// A REPORT row is TEXT this package wrote (a sentence about the view), so a
+	// space in it is always a space.
+	return fitCellsLabelled(s, cols, reportRowCutLabel, gridContinuationText)
 }
 
 // fitCellsLabelled is fitCells with an optional CUT LABEL: when the text does
 // not fit and label is non-empty and the canvas can hold it, the row is cut to
 // `cols - label cells` and the label closes it.
-func fitCellsLabelled(s string, cols int, label string) string {
+func fitCellsLabelled(s string, cols int, label string, gridContinuation bool) string {
 	if cols <= 0 {
 		return ""
 	}
@@ -1729,7 +1777,7 @@ func fitCellsLabelled(s string, cols int, label string) string {
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
-		if r == continuationCell && prevWide {
+		if gridContinuation && r == continuationCell && prevWide {
 			// The second column of the wide rune before it: it paints nothing, so
 			// it is dropped rather than paying a cell or a column shift.
 			i += size
@@ -1834,18 +1882,25 @@ func contentLines(bare string, cols int) []string {
 	return wrapPrefixed(bare, roundIndent, roundIndent, cols)
 }
 
-// runeCells is a rune's width in terminal CELLS. It is go-runewidth's answer
-// (the dependency this repo already carries, and the same one internal/uiclient
-// wraps with), asked per rune — the dump's grid stores one rune per cell with a
-// continuation cell after a wide one, so a renderer that walked BYTES or counted
-// RUNES would shift every later column on a CJK row.
+// runeCells is a rune's width in terminal CELLS — internal/lineedit's answer,
+// which is the repository's ONE per-rune reading (lineedit.RuneCells, the same
+// arithmetic its own renderer and its cell grid use).
+//
+// IT USED TO CALL github.com/mattn/go-runewidth DIRECTLY, and that was a
+// structural defect rather than a preference: the library snapshots the locale
+// once in its own init(), which runs before any TestMain, so the
+// GOPI_AMBIGUOUS_WIDTH pin could not reach this package — the same fixture
+// measured 1 cell under LC_ALL=C and 2 under LANG=zh_CN.UTF-8. (The separator
+// row's own defect was the second half of that: see isContinuationCell.) Asking
+// lineedit costs one call and keeps ONE answer to "how wide is this rune"
+// (Rule 14).
+//
+// The dump's grid stores one rune per CELL with a continuation space after a
+// wide one; a replacement rune has no width of its own, so it is pinned to one
+// cell and is never mistaken for a continuation slot.
 func runeCells(r rune) int {
 	if r == utf8.RuneError {
 		return 1
 	}
-	w := runewidth.RuneWidth(r)
-	if w < 0 {
-		return 0
-	}
-	return w
+	return lineedit.RuneCells(r)
 }

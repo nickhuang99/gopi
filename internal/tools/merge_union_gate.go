@@ -104,6 +104,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nickhuang99/gopi/internal/gitver"
 	"github.com/nickhuang99/gopi/internal/scratch"
 	"github.com/nickhuang99/gopi/internal/testcompile"
 )
@@ -153,26 +154,16 @@ const (
 	// a REAL three-way merge and print the resulting tree, instead of the
 	// legacy trivial-merge report; the archive/rev-parse verbs resolve and
 	// materialise a revision the same gate reads alone.
-	mergeUnionGateMergeTreeVerb      = "merge-tree"
-	mergeUnionGateMergeTreeWriteFlag = "--write-tree"
+	// THE VERB AND ITS FLAG ARE internal/gitver'S (Rules 13/14): the delivery
+	// loop spells the same two words when it calls merge-tree, and two
+	// spellings of a flag that is younger than the oldest git a peer may run is
+	// exactly the drift that lets one lane recognise an old toolchain and the
+	// other mistake it for a conflict.
+	mergeUnionGateMergeTreeVerb      = gitver.MergeTreeVerb
+	mergeUnionGateMergeTreeWriteFlag = gitver.WriteTreeFlag
 	mergeUnionGateArchiveVerb        = "archive"
 	mergeUnionGateRevParseVerb       = "rev-parse"
 	mergeUnionGateTreeSuffix         = "^{tree}"
-
-	// mergeUnionGateGitUnknownOptionText / mergeUnionGateGitUnknownRevText are
-	// what git prints when it does not know the `--write-tree` flag — the
-	// measured shapes of "this git is older than the merge-tree --write-tree
-	// contract", and BOTH are needed because two generations refuse it in
-	// different words: git 2.34.1 answers `fatal: unknown rev --write-tree`
-	// (the older parser routes the flag to revision resolution; measured on
-	// peer1 2026-10-13), while a newer parser's own option table answers
-	// `unknown option`. They are checked ONLY on the union call (the sole call
-	// that passes a flag younger than `git merge-base`), so an unreadable
-	// revision cannot be mistaken for an old toolchain by a later call's text.
-	// The `--write-tree` flag landed in git 2.38; the host the builder was
-	// written on ran 2.43.0.
-	mergeUnionGateGitUnknownOptionText = "unknown option"
-	mergeUnionGateGitUnknownRevText    = "unknown rev"
 
 	// mergeUnionGateGoTestCompileCmd renders the compile-ONLY test pass. The
 	// filter matches no test, so every test binary is BUILT and nothing is run:
@@ -222,7 +213,10 @@ const (
 	// two-sided hunk split from a conflict (it leaves stages for both), so
 	// falling back would re-install the very false abstention this gate was
 	// fixed for. An older git abstains with a reason instead.
-	mergeUnionGateOldGitText = "this host's git does not implement `merge-tree --write-tree` (older than git 2.38), so the union tree can be materialised by no primitive that distinguishes a clean two-sided hunk split from a conflict"
+	mergeUnionGateOldGitText = "this host's git does not implement `" +
+		gitver.MergeTreeVerb + " " + gitver.WriteTreeFlag + "` (older than git 2.38), " +
+		"so the union tree can be materialised by no primitive that distinguishes " +
+		"a clean two-sided hunk split from a conflict"
 
 	// mergeUnionGateConflictPathLimit caps the conflict path list repeated in
 	// the log (a wide conflict must not turn one log line into a file listing).
@@ -603,18 +597,19 @@ func mergeUnionGateTree(repo, master, branch string) (tree, conflicts, abortReas
 }
 
 // mergeUnionGateGitTooOldForWriteTree reports whether a failed merge-tree call
-// failed because THIS GIT does not know `--write-tree` (the flag is git 2.38+):
-// git's own refusal to read the flag — `unknown option` on a newer parser,
-// `unknown rev` on git 2.34.1 (measured on peer1 2026-10-13). It is read on
-// that call alone, so a
-// revision that does not resolve (a different message) can never be reported as
-// an old toolchain.
+// failed because THIS GIT does not know `--write-tree` (the flag is git 2.38+).
+//
+// THE CLASSIFIER IS internal/gitver'S, not this file's: the clone channel's
+// delivery loop asks the same question about the same call, and a second copy —
+// or a second set of the two literals — would let the gate abstain honestly
+// while the loop called the identical output a content conflict (which is the
+// defect that made two delivery-loop tests fail on every git-2.34.1 host). The
+// union call is the ONLY call that passes a flag younger than `git merge-base`,
+// and the classifier refuses to fire on a SUCCESSFUL call, so an unreadable
+// revision (a different message, a non-zero exit) is never reported as an old
+// toolchain.
 func mergeUnionGateGitTooOldForWriteTree(err error, out string) bool {
-	if err == nil {
-		return false
-	}
-	return strings.Contains(out, mergeUnionGateGitUnknownOptionText) ||
-		strings.Contains(out, mergeUnionGateGitUnknownRevText)
+	return gitver.TooOldForWriteTree(err, out)
 }
 
 // mergeUnionGateTreeLine returns the tree id from a successful `merge-tree
@@ -747,7 +742,7 @@ func mergeUnionGateRun(dir string, leg mergeUnionGateLeg, timeoutSec int, goCach
 	// Process-group isolation + bounded pipes: the same two guards the build
 	// gate measured (a hung command is killed with its children at the deadline,
 	// and a GRANDCHILD holding the pipes cannot make Wait outlive the budget).
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = childGroupSysProcAttr()
 	cmd.WaitDelay = mergeBuildGateWaitDelay
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil && cmd.Process != nil {

@@ -442,8 +442,7 @@ func (t *FilmTerminal) reapIfExited() (bool, string) {
 	if t.cmd == nil || t.cmd.Process == nil || t.reaped {
 		return t.reaped, t.status
 	}
-	var ws syscall.WaitStatus
-	pid, err := syscall.Wait4(t.PID, &ws, syscall.WNOHANG, nil)
+	exited, status, err := waitExited(t.PID)
 	if err != nil {
 		if err == syscall.ECHILD {
 			// Already reaped elsewhere (or never ours): the exit is known, the
@@ -454,18 +453,10 @@ func (t *FilmTerminal) reapIfExited() (bool, string) {
 		// EINTR and anything else: not an exit we can report.
 		return false, ""
 	}
-	if pid == 0 {
+	if !exited {
 		return false, ""
 	}
-	t.reaped = true
-	switch {
-	case ws.Signaled():
-		t.status = "was killed by " + ws.Signal().String()
-	case ws.Exited():
-		t.status = "exited with status " + strconv.Itoa(ws.ExitStatus())
-	default:
-		t.status = "stopped"
-	}
+	t.reaped, t.status = true, status
 	return true, t.status
 }
 
@@ -536,7 +527,7 @@ func (t *FilmTerminal) Close() error {
 	if !t.reaped {
 		if done, _ := t.reapIfExited(); !done {
 			// Still alive (or becoming so): reap it so the run leaves no zombie.
-			if _, err := syscall.Wait4(t.PID, nil, 0, nil); err != nil && err != syscall.ECHILD {
+			if err := reapPID(t.PID); err != nil {
 				return fmt.Errorf("reap film terminal pid %d: %w", t.PID, err)
 			}
 		}
@@ -555,7 +546,7 @@ func (t *FilmTerminal) signalGroup(sig syscall.Signal) error {
 	}
 	// The negative address is now a group THIS RUN created and has just measured
 	// itself to still hold (Rule 42): Setpgid at the spawn made pgid == t.PID.
-	if err := syscall.Kill(-t.PID, sig); err != nil && err != syscall.ESRCH {
+	if err := killGroup(t.PID, sig); err != nil && err != syscall.ESRCH {
 		return fmt.Errorf("stop film terminal pid %d: %w", t.PID, err)
 	}
 	t.groupSignalled = true
@@ -589,7 +580,7 @@ func (t *FilmTerminal) groupStillOurs() (string, bool) {
 		return fmt.Sprintf("its incarnation changed (pid %d now started at %s, this run started it at %s), so the pid was recycled and the group under that number belongs to a stranger",
 			t.PID, strings.TrimSpace(nowTicks), strings.TrimSpace(t.StartTicks)), false
 	}
-	pgid, err := syscall.Getpgid(t.PID)
+	pgid, err := processGroupID(t.PID)
 	if err != nil {
 		return fmt.Sprintf("its process group could not be read (%v), so this run cannot prove it holds one under pid %d", err, t.PID), false
 	}

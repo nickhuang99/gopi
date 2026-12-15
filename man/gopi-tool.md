@@ -35,8 +35,11 @@ word is:
   <symbol>` is where a symbol is defined; `keyword_search <query>` is full-text
   search; `screen_capture`, `capture` and `act` are the capture→act→verify loop
   on the LIVE X11 desktop; `shot` screenshots a URL or the local chat UI;
-  `vision_analyze`, `text2img-verify`, `gif`, `annotate` and `proxy` round it
-  out.
+  `vision_analyze`, `text2img-verify`, `canvas`, `gif`, `annotate` and `proxy`
+  round it out. `canvas` is the TEXT-side counterpart of `text2img`: it draws a
+  character canvas (boxes, rules, lines, arrows, bars, a legend, named layers)
+  from a line-oriented script and prints it, measuring every column in CELLS so
+  a CJK label cannot shift the border to its right.
 - **grouped commands** — the command keeps its own second level: `sandbox
   <create|run|show>`, `text2img <input.txt> …`, and `web [search|fetch]`.
 

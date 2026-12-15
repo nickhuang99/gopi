@@ -133,6 +133,29 @@ var kindDecisivePatterns = map[BlockerKind][]string{
 		"error: ",
 		"fatal: ",
 	},
+	// The disk kind's vocabulary IS the shared marker list
+	// (scratch.DiskExhaustionMarkers), referenced rather than re-spelled
+	// (Rule 43): the decisive line is the one that says the FILESYSTEM refused
+	// the write, and that is exactly the phrase the classifier matched on.
+	BlockerKindDiskExhaustion: diskExhaustionDecisivePatterns(),
+	// The WHOLE-TREE STYLE RATCHET (style_gate.go): its output is `go test`'s, so
+	// the decisive line is the ratchet's own failure message — the rule, the
+	// measured count and the ceiling it exceeded, which is the number the next
+	// agent has to move. It is NOT `decisiveByConstruction`: the sentence this
+	// channel composes names the STEP, while the line that decides says WHICH
+	// RULE and BY HOW MANY.
+	// The WHOLE-TREE STYLE RATCHET (style_gate.go): its output is `go test`'s, so
+	// the decisive line is the ratchet's own failure message — the rule, the
+	// measured count and the ceiling it exceeded, which is the number the next
+	// agent has to move. It is NOT `decisiveByConstruction`: the sentence this
+	// channel composes names the STEP, while the line that decides says WHICH
+	// RULE and BY HOW MANY.
+	BlockerKindStyleGate: {
+		"hit(s), ceiling", // the ratchet's own sentence: "<rule>: N hit(s), ceiling M"
+		"ceiling ",        // the headroom arm: "ceiling N vs measured M"
+		"stylegate ",      // either arm's own prefix once it names the rule
+		"--- fail: ",      // the arm's verdict, when the message is longer than the window
+	},
 	// The SECOND hop (upstream_hop.go): the same `git push` vocabulary, because it
 	// is the same verb against a different repository — plus the two lines
 	// `ls-remote`/`rev-parse` produce when the destination could not be asked at
@@ -148,11 +171,6 @@ var kindDecisivePatterns = map[BlockerKind][]string{
 		"error: ",
 		"fatal: ",
 	},
-	// The disk kind's vocabulary IS the shared marker list
-	// (scratch.DiskExhaustionMarkers), referenced rather than re-spelled
-	// (Rule 43): the decisive line is the one that says the FILESYSTEM refused
-	// the write, and that is exactly the phrase the classifier matched on.
-	BlockerKindDiskExhaustion: diskExhaustionDecisivePatterns(),
 }
 
 // decisiveByConstruction reports whether a kind's Words are the decision ITSELF

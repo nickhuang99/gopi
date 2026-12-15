@@ -13,10 +13,15 @@ import (
 
 // versionUsage is the one-line help for the version subcommand.
 const versionUsage = `Usage: gopi version
-      Print this binary's version — the internal version constant compiled
-      INTO the artifact (internal/version.DefaultVersion) — followed by the
-      build metadata Go embeds in the binary itself: the VCS revision it was
-      built from, the commit time, the toolchain and the target platform.
+      Print this binary's version — the identity compiled or stamped INTO the
+      artifact — followed by the build metadata Go embeds in the binary
+      itself: the VCS revision it was built from, the commit time, the
+      toolchain and the target platform. ` + "`make build`" + ` stamps it from the
+      tree it builds (git describe --tags --always --dirty, verbatim), so a
+      self-built binary names the checkout it came from instead of falling
+      back to internal/version.DefaultVersion; a build with no stamp at all —
+      a tarball extract, or a plain ` + "`go build`" + ` typed by hand — reports that
+      compile-time default, which only a hand-kept bump moves.
       Nothing here is read from the directory you are standing in: gopi runs
       in other people's repositories, so its identity travels with the
       binary, and this command needs no git, no filesystem and no network.
@@ -246,7 +251,14 @@ func printDeployDrift() {
 		return
 	}
 	repo, how := deployDriftRepoOf(self)
-	d := tools.DeployDriftAt(repo, self)
+	// RunningDeployDrift, NOT DeployDriftAt: `self` is a PATH, and after a
+	// write-and-rename rebuild that path reaches a file this process is NOT
+	// executing. DeployDriftAt would probe it and caption the DISK's build as the
+	// artifact — the substitution measured 2026-12-01 (row 01a22f65), where a
+	// resident dispatcher reported a commit made three hours after it started.
+	// The running-caller door measures the image identity first and states the
+	// replacement instead of a distance (SelfImageIdentity, image_inode.go).
+	d := tools.RunningDeployDrift(repo, self)
 	fmt.Printf("%s %s\n", versionDriftRepoKey, d.Repo)
 	fmt.Printf("%s %s\n", versionDriftRepoSourceKey, how)
 	fmt.Printf("%s %s\n", versionDriftArtifactKey, d.Artifact)
@@ -254,6 +266,14 @@ func printDeployDrift() {
 		fmt.Printf("%s %s\n", versionDriftRevisionKey, versionDriftNoRevisionValue)
 	} else {
 		fmt.Printf("%s %s\n", versionDriftRevisionKey, d.Revision)
+	}
+	// The replacement is stated where the reader meets the revision it explains —
+	// immediately below it, above the refs that have no distance to report. An
+	// operator who rebuilt under a live process must be able to tell "this
+	// report describes the disk's build" from "this report describes MY build",
+	// and only this line distinguishes them.
+	if d.Replaced != "" {
+		fmt.Printf("%s %s\n", versionDriftReplacedKey, d.Replaced)
 	}
 	for _, r := range d.Refs {
 		fmt.Printf("%s %s\n", r.Ref+versionDriftLabelSep, deployDriftRefLine(r))
@@ -269,7 +289,7 @@ func printDeployDrift() {
 // `d.Stale()` where Stale() meant "some ref is not followed", while the per-ref
 // line for an AHEAD ref said "this artifact is AHEAD of it, not stale behind
 // it", and DeployDriftVerdictAhead's own doc said the same. Measured 2026-10-29
-// on host the host: refs/heads/master `follows`, refs/remotes/origin/master
+// on host this host: refs/heads/master `follows`, refs/remotes/origin/master
 // `1 ahead`, refs/remotes/gitPushcheck/master `426 ahead` — and a printed
 // `STALE:` beside three lines that each denied it.
 //
@@ -288,6 +308,40 @@ func printDeployDrift() {
 // warning line: an operator scanning for "is it stale?" must be able to tell
 // "measured, nothing behind" from "the command stopped reporting" (Rule 15).
 func deployDriftSummary(d tools.DeployDrift) string {
+	// THE TWO NON-CLEAN ARMS COME FIRST AND CONSULT NO REF, because the clean
+	// and stale conclusions are both claims about a POPULATION OF MEASUREMENTS
+	// that does not exist here: every entry carries a stated reason, so
+	// CountsAsStale is false for all of them BY CONSTRUCTION and
+	// `len(behind) == 0` would read as clean.
+	//
+	//   1. the artifact path was REPLACED under this process (row 01a22f65) —
+	//      that sentence is the more specific one, so it keeps its own arm;
+	//   2. NOTHING WAS MEASURED AT ALL, which is the general case that arm was
+	//      the first instance of. Measured 2026-12-01 on the shipped binary, an
+	//      artifact built with `-buildvcs=false` attests no revision, all three
+	//      refs answer `UNMEASURED — the artifact attests no revision, …`, and
+	//      this function printed `CURRENT:` claiming "every ref above is either
+	//      followed by the artifact or carries nothing it does not already
+	//      have" — over three refs none of which had been compared at all.
+	//
+	// WHY THE SECOND ARM ASKS A POPULATION QUESTION AND NOT ANOTHER REASON:
+	// CountsAsStale() answers false for two mutually exclusive facts ("measured
+	// and clean" / "not measured"), and four distinct Reasons reach it
+	// (unreadable ref, dirty-tree build, no attested revision, unreadable
+	// distance). An arm per Reason is whack-a-mole — the next Reason added to
+	// the tool layer re-opens the same false-clean. tools.DeployDrift.AnyMeasured
+	// counts the refs whose distance was actually taken (r.Reason == "", the SAME
+	// field CountsAsStale reads) and is the ONE answer to "did this report
+	// measure", so a future reason is correct without a change here.
+	//
+	// THE THREE CONCLUSIONS REMAIN MUTUALLY EXCLUSIVE, which is what makes the
+	// operator's single `grep` an answer: exactly one of these returns.
+	if d.Replaced != "" {
+		return versionDriftReplacedLine
+	}
+	if !d.AnyMeasured() {
+		return versionDriftUnmeasuredLine
+	}
 	behind := make([]string, 0, len(d.Refs))
 	for _, r := range d.Refs {
 		if r.CountsAsStale() {
@@ -342,9 +396,13 @@ func deployDriftRefVerdictLine(r tools.DeployDriftRef) string {
 
 // versionDriftRepoKey ... are the report's labels, spelled once (Rule 1).
 const (
-	versionDriftRepoKey            = "drift-repo:"
-	versionDriftArtifactKey        = "drift-artifact:"
-	versionDriftRevisionKey        = "drift-revision:"
+	versionDriftRepoKey     = "drift-repo:"
+	versionDriftArtifactKey = "drift-artifact:"
+	versionDriftRevisionKey = "drift-revision:"
+	// versionDriftReplacedKey labels the ONE line that says the artifact at the
+	// path is not the image this process executes. It sits directly under
+	// drift-revision:, because it explains WHOSE revision that number is.
+	versionDriftReplacedKey        = "drift-replaced:"
 	versionDriftBehindKey          = "behind"
 	versionDriftAheadKey           = "ahead"
 	versionDriftTipKey             = "ref tip"
@@ -392,10 +450,89 @@ const (
 	// versionDriftCleanLine is the OTHER conclusion, and it is printed just as
 	// loudly: a report whose clean state was the ABSENCE of a line would be
 	// indistinguishable from a report that stopped measuring (Rule 15).
-	versionDriftCleanLine = versionDriftCleanPrefix + " no measured ref carries a commit this artifact lacks — " +
-		"every ref above is either followed by the artifact or carries nothing it does not already have. A ref " +
-		"that answers AHEAD, and any ref in the push-back lane's scratch namespace, cannot make this artifact " +
-		"stale: nothing an operator rebuilds moves the artifact toward them."
+	//
+	// ITS SENTENCE IS SCOPED TO THE POPULATION THAT WAS COUNTED, and that scope is
+	// the THIRD repair of one defect, not three defects (measured 2026-12-01, row
+	// 01a22fb3): the same `CURRENT:` sentence named a population that was wider
+	// than the one it had actually judged, three times in a row.
+	//
+	//   1. "no measured ref carries a commit this artifact lacks — EVERY REF ABOVE
+	//      is either followed by the artifact or carries nothing it does not
+	//      already have": false about refs that were never compared (one followed
+	//      ref beside two `UNMEASURED — this ground cannot resolve the ref`).
+	//   2. "no ref that WAS MEASURED carries a commit this artifact lacks": false
+	//      about a SCRATCH ref, because MeasuredRefs' own doc counts scratch
+	//      entries — so a push-back mirror printed as `1 behind` made the sentence
+	//      false two rows under it, while both lines were on screen together.
+	//   3. this one. The verdict is computed over the refs that VOTE
+	//      (CountsAsStale: scratch excluded), so the only population the sentence
+	//      may name is THAT one.
+	//
+	// MEASURED and COUNTED are different questions and the report already answers
+	// both: AnyMeasured ("did this report measure anything at all" — scratch
+	// included) decides an UNMEASURED report, and VotingRefs ("which refs may the
+	// verdict speak about") decides what a clean sentence may claim. A sentence
+	// that names one while describing the other is the defect.
+	//
+	// The scratch exclusion is stated FIRST, before the reader meets the
+	// unmeasured case, so it cannot be read as covering the lane it excludes.
+	versionDriftCleanLine = versionDriftCleanPrefix + " no ref COUNTED in this verdict carries a commit this " +
+		"artifact lacks. The push-back lane's scratch mirror is never counted (its own line says so, whatever its " +
+		"distance), and a ref whose line above reads " + versionDriftUnmeasuredValue + " was not compared at all — " +
+		"that is stated there and is NOT counted as clean here. A ref that answers AHEAD cannot make this " +
+		"artifact stale either: nothing an operator rebuilds moves the artifact toward them."
+	// versionDriftReplacedPrefix is the THIRD conclusion's leading token, and it
+	// exists because the other two are both FALSE when the artifact path was
+	// replaced under this process (measured 2026-12-01, row 01a22f65 — the
+	// measured report printed `UNMEASURED — ` on all three ref lines and
+	// `CURRENT:` underneath them).
+	//
+	//   - CURRENT: asserts "no ref carries a commit this artifact lacks". That is
+	//     a claim ABOUT A POPULATION OF MEASUREMENTS, and here no distance was
+	//     measured at all: every entry carries deployDriftArtifactReplacedReason
+	//     and CountsAsStale is false BY CONSTRUCTION (a stated non-measurement
+	//     never votes). So the clean sentence was being inferred from zero
+	//     measurements — the exact shape of "the check stopped reporting" that
+	//     versionDriftCleanLine's own doc says must be distinguishable from clean.
+	//   - STALE: would be an accusation the evidence does not support: nothing was
+	//     compared, so nothing is known to be behind.
+	//
+	// The operator greps ONE of these three words, and the three are MUTUALLY
+	// EXCLUSIVE by construction — deployDriftSummary returns exactly one of them,
+	// and the replaced arm is tested FIRST (before any ref is consulted) so no
+	// ordering accident can print two. `UNMEASURED:` (colon) is distinguishable
+	// from the per-ref `UNMEASURED — ` (em dash) that versionDriftUnmeasuredValue
+	// renders, so the one grep an operator runs on the summary still lands on the
+	// summary.
+	versionDriftReplacedPrefix = "UNMEASURED:"
+	// versionDriftReplacedLine is that conclusion, and it says WHY nothing was
+	// measured rather than only that something was not.
+	versionDriftReplacedLine = versionDriftReplacedPrefix + " the artifact path no longer reaches the image this " +
+		"process is executing, so NO ref was measured and neither STALE nor CURRENT is claimed — the " +
+		"drift-revision above is this process's own build stamp, and the refs below carry a stated reason " +
+		"instead of a distance. Re-run this report from a process started AFTER the rebuild to measure it."
+	// versionDriftUnmeasuredPrefix is the THIRD conclusion's leading token when
+	// the report MEASURED NOTHING — the general shape of which
+	// versionDriftReplacedPrefix was the first instance (see that const's doc:
+	// the same `CURRENT:`-over-three-`UNMEASURED —` report, row 01a22f65).
+	//
+	// The token is REUSED rather than re-spelled, because the operator greps ONE
+	// word for both: "the answer is not in this report". What differs is the
+	// sentence after it, and it must: versionDriftReplacedLine explains a
+	// replaced artifact path, while a report can also have measured nothing
+	// because the artifact attests no revision (`-buildvcs=false`), because it
+	// was built from a dirty tree, or because this ground cannot resolve the
+	// refs — each of those reasons is already printed on its own ref line.
+	versionDriftUnmeasuredPrefix = versionDriftReplacedPrefix
+	// versionDriftUnmeasuredLine is that conclusion, and it deliberately does
+	// NOT repeat the replaced artifact's explanation. It says the two things a
+	// reader needs instead: no ref was measured (so neither of the other two
+	// verdicts is claimed), and where the per-ref reasons are.
+	versionDriftUnmeasuredLine = versionDriftUnmeasuredPrefix + " NO ref was measured at all — each ref below " +
+		"carries its own stated reason instead of a distance, so this artifact can be called neither CURRENT " +
+		"(which would claim nothing it lacks is carried by a measured ref) nor STALE (which would accuse it of " +
+		"being behind something). Read the reason on each line above; a build that attests a revision from a " +
+		"clean tree is what makes this report measurable again."
 	// versionDriftRefJoinSep separates the refs named in the STALE sentence.
 	versionDriftRefJoinSep = ", "
 	// versionDriftScratchNotVoted is appended to a SCRATCH ref's own line, so its

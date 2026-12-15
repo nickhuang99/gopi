@@ -2,10 +2,7 @@ package devworkspace
 
 // trace.go — the SOURCE-REPOSITORY FALLBACK (bug 01a1515c, second half).
 //
-// THE SITUATION IT EXISTS FOR. The clone channel refuses to run a task whose
-// repo declares no build command, and that refusal is CORRECT: the command is
-// never guessed (Rule 12), because a guessed build can compile packages the
-// change never touched and would let unverified code reach master. But a
+// THE SITUATION IT EXISTS FOR. A reframe's roadmap child can be born naming its parent's WORKSPACE. But a
 // reframe's roadmap child can be born naming its parent's WORKSPACE
 // (/home/user/workspace/<parent-id>) instead of the repository that workspace
 // was cloned from. A workspace is a repository of its own — a plain CLONE, not a
@@ -16,7 +13,15 @@ package devworkspace
 // not a guess: that is where this channel itself puts its checkouts) it asks the
 // checkout ONE read-only question — `git remote get-url origin` — and looks THAT
 // path up in the same settings repos table. A declared source repository answers
-// with its own build command; an undeclared one refuses exactly as before.
+// with its own build command.
+//
+// WHAT AN UNDECLARED SOURCE MEANS NOW (operator ruling, 2026-11-30). It used to
+// mean "refuse": the channel would not push a workspace that was never built, so
+// a workspace whose source declared nothing was a dead row. It now means the
+// same thing it means everywhere else — this project has no build step — and the
+// run proceeds UNBUILT, with the skip recorded (BuildNotDeclaredRecord). The
+// trace still runs, because a source that DOES declare a build must still be
+// honoured; what changed is only the verdict on a miss.
 //
 // THE FOUR RED LINES, each of which is a test:
 //   - a repo OUTSIDE the workspace root is not traced at all: its answer, its
@@ -59,10 +64,12 @@ const (
 	// run will actually use.
 	TraceOutcomeHitFormat = "source trace: %s → origin %s → build declared in settings %s"
 
-	// TraceOutcomeMissFmt reports a trace that found no declaration. The caller
-	// keeps its own refusal; this line says WHY the fallback did not rescue it.
+	// TraceOutcomeMissFmt reports a trace that found no declaration. It is the
+	// NON-SILENT half of the fallback (Rule 15): the caller then proceeds
+	// UNBUILT, and this line is where the operator sees that the source was
+	// asked and answered "nothing declared".
 	TraceOutcomeMissFmt = "source trace: %s (%s) declares no build command in settings %s either — " +
-		"the refusal stands (a build command is never guessed)"
+		"this run will deliver UNBUILT (a build command is never guessed)"
 )
 
 // SourceTrace is what one trace attempt answered, for the caller's log line.

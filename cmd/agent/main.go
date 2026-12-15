@@ -294,14 +294,14 @@ func isWorkerSubcommand(args []string) bool {
 	// holds the terminal — and an agent that could detach it would merely move
 	// the same never-returning process out of its own process group, which is
 	// exactly what setsid could not fix in the 04:12 incident.
-	guardVerbOrExit(CliVerbWorker)
+	spawnDecision := guardVerbOrExit(CliVerbWorker)
 	// NOTE: there is no output-root knob to apply here any more (epic
 	// child-stream-task-output). The destination of a task's text is derived
 	// from the ROW at the spawn seam (cli_tasks_exec_output.go) — the worker
 	// loop never re-points its own streams, so the parent has nothing to
 	// configure and nothing to forward to the re-exec'd child.
 	if wa.daemon {
-		workerDaemonSpawn(args[1:])
+		paAuthorizedWorkerDaemonSpawn(args[1:], spawnDecision)
 		return true
 	} // A daemon SEAM flag (--require-scope) without --daemon has nothing to
 	// modify: refusing it is Rule 15's answer to a silently-dropped option — an

@@ -214,9 +214,9 @@ entry 137 doccheck "$SB" 'gopi tool doccheck --repo PATH' yes \
 
 entry 138 scratch-gc "$SB" 'gopi tool scratch-gc --dry-run' yes \
   '扫一遍共享 scratch 目录，把该清的一次清掉（--dry-run 只看不动）' \
-  '结论是这一行 `scratch-gc role=cli home=… removed=… stale=… disabled=false dry-run=true`，末行 `exit=0`。' \
-  '框住这一行的 `home=` 与 `removed=`：**先说清自己扫的是哪个根，再说清动了几个**——两个字段一起才让这一行可核对（只看 `removed=0` 无法区分"扫了没东西"与"扫错地方"）。框住 `dry-run=true`：这一次什么都没删。' \
-  'removed=0::根在哪 + 动了几个，两个字段一起才可核对;;dry-run=true::这一次没删东西' \
+  '结论是这一行 `scratch-gc role=cli home=… plan=… stale=… disabled=false dry-run=true`，末行 `exit=0`。' \
+  '框住这一行的 `home=` 与 `plan=`：**先说清自己扫的是哪个根，再说清会动几个**——两个字段一起才让这一行可核对（只看 `plan=0` 无法区分"扫了没东西"与"扫错地方"）。框住 `dry-run=true`：这一次什么都没删，所以计数叫 `plan=` 而不叫 `removed=`（`-h` 的 `removed=` 一节明文如此：报告面不许印一个它没做的删除）。' \
+  'plan=::根在哪 + 会动几个，两个字段一起才可核对;;dry-run=true::这一次没删东西' \
   -- "$BIN" tool scratch-gc --dry-run
 
 entry 139 sandbox "$SB" 'gopi tool sandbox show' yes \

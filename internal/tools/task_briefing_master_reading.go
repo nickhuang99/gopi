@@ -7,7 +7,7 @@ package tools
 // was closed against the acceptance criterion «devdoc/DOC-INDEX.tsv 与
 // anchor-number baseline 用 master 的版本», and the deliverable's red/green
 // depended entirely on WHICH ref the reviewer held. Measured in ONE tree
-// (nick-HP-Laptop, 2026-10-14), three different blobs each answering to
+// (this host, 2026-10-14), three different blobs each answering to
 // "master":
 //
 //	refs/heads/master                  DOC-INDEX.tsv 578ada5ab  2502 lines
@@ -168,7 +168,7 @@ const (
 	// which is the fact that makes the two readings differ at all.
 	//
 	// The peer row ALSO says what the mirrored name is and is NOT — a REF, not a
-	// remote. Measured 2026-10-17 on the host (row 01a14877): `git remote -v`
+	// remote. Measured 2026-10-17 on this host (row 01a14877): `git remote -v`
 	// listed only `peer1`, while refs/remotes/gitPushcheck/master existed and was
 	// the ground's cut point, so `git fetch --quiet gitPushcheck` answered
 	// `fatal: 'gitPushcheck' does not appear to be a git repository` (exit 128)

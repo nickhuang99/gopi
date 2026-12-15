@@ -158,8 +158,10 @@ var voiceChatUsage = `Usage: /voice [status | stop]
 /voice status     report the mode without changing it.
 /voice stop       leave voice mode (the same exit as Esc).
 
-While the mode is on: type freely, edit the line, and press Enter to send the
-whole line as ONE ordinary turn (a transcript is never treated as a command).
+While the mode is on: type freely, edit the line, and press Ctrl+Enter (Ctrl+O
+on a terminal that cannot report Ctrl+Enter) to send the whole line as ONE
+ordinary turn — Enter itself inserts a newline, because a transcript carries one
+newline per segment (a transcript is never treated as a command).
 Esc leaves the mode and keeps whatever is on the line. The recorder is stopped
 by the clock, so at most one window is in flight when you leave; its transcript
 is discarded. A missing device, a missing model or a failed engine is reported
@@ -412,6 +414,11 @@ type voiceChatMode struct {
 	// mode resolves them ONCE, at entry, so a status query and a running loop
 	// cannot disagree about which device or engine they are talking about.
 	options *voiceOptions
+	// silenceVAD builds ONE entry's silence accumulator (chat_voice_silence.go).
+	// Nil means production — config.ResolveVoiceSilenceExitSeconds — and a case
+	// installs its own so it drives the BOUND rather than waiting 45 real seconds
+	// (see newSilenceVAD).
+	silenceVAD func() *chatVoiceSilenceVAD
 	// resolveOpts and depsMissing are the TWO production calls enter() makes
 	// before it touches the microphone: build the engine settings, and check the
 	// engine's dependencies.
@@ -565,12 +572,40 @@ type voiceChatFinishReporter interface {
 
 // voiceChatRecorderLocal is the PRODUCTION recorder: the same calls the bare
 // `gopi tool voice_input` makes, in the same order, with nothing added.
-type voiceChatRecorderLocal struct{}
+type voiceChatRecorderLocal struct {
+	// energy is what the window the last Round captured carried — the answer
+	// this recorder gives the mode's optional voiceChatEnergyReporter seam. It
+	// lives on the recorder (and the methods below are POINTER receivers, unlike
+	// the seam's other half) because a value that the loop reads after Round
+	// returns has to survive the call.
+	energyMu   sync.Mutex
+	lastEnergy voiceChatWindowEnergy
+	haveEnergy bool
+}
+
+// LastWindowEnergy satisfies the optional voiceChatEnergyReporter seam. It is
+// what makes the silence bound work on the one-window-per-process reader: the
+// PCM was captured here, so the loudness verdict is measured here, from bytes
+// already paid for (no second capture, no engine call — Rule 35).
+func (r *voiceChatRecorderLocal) LastWindowEnergy() (voiceChatWindowEnergy, bool) {
+	r.energyMu.Lock()
+	defer r.energyMu.Unlock()
+	return r.lastEnergy, r.haveEnergy
+}
+
+// recordWindowEnergy stores the measurement of one captured window.
+func (r *voiceChatRecorderLocal) recordWindowEnergy(pcm []byte) {
+	rms, ok := voiceWindowPCMEnergy(pcm)
+	r.energyMu.Lock()
+	r.lastEnergy = voiceChatWindowEnergy{RMSAmplitude: rms, Seconds: voiceCaptureSecondsOfPCM(pcm)}
+	r.haveEnergy = ok
+	r.energyMu.Unlock()
+}
 
 // Select is voiceListDevices + voiceResolveSelection — the four-tier device
 // policy, unchanged, with its notes passed through so the operator reads the same
 // tier explanation whichever door reached the microphone.
-func (voiceChatRecorderLocal) Select(device string) (string, []string, error) {
+func (r *voiceChatRecorderLocal) Select(device string) (string, []string, error) {
 	devices, notes, err := voiceListDevices(voiceRunCommand)
 	if err != nil {
 		return "", notes, err
@@ -590,7 +625,7 @@ func (voiceChatRecorderLocal) Select(device string) (string, []string, error) {
 // A device that produced no audio is an ERROR (voiceRecord's own verdict), not an
 // empty transcript: "the microphone is muted" and "nobody spoke" are different
 // facts and the mode must not report the first as the second.
-func (voiceChatRecorderLocal) Round(opts *voiceOptions, seconds int) (string, error) {
+func (r *voiceChatRecorderLocal) Round(opts *voiceOptions, seconds int) (string, error) {
 	devices, _, err := voiceListDevices(voiceRunCommand)
 	if err != nil {
 		return "", err
@@ -603,6 +638,10 @@ func (voiceChatRecorderLocal) Round(opts *voiceOptions, seconds int) (string, er
 	if err != nil {
 		return "", err
 	}
+	// THE WINDOW'S LOUDNESS IS MEASURED FROM THE AUDIO ALREADY IN HAND, before
+	// the engine is asked anything: the silence bound must not cost a second
+	// capture or an extra cloud call (see chat_voice_silence.go).
+	r.recordWindowEnergy(pcm)
 	path, cleanup, err := voiceStageCaptureAudio(voicePCM16ToWAV(pcm))
 	if err != nil {
 		return "", err
@@ -620,7 +659,7 @@ func (voiceChatRecorderLocal) Round(opts *voiceOptions, seconds int) (string, er
 // exists to satisfy the seam both production recorders share (see
 // voiceChatRecorder.Close) — a recorder that leaks nothing says so here rather
 // than by being exempt from the contract.
-func (voiceChatRecorderLocal) Close() {}
+func (r *voiceChatRecorderLocal) Close() {}
 
 // chatVoiceTranscriptText is THE ONE judgement of "did this round carry speech?",
 // and it is the reason a `/sil` window is not a transcript.
@@ -728,6 +767,17 @@ const (
 	// rather than keep a status row claiming it — but nothing FAILED, so the
 	// exit is not the failure note and not "a failed round".
 	chatVoiceLeftByCaptureEnded = "the capture ended"
+	// chatVoiceLeftBySilence is the exit the mode performs on ITSELF when nothing
+	// has been heard for the whole silence bound (config.DefaultVoiceSilenceExitSeconds,
+	// 45 s by default): the operator walked away and the console was billing an
+	// empty room. It is NOT a failure and must never be worded as one (Rule 15):
+	// the capture was working perfectly — there was simply nothing to capture.
+	//
+	// It is a REASON of its own rather than chatVoiceLeftByEscape because that
+	// would make the row claim the operator pressed a key they never touched
+	// (Rule 15: an exit is attributable or it is a lie), and not
+	// chatVoiceLeftByFailed because nothing failed.
+	chatVoiceLeftBySilence = "silence"
 )
 
 // chatVoiceLeftTails pairs every exit reason with the note's second half, so the
@@ -751,16 +801,37 @@ var chatVoiceLeftTails = map[string]string{
 	chatVoiceLeftByEscape:       chatVoiceLeftStoppingTail,
 	chatVoiceLeftByFailed:       chatVoiceLeftStoppingTail,
 	chatVoiceLeftByCaptureEnded: chatVoiceLeftRanOutTail,
+	// THE MODE ENDED THE CAPTURE FOR ITS OWN REASON, and it is neither of the two
+	// halves above: nothing was left to stop (the operator is gone, not the
+	// source) and nothing failed. The tail states the CAUSE with the bound that
+	// fires it, because "voice mode OFF (silence)" alone would leave the operator
+	// wondering what they did — and states that the transcript is kept, which is
+	// the only question a person coming back to an abandoned console has.
+	chatVoiceLeftBySilence: chatVoiceLeftSilenceTail,
 }
 
 // chatVoiceLeftTail is the ONE reader of the pairing above — the leaving note and
 // its regression case reach the sentence through this function, so neither can
 // hold a private copy of "which reason says what" (Rule 14).
-func chatVoiceLeftTail(reason string) string {
-	if tail, ok := chatVoiceLeftTails[reason]; ok {
+//
+// THE SILENCE TAIL IS THE ONE ENTRY THAT CARRIES A NUMBER, and it is formatted
+// here rather than at the call site so the pairing stays the single place "which
+// reason says what" is decided (Rule 14). A caller that passes no bound gets the
+// compiled default: the row must never print a %d, and it must never claim a
+// bound the mode was not enforcing.
+func chatVoiceLeftTail(reason string, silenceSeconds ...int) string {
+	tail, ok := chatVoiceLeftTails[reason]
+	if !ok {
+		return chatVoiceLeftStoppingTail
+	}
+	if tail != chatVoiceLeftSilenceTail {
 		return tail
 	}
-	return chatVoiceLeftStoppingTail
+	seconds := config.DefaultVoiceSilenceExitSeconds
+	if len(silenceSeconds) > 0 && silenceSeconds[0] > 0 {
+		seconds = silenceSeconds[0]
+	}
+	return fmt.Sprintf(tail, seconds)
 }
 
 // enter starts the mode: it checks the seam, the engine dependencies and the
@@ -952,7 +1023,7 @@ func (m *voiceChatMode) enter() {
 // IT IS IDEMPOTENT AND ATTRIBUTABLE. A leave from a mode that is already off says
 // so rather than silently doing nothing — a second Esc that produced no row would
 // be indistinguishable from a key the surface dropped (Rule 15).
-func (m *voiceChatMode) leave(reason string) {
+func (m *voiceChatMode) leave(reason string, silenceSeconds ...int) {
 	if m == nil {
 		return
 	}
@@ -960,7 +1031,7 @@ func (m *voiceChatMode) leave(reason string) {
 		m.notice("%s\n", voiceNoteStatusOff())
 		return
 	}
-	m.notice("%s\n", voiceNoteLeft(reason, chatVoiceLeftTail(reason)))
+	m.notice("%s\n", voiceNoteLeft(reason, chatVoiceLeftTail(reason, silenceSeconds...)))
 }
 
 // shutdown stops the mode: it tells the capture loop to leave, restores the key
@@ -1219,6 +1290,35 @@ func (m *voiceChatMode) liveLoop(entry int, stop chan struct{}, loopDone chan st
 		return
 	}
 	sink := voiceLiveSinkFor(m.sess)
+	// THE SILENCE BOUND OF THIS ENTRY (task 01a20cad), on the arm this machine
+	// actually runs: `sauc` and `streaming` both select the LIVE loop
+	// (voiceLiveEngineSelected), so a bound wired only into the window loop is a
+	// bound the operator's default profile never reaches — MEASURED (2026-11-24,
+	// real sauc, a 60 s digital-silence file): the window loop never ran, and the
+	// mode sat on an open streaming session against an empty room.
+	//
+	// ONE accumulator per entry, for the window loop's reason: the noise floor it
+	// learns belongs to THIS room and THIS microphone.
+	liveVAD := m.newSilenceVAD()
+	// THE BOUND IS BOUND TO THE RECORDER BEFORE THE FIRST UTTERANCE, because the
+	// packets that feed it are sent from inside Live: a hook installed afterwards
+	// would miss exactly the audio the verdict is about. A recorder that does not
+	// answer the seam gets nothing installed and keeps its old behaviour.
+	var liveSilenceReached chan struct{}
+	if binder, ok := m.recorder.(voiceLiveSilenceBinder); ok {
+		liveSilenceReached = make(chan struct{})
+		var once sync.Once
+		binder.bindLiveSilence(func(rms, seconds float64) {
+			// THE HOOK RUNS ON THE SENDER'S GOROUTINE, so it must never block: the
+			// accumulator is pure arithmetic (chat_voice_silence.go), and the ONE
+			// channel close is guarded by a Once because several packets can arrive
+			// after the bound fired but before the arm notices.
+			if exit, _ := liveVAD.observe(voiceChatWindowEnergy{RMSAmplitude: rms, Seconds: seconds}, true, false); exit {
+				once.Do(func() { close(liveSilenceReached) })
+			}
+		}, liveSilenceReached)
+		defer binder.bindLiveSilence(nil, nil) // unbind: the next entry installs its own
+	}
 	for {
 		select {
 		case <-stop:
@@ -1253,6 +1353,21 @@ func (m *voiceChatMode) liveLoop(entry int, stop chan struct{}, loopDone chan st
 		if m.stale(entry) {
 			// The operator left while this utterance was in flight: its transcript
 			// is DISCARDED (the leaving note says so) and nothing more is written.
+			return
+		}
+		// THE TRANSCRIPT GOES OUT BEFORE THE EXIT IS DECIDED, on the silence arm as
+		// on every other: the sentence spoken BEFORE the room went quiet was
+		// transcribed, and the operator asked to see it whether or not another
+		// sentence follows. (Measured on this very arm's sibling: printing it only
+		// after "is there another utterance?" dropped the last sentence's text row.)
+		if report.SilenceExit && report.Text != "" && !m.stale(entry) {
+			m.notice("%s\n", voiceNoteTranscript(report.Text))
+		}
+		if report.SilenceExit {
+			// THE BOUND ENDED THE UTTERANCE — nothing failed, and the exit is
+			// attributed to SILENCE with the bound that actually fired. The
+			// transcript was printed just above; leave() runs the ordinary teardown.
+			m.leave(chatVoiceLeftBySilence, liveVAD.limitSeconds)
 			return
 		}
 		if err != nil {
@@ -1437,6 +1552,13 @@ func (m *voiceChatMode) loop(entry int, stop chan struct{}, loopDone chan struct
 	// loopDone close above it in this list, so the teardown waiting on loopDone
 	// sees a capture that finished rather than one that was merely abandoned.
 	defer m.finishCapture()
+	// THE SILENCE BOUND OF THIS ENTRY (task 01a20cad): a fresh accumulator per
+	// entry, because the noise floor it learns belongs to THIS room and THIS
+	// microphone — carrying it across an exit would apply the quiet of one session
+	// to the noise of the next. The bound itself comes from the ONE configuration
+	// reader (config.ResolveVoiceSilenceExitSeconds), so the loop and any row that
+	// reports the bound cannot disagree.
+	vad := m.newSilenceVAD()
 	for {
 		select {
 		case <-stop:
@@ -1516,6 +1638,31 @@ func (m *voiceChatMode) loop(entry int, stop chan struct{}, loopDone chan struct
 				}
 				return
 			}
+			// THE SILENCE BOUND IS JUDGED ON A FAILED ROUND TOO, and that is not
+			// a nicety — it is what makes the bound REACHABLE in production.
+			//
+			// MEASURED (2026-11-24, the real sauc engine, a 60 s digital-silence
+			// WAV through `GOPI_CHAT_VOICE_AUDIO`): an empty room does NOT come
+			// back as an empty transcript. The service's final package carries no
+			// text and no code, and the engine reports it as an ERROR —
+			// `sauc engine: the service's final package carried an empty
+			// transcript and no code; … measured RMS digital silence, peak digital
+			// silence`. So a window of silence arrives HERE, on the failure arm:
+			// judged after the retry logic, the bound would never be reached at
+			// all, the mode would spend three windows and leave as `a failed
+			// round`, and the defect this task exists for would stay live while a
+			// unit test over a scripted recorder stayed green.
+			//
+			// The ENERGY is what the verdict uses, and the recorder measured it
+			// from the audio it already captured, so a failed TRANSCRIPTION is no
+			// obstacle to it. The direction this cannot go wrong in: a recorder
+			// that could not measure the window answers ok=false, which CLEARS the
+			// run (never silence), so a device failure is still reported as the
+			// failure it is rather than being read as an empty room.
+			if m.observeSilenceWindow(vad, "") {
+				m.leave(chatVoiceLeftBySilence, vad.limitSeconds)
+				return
+			}
 			// A FAILED ROUND IS RETRIED UNTIL THE RUN IS LONG ENOUGH TO BE ABOUT
 			// THE MODE'S WORLD RATHER THAN ONE WINDOW (m.roundFailed): only the
 			// Nth failure in a row ends the session, and the note for each of the
@@ -1553,6 +1700,18 @@ func (m *voiceChatMode) loop(entry int, stop chan struct{}, loopDone chan struct
 		// the mode and the row loses the field whole (publishLive on the way out),
 		// so there is no state left claiming a microphone.
 		m.markLive(entry, voiceChatLiveTranscribing)
+		// THE SILENCE BOUND IS JUDGED ON THE WINDOW THAT JUST LANDED, from the
+		// audio the recorder already captured (local RMS against the entry's own
+		// noise floor) with the transcript as the second half of the double
+		// insurance: EITHER evidence of speech restarts the run. Reaching the
+		// bound leaves the mode the same way Esc does — m.leave runs the ordinary
+		// teardown, whose deferred finishCapture transcribes what is still in
+		// hand — so nothing spoken before the exit is lost (Rule 15: this is an
+		// EXIT, not a failure, and the note says so).
+		if m.observeSilenceWindow(vad, text) {
+			m.leave(chatVoiceLeftBySilence, vad.limitSeconds)
+			return
+		}
 		split, extended := m.lastWindowSplit()
 		if text == "" {
 			if split {

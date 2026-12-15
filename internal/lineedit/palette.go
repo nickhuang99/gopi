@@ -285,6 +285,26 @@ type Palette struct {
 	// signal and never the only one — on the monochrome tier the field is zero
 	// and the gutter still says what the row is.
 	Reasoning Style
+	// NoteIndent is the emphasis of a note row's CONTINUATION gutter — the two
+	// blank cells that open a wrapped tool-activity row (NoteWrapIndent, see
+	// note_continuation.go).
+	//
+	// WHY IT IS AN EMPHASIS AND NOT A GLYPH (measured 2026-11-27, task 01a21a06).
+	// The gutter used to be `↳ ` written into cells, so a reader selecting a
+	// wrapped command copied U+21B3 into their shell and the paste did not run.
+	// The visual job the glyph did — "this row is the tail of the one above" — is
+	// done by the indent PLUS this emphasis; the cells stay blank, so the
+	// selection joins back into the command.
+	//
+	// WHY IT IS A FIELD OF ITS OWN rather than a reuse of Reasoning or Hint: the
+	// role is a THIRD one. Reasoning is the model's aside, Hint is chrome the
+	// surface writes about itself, and this is the blank margin of a command the
+	// reader is about to copy — it must be quieter than the command beside it and
+	// it carries no words of its own, so the tables give it the "below the body"
+	// emphasis that costs no colour (dim on the attribute-only floor, the muted
+	// end where the table has one). Its ZERO value on MonoPalette is what keeps
+	// colour-off output byte-identical: the indent is blank cells either way.
+	NoteIndent Style
 	// Warning is a degradation the user must know about but can continue past.
 	Warning Style
 	// Error is a failure.
@@ -389,8 +409,13 @@ var BasicPalette = Palette{
 	// content is a model aside the reader may skip, and the `· ` gutter states
 	// what it is even where the terminal draws dim as nothing at all.
 	Reasoning: Style{open: sgrDim},
-	Warning:   Style{open: sgrYellow},
-	Error:     Style{open: sgrBold + sgrRed},
+	// The note row's continuation gutter: the ONE attribute that says "quieter"
+	// on the floor (SGR 2, the same code Reasoning uses here — the two roles
+	// happen to share it, and they stay two names so a later change to either
+	// does not drag the other).
+	NoteIndent: Style{open: sgrDim},
+	Warning:    Style{open: sgrYellow},
+	Error:      Style{open: sgrBold + sgrRed},
 	// The measured-quality tiers on the 8/16-colour floor: the three NAMED codes
 	// the palette already uses for the same roles (green / yellow / red). The
 	// floor cannot do better than the named set — and it does not need to: the
@@ -555,8 +580,11 @@ var HermesDarkPalette = Palette{
 	// The live reasoning row: this table's muted end (see Palette.Reasoning —
 	// the role is content, the emphasis is "quieter than the answer").
 	Reasoning: truecolorFg(hermesDarkMuted),
-	Warning:   truecolorFg(hermesDarkWarn),
-	Error:     truecolorFgBold(hermesDarkError),
+	// The note continuation gutter: this table's muted end, the same emphasis
+	// the reasoning row takes (see Palette.NoteIndent — the roles stay two names).
+	NoteIndent: truecolorFg(hermesDarkMuted),
+	Warning:    truecolorFg(hermesDarkWarn),
+	Error:      truecolorFgBold(hermesDarkError),
 
 	// The status row: Hermes' own gold roles, as absolute 24-bit colours, under
 	// the attributes 80a53890 fixed (see this section's header).
@@ -600,8 +628,10 @@ var HermesLightPalette = Palette{
 	// The live reasoning row (see Palette.Reasoning): the light table's own
 	// label gold, the quiet end of this table's roles.
 	Reasoning: truecolorFg(hermesLightLabel),
-	Warning:   truecolorFg(hermesLightWarn),
-	Error:     truecolorFgBold(hermesLightError),
+	// The note continuation gutter: this table's quiet end (see Palette.NoteIndent).
+	NoteIndent: truecolorFg(hermesLightLabel),
+	Warning:    truecolorFg(hermesLightWarn),
+	Error:      truecolorFgBold(hermesLightError),
 
 	StatusLabel: statusFg(sgrBold, hermesLightLabel),
 	StatusLive:  statusFg(sgrBold+sgrItalic, hermesLightPrim),
@@ -719,8 +749,11 @@ var Palette256 = Palette{
 	// The live reasoning row: the cube's muted gold, the entry this table already
 	// uses for the light-weight roles (see Palette.Reasoning).
 	Reasoning: palette256Fg(cubeMutedGold),
-	Warning:   palette256Fg(cubeAmber),
-	Error:     palette256FgBold(cubeRed),
+	// The note continuation gutter: the cube's muted gold, the entry this table
+	// gives its light-weight roles (see Palette.NoteIndent).
+	NoteIndent: palette256Fg(cubeMutedGold),
+	Warning:    palette256Fg(cubeAmber),
+	Error:      palette256FgBold(cubeRed),
 
 	StatusLabel: palette256StatusFg(sgrBold, cubeGoldAccent),
 	StatusLive:  palette256StatusFg(sgrBold+sgrItalic, cubeGoldAccent),

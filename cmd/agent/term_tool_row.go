@@ -44,12 +44,16 @@ package main
 // autowrap for a cooked run). This file performs no wrapping and no truncation
 // of the command: a 200-cell command is ONE row of cells here, and it stays one
 // command when it is drawn across two screen rows (the band's note cutter
-// continues it and marks the continuation — see lineedit.NoteContinuation).
+// continues it under lineedit.NoteWrapIndent — two BLANK cells plus the palette's
+// NoteIndent emphasis, so a selection of those rows joins back into a command
+// that runs; it was `↳ ` until 2026-11-27, task 01a21a06, and the glyph landed in
+// every paste).
 //
 // THE RESULT HALF IS THE ONE PLACE A CUT IS ALLOWED, and it is not a command: a
 // result digest is a hint about what came back, so it is capped (termToolResultMaxRunes)
-// and marked with `…`. The glyph differs (`↳`, the continuation marker the
-// transcript already uses) and the style is dim, because a result is the echo of
+// and marked with `…`. The glyph differs (`↳`, the RESULT marker — a note row
+// answering a call, not a wrap continuation) and the style is dim, because a
+// result is the echo of
 // an action rather than the action.
 //
 // NOTHING HERE CHANGES THE WIRE. ToolCallSummary / ToolResultDigest compose

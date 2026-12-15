@@ -113,18 +113,30 @@ class TestCapturedDecoySerp(unittest.TestCase):
         self.assertTrue(bing.junk_serp(DECOY_QUERY, res),
                         "unrelated results must trip the gate")
 
-    def test_verdict_is_empty_not_ok(self):
+    def test_verdict_is_filtered_not_ok(self):
+        """2026-11-30: the decoy page is READ (10 organic blocks parse), so its
+        honest status is `filtered`, not `empty` — and the old message's
+        "possible bot soft-block … try google/arxiv" is gone (it asserted a
+        wall the page shows no evidence of, and recommended a source measured
+        to be worse). What must NOT change: the junk is never reported as ok.
+        The guarantee this test exists for is the leak, so that is what it
+        asserts; the counters are pinned by test_bing_finalize_semantics.py."""
         p = verdict(DECOY_PAGE, DECOY_QUERY, 5)
-        self.assertEqual(p["status"], "empty")
+        self.assertNotEqual(p["status"], "ok")
         self.assertEqual(p["count"], 0)
         self.assertEqual(p["results"], [])
-        self.assertIn("soft-block", p["message"])
+        self.assertGreaterEqual(p["upstream_count"], 5,
+                                "the reader must be able to see how many "
+                                "results the gate dropped")
+        self.assertNotIn("soft-block", p["message"].lower())
+        self.assertNotIn("try google", p["message"].lower())
 
-    def test_decoy_page_is_empty_at_every_count(self):
+    def test_decoy_page_leaks_nothing_at_every_count(self):
         for count in (3, 5, 10):
             p = verdict(DECOY_PAGE, DECOY_QUERY, count)
-            self.assertEqual(p["status"], "empty",
-                             "count=%d leaked decoy results: %r" % (count, p["results"]))
+            self.assertNotEqual(p["status"], "ok",
+                                "count=%d leaked decoy results: %r" % (count, p["results"]))
+            self.assertEqual(p["results"], [])
 
     def test_source_chain_skips_the_decoy_source(self):
         """main()'s per-source predicate: empty parse OR junk ⇒ try the next

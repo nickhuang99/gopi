@@ -3,6 +3,8 @@ package tools
 import (
 	"os"
 	"strings"
+
+	"github.com/nickhuang99/gopi/internal/config"
 )
 
 // The STATUS-EVENT record: who moved a row, from what state to what state, and
@@ -85,6 +87,23 @@ const (
 	// fiction).
 	TaskStatusEventWhoUnknown = "unknown"
 
+	// TaskProcessIdentityEnv is how a gopi process that is NOT an agent session
+	// names ITSELF for the ledger. The value is TaskProcessIdentityValue()'s
+	// output — `worker:pid=<pid>,start=<ticks>` — exported at startup by the
+	// worker faces (cmd/agent) and read by taskStatusEventWho.
+	//
+	// IT IS AN ALIAS of config.ProcessIdentityEnv, not a second literal (Rules
+	// 13/14): the name has ONE definition site, in the leaf package the spawn
+	// seam's mirror list can also reach, and every consumer references it here.
+	//
+	// WHY AN EXPORT RATHER THAN A PROCESS-TREE GUESS: the pid and the kernel's
+	// start-time field are facts the process holds about itself, so the name it
+	// writes is verifiable by the reader (it must name the READER's own pid —
+	// an INHERITED value belongs to an ancestor and is refused). A guess from
+	// argv or PPID would be wrong the moment a wrapper changes shape, which is
+	// exactly how the false `operator` identity survived a year.
+	TaskProcessIdentityEnv = config.ProcessIdentityEnv
+
 	// TaskStatusEventWhyUnrecorded is the grounds slot when the caller supplied
 	// none. A real status CHANGE always carries one (taskDefaultReason), so this
 	// renders only on a same-status re-write.
@@ -138,6 +157,36 @@ const (
 	// alignment contract the other name labels obey: widening the shared width
 	// to fit one new label would re-space every existing `task show` line).
 	TaskShowTransitionNameLabel = "trans.event:"
+
+	// TaskStatusEventSameStatusMarker is the token a status event carries when
+	// the write did NOT move the row — `--status completed` on a row already
+	// `completed`. It is the ONE thing that separates a real transition from a
+	// re-statement of the state the row was already in, and it exists because
+	// the two are indistinguishable on the trail alone (epic 01a2672e, measured:
+	// 181 rows on this profile carry two adjacent terminal events).
+	//
+	// It rides the BODY (not the digest trailer) so `task show`'s `transition:`
+	// line renders it without a second reader, and it is appended AFTER the
+	// grounds rather than folded into them: an operator's `--reason` is prose,
+	// and a reader must not have to guess where the prose ended. Bracketed
+	// because no natural grounds sentence ends in this shape.
+	TaskStatusEventSameStatusMarker = " [same-status]"
+
+	// TaskShowSameStatusLabel is the `task show` line that spells the marker out
+	// in words. The marker alone is a token; this line says what it means, so the
+	// operator does not have to have read this file to read the row.
+	//
+	// It renders ONLY on a same-status record, so no existing row's output moves
+	// by a byte (the same discipline TaskShowWhoNoteLabel follows). It stays
+	// SHORTER than taskShowLabelWidth for that same alignment contract.
+	TaskShowSameStatusLabel = "trans.move:"
+
+	// TaskStatusEventSameStatusNote is the sentence the `trans.move:` line
+	// carries. It says what the marker MEANS, in the operator's own words: the
+	// caller asked for the status the row was already in, so nothing moved and
+	// the event is the append-only record of a RE-STATEMENT, not a transition.
+	TaskStatusEventSameStatusNote = "same-status write — the row did not move; " +
+		"this event is the append-only record of a re-statement, not a transition"
 )
 
 // taskStatusEventDetailParts is the four elements one status event carries.
@@ -156,27 +205,57 @@ type taskStatusEventDetailParts struct {
 	// Digest is a writeback's run summary. Empty for a plain transition; when
 	// present it rides the trailer line so `result:` can still render it.
 	Digest string
+	// SameStatus says this write did NOT move the row: the caller asked for the
+	// status the row was already in. It renders TaskStatusEventSameStatusMarker
+	// after the grounds, which is the ONLY mark distinguishing a re-statement
+	// from a transition (the append happens either way — see
+	// taskTransitionAllowed's own note).
+	SameStatus bool
 }
 
-// taskStatusEventWho resolves the identity writing a transition.
+// taskStatusEventWho resolves the identity writing a transition. FOUR sources,
+// asked in this order, and the order IS the argument:
 //
-// THE DISCRIMINATOR IS THE AGENT-SESSION HANDLE, and it is the ONLY one that
-// means "a gopi agent run": TaskExecutorSessionEnv is exported by cmd/agent at
-// startup for every agent process and inherited by everything it spawns, so its
-// presence says exactly "this writer is inside an agent session" — the fact the
-// ledger needs. Its ABSENCE is not proof of a human terminal (a bare `gopi` in
-// an operator's shell also lacks it), which is why it is still rendered as the
-// operator identity: that IS the door such a process came through, and the
-// three identities are told apart by the presence of the handle, not by a
-// process-tree guess that would be wrong the moment a wrapper changes shape.
+//  1. THE AGENT-SESSION HANDLE (TaskExecutorSessionEnv) — "a gopi agent run".
+//     Exported by cmd/agent at startup for every agent process, so its presence
+//     says exactly "this writer is inside an agent session". It is asked FIRST
+//     because it names the finest-grained actor the ledger has.
+//  2. THE PROCESS'S OWN EXPORTED IDENTITY (TaskProcessIdentityEnv, see
+//     task_status_event_who_self.go) — a worker face names itself with its pid
+//     and kernel start ticks. Accepted ONLY when the pid is this process's own;
+//     an inherited value names an ancestor and is refused with its reason.
+//  3. THE OPERATOR'S DECLARATION (config.HumanTerminalEnv) — the one channel
+//     that lets a process claim a PERSON is at this terminal, and deliberately
+//     per-invocation so no descendant can inherit the claim.
+//  4. TaskStatusEventWhoUnknown — this program does not know.
 //
-// An empty handle is not "the run that called us": an unattributable writer
-// records TaskStatusEventWhoOperator, never a fabricated session id (Rule 15).
+// WHAT THIS FUNCTION USED TO SAY, and why it was wrong (measured 2026-12-01 on
+// this host). It had ONE discriminator, and its absence was rendered as
+// TaskStatusEventWhoOperator — "the operator's own terminal". But a `gopi
+// worker` main process also lacks the handle (it is not an agent run; it never
+// sets the variable), so EVERY status write a worker made was attributed to a
+// person who was not there. Measured: row 01a22e80's `failed` event reads
+// `who=operator` while the SAME detail carries `pid=160382`, the live worker
+// that killed it; 1171 rows in this profile carry that false subject. The
+// comment that used to defend the fallback ("that IS the door such a process
+// came through") was reasoning about the SOURCE TREE, not about a fact the
+// ledger had — a guess dressed as an observation, which is the one thing this
+// file must never do.
+//
+// An empty handle is still not "the run that called us": a fabricated session
+// id is as bad as a fabricated person (Rule 15), so the fall-through is a NAME
+// this program holds (its own pid) or an honest UNKNOWN.
 func taskStatusEventWho() string {
 	if sid := strings.TrimSpace(os.Getenv(TaskExecutorSessionEnv)); sid != "" {
 		return TaskStatusEventWhoRunPrefix + sid
 	}
-	return TaskStatusEventWhoOperator
+	if self := taskStatusEventWhoSelfIdentity(); self != "" {
+		return self
+	}
+	if TaskStatusEventWhoOperatorDeclared() {
+		return TaskStatusEventWhoOperator
+	}
+	return TaskStatusEventWhoUnknown
 }
 
 // taskStatusEventDetailText renders one status event's detail.
@@ -204,11 +283,42 @@ func taskStatusEventDetailText(p taskStatusEventDetailParts) string {
 	body := TaskStatusEventWhoLabel + who + TaskStatusEventFieldSeparator +
 		from + TaskStatusEventMoveSeparator + strings.TrimSpace(p.To) +
 		TaskStatusEventWhySeparator + why
+	if p.SameStatus {
+		body += TaskStatusEventSameStatusMarker
+	}
 	digest := strings.TrimSpace(p.Digest)
 	if digest == "" {
 		return body
 	}
 	return body + "\n" + TaskStatusEventTrailerMarker + digest
+}
+
+// taskStatusEventIsSameStatus reports whether a record body marks a write that
+// did NOT move the row (TaskStatusEventSameStatusMarker). It is the read side's
+// ONE discriminator for that fact, and it is deliberately blind to the digest
+// trailer: the marker rides the BODY, so a writeback that re-stated the row's
+// status still reports itself.
+//
+// A record with no marker is a transition — including a LEGACY record, whose
+// from-slot and grounds were never written down: history says nothing about a
+// repeated write, so claiming one would be an invented fact (Rule 15).
+func taskStatusEventIsSameStatus(body string) bool {
+	return strings.HasSuffix(taskStatusEventRecordBody(body), TaskStatusEventSameStatusMarker)
+}
+
+// taskStatusEventSameStatusNote is the sentence `task show` renders beneath the
+// transition record to spell the marker out. It returns "" for a real move, so
+// no existing row's output changes by a byte.
+//
+// WHY A SENTENCE AT ALL, when the marker is already on the record: the marker is
+// a token, and the operator reading a row should not have to know this file's
+// vocabulary to learn that the row did not move. The two are rendered from the
+// same discriminator (taskStatusEventIsSameStatus), so they cannot disagree.
+func taskStatusEventSameStatusNote(body string) string {
+	if !taskStatusEventIsSameStatus(body) {
+		return ""
+	}
+	return TaskStatusEventSameStatusNote
 }
 
 // taskStatusEventLegacyDetail renders the record for a row this program has

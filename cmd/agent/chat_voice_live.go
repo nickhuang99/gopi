@@ -171,6 +171,11 @@ type voiceLiveReport struct {
 	// transcribed correctly. The zeros were honest and the failure was not: the
 	// service was right to refuse an utterance that carried no audio.
 	CaptureEnded bool
+	// SilenceExit reports that this utterance was ended by the SILENCE BOUND
+	// (chat_voice_silence.go) rather than by the operator's key or the capture
+	// running out. The mode leaves for THAT reason, so the leaving row attributes
+	// the exit correctly instead of reporting a failure or a plain key press.
+	SilenceExit bool
 }
 
 // voiceLiveSink is where a live session publishes what it hears, while it hears
@@ -206,6 +211,37 @@ type voiceChatLiveRunner interface {
 
 // errVoiceLiveUnsupported is the named refusal for a recorder with no live path.
 var errVoiceLiveUnsupported = errors.New("this recorder cannot run a live streaming session")
+
+// voiceLiveSilenceBinder is the OPTIONAL third half of the live seam: it lets the
+// mode hand the live arm the SILENCE BOUND of this entry (chat_voice_silence.go),
+// so an abandoned console closes its own microphone on the arm that is actually
+// running.
+//
+// WHY THE LIVE ARM NEEDS ITS OWN BINDING, measured (2026-11-24, the real `sauc`
+// engine, GOPI_CHAT_VOICE_AUDIO= a 60 s digital-silence file): `sauc` and
+// `streaming` are the engines that take the LIVE arm (voiceLiveEngineSelected), so
+// on this machine — settings.json `audio_engine = sauc` — `/voice` NEVER reaches
+// the window loop. A bound wired only into the window loop is therefore a bound
+// the operator's default profile never runs: the mode held an open streaming
+// session against a silent room and stayed ON, which is the original defect on the
+// path that is actually used.
+//
+// IT IS OPTIONAL, like every seam here: a recorder with no live path has nothing
+// to bind, and a recorder that simply does not answer it keeps the behaviour it
+// had (the bound is then judged per round, on the window arm).
+type voiceLiveSilenceBinder interface {
+	// bindLiveSilence installs THIS entry's bound. The hook is called once per
+	// PACKET with that packet's measured energy, and the channel is closed by the
+	// caller when the bound has been reached — the arm then ends the utterance
+	// through its ordinary finish (the end-of-stream flag, the audio in hand), so
+	// everything already spoken is still transcribed and settled.
+	//
+	// A nil hook or a nil channel UNBINDS (the next entry installs its own): the
+	// recorder is built once per chat session and `/voice` is a toggle, so a stale
+	// hook from a previous entry would judge today's room against yesterday's
+	// accumulator.
+	bindLiveSilence(onEnergy func(rms, seconds float64), reached <-chan struct{})
+}
 
 // voiceChatRecorderStaged gains the live half here, beside its window half and
 // over the SAME capture: Live opens the continuous stream, feeds it to the
@@ -265,6 +301,12 @@ func (r *voiceChatRecorderStaged) Live(opts *voiceOptions, sink voiceLiveSink, f
 			sink.Draft(p.Text)
 		},
 		Stop: finish,
+		// THE SILENCE BOUND OF THIS ENTRY, when the mode bound one (see
+		// voiceLiveSilenceBinder): the arm measures every packet it sends and ends
+		// the utterance through the ordinary finish when the bound fires, so the
+		// text already produced is still settled onto the line.
+		OnEnergy:    r.liveEnergy,
+		SilenceStop: r.liveSilenceStopChannel(),
 	})
 	// THE FIGURES ARE THE RUNNER'S OWN, read from the one clock and the one
 	// session: the first draft's latency is measured from the FIRST PACKET SENT
@@ -274,6 +316,12 @@ func (r *voiceChatRecorderStaged) Live(opts *voiceOptions, sink voiceLiveSink, f
 	report.TimedOut = run.TimedOut
 	report.FirstPartialMS = run.Clock.firstPartialLatencyMS()
 	report.CaptureEnded = run.CaptureEnded
+	// THE ENDING IS CARRIED OUT, not just the audio: the mode's leaving row is
+	// attributed from this field, and a run that ended on the SILENCE BOUND but
+	// reported `CaptureEnded=false, SilenceExit=false` would be read as the
+	// operator's own key press. Measured: without this line the real-pty run
+	// reached the bound and still left with the failure row.
+	report.SilenceExit = run.SilenceExit
 	if run.Result != nil {
 		report.AudioMS = run.Result.AudioMS
 		report.Elapsed = run.Result.Elapsed
@@ -319,6 +367,11 @@ type voiceLiveFeeder struct {
 	// stream was closed): the caller then finishes the utterance with whatever is
 	// in hand rather than waiting for a key that may never come.
 	ended chan []byte
+	// onEnergy is the caller's loudness hook, called once per packet as it is
+	// sent: the bytes are in hand HERE, so the silence bound costs neither a
+	// second capture nor an engine call (see voiceLiveRunConfig.OnEnergy).
+	// nil = this caller has no bound, which is what the tool arms pass.
+	onEnergy func(rms, seconds float64)
 	// mu guards pending and firstPacket.
 	mu sync.Mutex
 	// pending is the audio that has arrived and is not yet a full packet.
@@ -452,6 +505,14 @@ func (f *voiceLiveFeeder) absorb(chunk []byte) {
 	}
 	f.mu.Unlock()
 	for _, packet := range packets {
+		// THE PACKET'S LOUDNESS IS MEASURED WHERE IT IS SENT, before the send and
+		// from the same bytes the service is about to be asked about — one buffer,
+		// one measurement (Rule 14). A hook that is nil costs one branch.
+		if f.onEnergy != nil {
+			if rms, ok := voiceWindowPCMEnergy(packet); ok {
+				f.onEnergy(rms, voiceCaptureSecondsOfPCM(packet))
+			}
+		}
 		if err := f.sess.Say(packet); err != nil {
 			// A REFUSAL AFTER THE END WAS SENT IS NOT A FAILURE: the finish key
 			// and this feeder run on different goroutines, so a packet can be

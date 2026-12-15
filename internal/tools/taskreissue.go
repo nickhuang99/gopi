@@ -71,6 +71,9 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+
+	"github.com/nickhuang99/gopi/internal/cliverbs"
+	"github.com/nickhuang99/gopi/internal/taskverbs"
 )
 
 // TaskFailedReissuePrefix opens the rendered count line. It is EXPORTED and
@@ -100,8 +103,12 @@ const TaskFailedReissuePrefix = "failed-needs-reissue: "
 //     `resolved` tag this very line counts by, so the second command is the
 //     archive verb, not an invented `tag`.
 const taskFailedReissueFormat = TaskFailedReissuePrefix +
-	"%d failed row(s), no successor row and no %q tag — reissue or tag them; newest first: %s%s" +
-	taskFailedReissueNextFmt
+	"%d failed row(s), no successor row and no %q tag — reissue or tag them; newest first: %s%s%s"
+	// The trailing %s is the STATE-DERIVED tail (renderFailedReissueNext): its
+	// three counts are per-ledger facts, so they are an ARGUMENT, never part of
+	// this literal — concatenating the format template in as a value is what
+	// printed a second, unfilled copy of it (measured immediately after the
+	// first build: "%!d(MISSING) with a checkpoint on disk: …").
 
 // taskFailedReissueNoneFmt is the DEBT-ZERO arm of the same line: a ledger
 // whose counted failures are ALL conversation registrations (see the named
@@ -148,12 +155,156 @@ const (
 	FailedReissueBucketNoBriefingNoGround = "no-briefing-no-ground"
 )
 
+// failedReissueCloneAddress / failedReissueSubmitAddress /
+// failedReissueArchiveAddress are the three `task` leaves this line renders,
+// each with ITS OWN operand: `clone` and `archive` take a row id, `submit`
+// takes the work itself. Spelling all three from internal/taskverbs' leaves
+// (Rule 14) means a dispatch-side rename cannot leave a dead spelling on a
+// line an operator pastes into a shell.
+const (
+	failedReissueCloneAddress   = failedReissueCloneAddr + " " + failedReissueIDOperand
+	failedReissueSubmitAddress  = failedReissueSubmitAddr + " " + failedReissueWorkOperand
+	failedReissueArchiveAddress = failedReissueArchiveAddr + " " + failedReissueIDOperand
+)
+
+// The rendered ADDRESSES. They are built from the vocabulary OWNERS (Rule 14:
+// internal/taskverbs owns `task`'s leaves, internal/cliverbs owns the worker
+// face and the operand placeholders), so a rename on the dispatch side cannot
+// leave a stale spelling on this line.
+const (
+	failedReissueTaskGroup   = cliverbs.Program + " " + cliverbs.Task
+	failedReissueSubmitAddr  = failedReissueTaskGroup + " " + taskverbs.Submit
+	failedReissueCloneAddr   = failedReissueTaskGroup + " " + taskverbs.Clone
+	failedReissueArchiveAddr = failedReissueTaskGroup + " " + taskverbs.Archive
+	// failedReissueIDOperand is the operand every `task` leaf prints: the
+	// placeholder an operator replaces with an id the note just printed.
+	failedReissueIDOperand = cliverbs.ResumeTaskIDPlaceholder
+	// failedReissueWorkOperand is `submit`'s operand: the work, re-briefed.
+	failedReissueWorkOperand = `"<the work, re-briefed>"`
+)
+
 // taskFailedReissueNextFmt appends the copy-pasteable verbs to the note.
-// It stays on the SAME line (the note is one log line and one webhook body),
-// and `<id>` is the placeholder an operator replaces with an id the note just
-// printed. Kept as its own const so a help/gate test can assert the exact
-// spelling without re-typing it (Rule 13).
-const taskFailedReissueNextFmt = ` — next: gopi session resume <id> (continue the same row) | gopi task clone <id> (a clean room) | gopi task archive <id>`
+//
+// ── WHY IT IS NO LONGER ONE VERB FOR EVERY ROW (measured 2026-12-01) ────────
+// The line used to open with `gopi session resume <id> (continue the same row)`
+// as its FIRST recommendation for every counted row. Measured against the 233
+// rows the line was counting, by inspecting each row's OWN run directory
+// (/home/user/.gopi/sessions/<task-id>/) and stat'ing each resolved checkpoint:
+//
+//	checkpoint on disk (a resume can continue it)     4
+//	ran, no checkpoint left                          71
+//	no run log at all — never started               158
+//
+// so the first recommendation could not act on 229 of 233 rows (98.3%).
+// Measured again with the exit status read WITHOUT a pipe (PROJECT.md 4.10: a
+// `cmd | grep` pipeline reports grep's status, not the command's):
+//
+//	$ gopi session resume 01a22f5a-… >/tmp/rs1.txt 2>&1; echo $?   → 1
+//	$ gopi session resume 01a182ba-… >/tmp/rs2.txt 2>&1; echo $?   → 1
+//
+// both refused, naming `verdict never-started` / `ran-no-checkpoint`.
+//
+// And that verb's OWN help page names ANOTHER verb for this kind of target —
+// with ONE narrow exception, which this note must not overstate (see
+// task_row_resume_state.go's header for the full reading, including the earlier
+// draft that read it as a blanket ban and had to be corrected):
+//
+//	A TASK ROW is resumed with `gopi worker --resume <task-id>`, not with this
+//	verb: that face takes over the row's existing ground and runs the
+//	close-out chain that RELEASES its worktree; a resume here leaves it
+//	registered for good.
+//	Use this one for what has no row (`gopi chat`, a bare `gopi "<prompt>"`),
+//	or for a row's raw log when no ground is involved.
+//
+// So the session face IS admissible for a row with a raw log and no ground, and
+// is wrong for every other row that this line counts.
+//
+// THE FIRST FIX WAS HALF A FIX, and the note itself is what measured it
+// (2026-12-01, row 01a23136). Keying the note to the CHECKPOINT alone made the
+// note correct about the checkpoint and still wrong about the verb, because the
+// verb's deciding fact is the GROUND and the note never asked for it: it printed
+// `4 with a checkpoint on disk: gopi worker --resume` while the ledger held 54
+// rows that ROW-holding face can actually take over — 52 of them had a live
+// ground and no checkpoint (counted by this line into "task clone", a clean room
+// that leaves a live ground standing) and 2 had a checkpoint and no ground
+// (counted into the worker face, which cannot take over a ground that is not
+// there). Meanwhile `gopi task show` had the ground-first order right, so on
+// those 54 rows the two faces named OPPOSITE verbs for ONE row. The peer's
+// independent census over the same 233 rows reproduced it exactly (4x3 table;
+// 52 + 2 divergent, 19 rows that are correctly clone, 2 that are correctly
+// session).
+//
+// So the decision now lives in ONE resolver — TaskRowNextVerb(state, groundLive)
+// in internal/tools/task_row_resume_state.go — which BOTH surfaces call, and
+// this note renders that resolver's bucket counts. Order is the resolver's, not
+// this file's: GROUND FIRST, then the checkpoint's three states.
+//
+//   - a LIVE ground → `gopi worker --resume <task-id>`: the row's own ground
+//     face (cliverbs.ResumeTaskRowAddress), and the ONE face that RUNS THE
+//     CLOSE-OUT CHAIN which releases it. Whether a checkpoint survives is
+//     irrelevant to it, which is why 52 checkpoint-less rows belong here.
+//   - no ground, a checkpoint on disk → `gopi session resume <task-id>`: the
+//     narrow exception that verb's own help names ("a row's raw log when no
+//     ground is involved") — nothing is held, so nothing can leak.
+//   - neither, and the clone's OWN STATUS GATE ADMITS the row → `gopi task
+//     clone <task-id>`: a clean room that runs. The gate is
+//     taskCloneStatusAdmits (task_clone.go), asked and never re-derived here;
+//     for THIS line every counted row is `failed`, which that gate admits
+//     unconditionally — so nothing-to-resume rows land here whether or not a
+//     run ever started (measured 2026-12-01: a never-started `failed` row,
+//     `clone --dry-run` exit 0).
+//   - neither, and the gate REFUSES the row's status → `gopi task submit "<the
+//     work, re-briefed>"`. For this line's population (failed rows only) that
+//     bucket is empty BY CONSTRUCTION and is still rendered — the four counts
+//     are arithmetic a reader redoes, and `task show` calls the same resolver
+//     for rows of any status, where a `pending` row really does land here.
+//   - any row → `gopi task archive <task-id>`: the adjudication verb (the one
+//     that appends the `resolved` tag this very line counts by).
+//
+// The four segment counts are filled by renderFailedReissueNext from that ONE
+// resolver; the format stays a const so the shape is edited in ONE place
+// (Rule 13) and the tests assert the rendered line rather than prose (Rule 31).
+const taskFailedReissueNextFmt = " — next, by what each row actually holds: " +
+	"%d with a LIVE ground: " + cliverbs.ResumeTaskRowAddress + " (it takes that ground over, then releases it)" +
+	"; %d no ground but a checkpoint on disk: " + cliverbs.ResumeSessionAddress +
+	"; %d nothing to resume, and " + failedReissueCloneAddr + " admits the row: " + failedReissueCloneAddress + " (a clean room that runs)" +
+	"; %d nothing to resume, and " + failedReissueCloneAddr + " refuses the row's status: " + failedReissueSubmitAddress + " (re-brief the work)" +
+	"; any row: " + failedReissueArchiveAddress
+
+// renderFailedReissueNext fills the FOUR counts taskFailedReissueNextFmt
+// carries — one per verb TaskRowNextVerb can return, SPLIT BY THAT FUNCTION AND
+// NOT BY THIS ONE.
+//
+// WHY THE SPLIT MOVED OUT OF HERE (measured 2026-12-01, row 01a23136). This
+// function used to classify each row by the CHECKPOINT alone — `resumable` →
+// the worker face, `ran` → clone, else submit — because the checkpoint was the
+// only fact it could see. The `task show` face classified the SAME row ground
+// first, so on the 54 of 233 rows where the two facts disagreed (52 that had a
+// live ground and no checkpoint, 2 that had a checkpoint and no ground) the two
+// surfaces named opposite verbs for one row. A count is only worth printing if
+// it describes the row set the verb beside it can act on, so the bucketing is
+// now `TaskRowNextVerb` — the ONE resolver both faces call — and this function
+// merely counts its answers.
+//
+// EVERY SEGMENT RENDERS, zeros included: the four counts must sum to the
+// actionable count on the same line, which is the arithmetic a reader can redo
+// by eye, and a suppressed zero would silently break it.
+func renderFailedReissueNext(rows []FailedReissueRow) string {
+	var live, checkpoint, cloneAdmits, cloneRefuses int
+	for _, r := range rows {
+		switch TaskRowNextVerb(TaskRowResumeState(r.TaskID), TaskRowGroundLive(r.Worktree), r.Status) {
+		case TaskRowNextVerbResumeRow:
+			live++
+		case TaskRowNextVerbResumeSession:
+			checkpoint++
+		case TaskRowNextVerbClone:
+			cloneAdmits++
+		default:
+			cloneRefuses++
+		}
+	}
+	return fmt.Sprintf(taskFailedReissueNextFmt, live, checkpoint, cloneAdmits, cloneRefuses)
+}
 
 // taskFailedReissueMoreFmt is the tail when the id list is capped: an
 // operator reads the newest ids and knows exactly how many it did not see —
@@ -192,10 +343,11 @@ const taskFailedReissueMaxIDs = 5
 //
 // The bucket verdict is joined to the debt test in Go (never correlated here)
 // so `FailedReissueNote` and `FailedNeedsReissue` read ONE row set.
-var taskFailedReissueQuery = `SELECT task_id,
+var taskFailedReissueQuery = `SELECT task_id, status,
 	  CASE WHEN ` + taskFailedReissueGroundExpr + `
 	       THEN 1 ELSE 0 END,
-	  CASE WHEN trim(COALESCE(payload, '')) = '' THEN 0 ELSE 1 END
+	  CASE WHEN trim(COALESCE(payload, '')) = '' THEN 0 ELSE 1 END,
+	  ` + taskFailedReissueWorktreeExpr + `
 	FROM tasks
 	WHERE status = ?
 	  AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_task_id = tasks.task_id)
@@ -216,13 +368,29 @@ const taskFailedReissueGroundExpr = `(json_valid(COALESCE(deliverable, '')) AND 
 // cannot drift (Rule 1b: a positional `?.` list retyped at a second call site
 // is how a WHERE clause silently starts comparing the wrong column).
 func taskFailedReissueQueryArgs() []any {
+	// THE ORDER IS THE STATEMENT'S `?` ORDER, positionally: the two key selectors
+	// inside the ground expression (branch, worktree), then the worktree selector
+	// of the reading column, and only THEN the WHERE clause's status and tag
+	// tests — a list retyped in a different order makes the statement compare a
+	// column against another column's key, which SQLite answers silently with
+	// zero rows (measured while writing this: `status = '$.worktree'`).
 	return []any{
 		"$." + DeliverableBranchKey,
+		"$." + DeliverableWorktreeKey,
 		"$." + DeliverableWorktreeKey,
 		taskStatusFailed,
 		taskFailedReissueResolvedLike,
 	}
 }
+
+// taskFailedReissueWorktreeExpr selects the row's RECORDED worktree — the
+// second fact the next-verb resolver asks (is that directory a live ground
+// right now?). It is the same json_valid guard as the ground expression, for
+// the same measured reason (json_extract RAISES on the 73 rows whose
+// deliverable column is malformed or empty), and it is decoded from the key
+// constant rather than spelled as a literal.
+const taskFailedReissueWorktreeExpr = `CASE WHEN json_valid(COALESCE(deliverable, ''))
+	       THEN COALESCE(json_extract(deliverable, ?), '') ELSE '' END`
 
 // taskFailedReissueResolvedLike is the LIKE argument of the resolved test —
 // derived from taskTagResolved so the two spellings cannot drift (Rule 13).
@@ -233,6 +401,19 @@ const taskFailedReissueResolvedLike = "%," + taskTagResolved + ",%"
 // population it belongs to.
 type FailedReissueRow struct {
 	TaskID string
+	// Status is the row's status AS THE QUERY FOUND IT, carried for the same
+	// reason Worktree is: the next-verb resolver asks the clone verb's own gate
+	// (taskCloneStatusAdmits), that gate keys on the STATUS, and a renderer that
+	// re-read it would be asking a question the query already answered — with a
+	// window in which the row can change underneath the ids it just printed
+	// (Rule 14: one read, many readers).
+	Status string
+	// Worktree is the ground the row RECORDS (deliverable.worktree), or "".
+	// It rides the row for the same reason Bucket does: the query read it, so
+	// the next-verb resolver, the rendered counts and any future consumer all
+	// ask ONE fact instead of three re-reads that can disagree about a
+	// directory that moved in between.
+	Worktree string
 	// Bucket is the row's verdict (FailedReissueBucketActionable or
 	// FailedReissueBucketNoBriefingNoGround). It rides the row rather than
 	// being recomputed by the renderer: the query decided it, so the count, the
@@ -282,14 +463,16 @@ func FailedNeedsReissue(ctx context.Context, db *sql.DB) ([]FailedReissueRow, er
 	defer rows.Close()
 	var out []FailedReissueRow
 	for rows.Next() {
-		var id string
+		var id, status, worktree string
 		var hasGround, hasBriefing int
-		if err := rows.Scan(&id, &hasGround, &hasBriefing); err != nil {
+		if err := rows.Scan(&id, &status, &hasGround, &hasBriefing, &worktree); err != nil {
 			return nil, fmt.Errorf("failed-needs-reissue scan: %w", err)
 		}
 		out = append(out, FailedReissueRow{
-			TaskID: id,
-			Bucket: taskFailedReissueBucketOf(hasGround == 1, hasBriefing == 1),
+			TaskID:   id,
+			Status:   strings.TrimSpace(status),
+			Bucket:   taskFailedReissueBucketOf(hasGround == 1, hasBriefing == 1),
+			Worktree: strings.TrimSpace(worktree),
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -335,7 +518,7 @@ func FailedReissueNote(rows []FailedReissueRow) string {
 			shown = shown[:taskFailedReissueMaxIDs]
 		}
 		line = fmt.Sprintf(taskFailedReissueFormat, debt, taskTagResolved,
-			strings.Join(shown, " "), more)
+			strings.Join(shown, " "), more, renderFailedReissueNext(rows))
 	}
 	if bucket > 0 {
 		line += fmt.Sprintf(taskFailedReissueBucketFmt, bucket)

@@ -5,32 +5,40 @@ package chatpolicy
 //
 // IT NAMES NO COMMAND, ON PURPOSE. The rule DATA here is one line —
 //
-//	prompt *
+//	allow *
 //
-// — which says "every command line is a question for the operator". That is
-// the same answer the default posture gives an unmatched command, so a project
-// with no rules and a project with this one rule behave identically; the
-// difference is only that the table exists and can be printed.
+// — which says "every command line runs".
 //
-// A QUESTION HERE IS ANSWERABLE: `prompt` is satisfied by the operator's own
-// affirmative in the turn's message (internal/tools/chat_approval_authorization.go),
-// so this default means "ask me first", not "nothing ever runs". It is worth
-// saying here because the opposite reading shipped for weeks: with no
-// approval channel a `prompt *` default turned every bash and write call on a
-// surface with no settings.json document into a permanent refusal.
+// THIS TABLE IS THE FALLBACK INITIAL VALUE, NOT THE STARTUP PATH (measured
+// 2026-12-07). The real startup path is cmd/agent/chat_policy_flag.go →
+// agent.LoadChatPolicyTable → tools.SetChatPolicy, which REPLACES this table with
+// whatever the project's GOPI.md/PROJECT.md parses to — and Parse always returns
+// a non-nil Policy, so a file with NO ```chat-policy fence yields a non-nil EMPTY
+// table and this constant is never consulted at all. What is left of it: the
+// frozen holder's initial value (before any freeze) and
+// ResetChatPolicyToDefaults, which exists for the tests that must prove default
+// behaviour. Do not mistake a change here for a behaviour change on a machine
+// whose startup path runs.
 //
-// WHAT MUST NEVER BE ADDED HERE: a verb, or a path. The whole point of this
-// package is that "which commands are dangerous" is the OPERATOR's sentence,
-// written in the file the operator already writes, not a list compiled into
-// the binary (the defect this replaces: a hardcoded table of fourteen git
-// verbs that needed a code change and a release to revise). A default that
-// named `push` would reintroduce exactly that: code standing in for policy.
+// THE DEFAULT WAS `prompt *` AND IS NOW `allow *` (operator ruling, 2026-12-07):
+// the chat surface is the operator's PERSONAL ASSISTANT — it does what the
+// operator would do by hand — so nothing in this layer asks. The old default made
+// "ask me first" the shipped answer for every bash and write call on a surface
+// whose own prompt told the model to deliver.
+//
+// WHAT MUST STILL NEVER BE ADDED HERE: a verb, or a path. The whole point of
+// this package is that "which commands are dangerous" is the OPERATOR's
+// sentence, written in the file the operator already writes, not a list
+// compiled into the binary (the defect this replaces: a hardcoded table of
+// fourteen git verbs that needed a code change and a release to revise). A
+// default that named `push` would reintroduce exactly that: code standing in
+// for policy.
 //
 // The table is DATA — text in the same syntax the fence uses — so it is parsed
 // by the SAME parser as an operator's file. A default table that were built as
 // Go structs could drift from the syntax; one that is text cannot.
 const defaultRulesText = fenceOpenPrefix + fenceInfoWord + "\n" +
-	"prompt *\n" +
+	decisionAllowWord + " " + wildcardWord + "\n" +
 	fenceOpenPrefix + "\n"
 
 // defaultRulesLabel is the SOURCE name a rule from the built-in table reports

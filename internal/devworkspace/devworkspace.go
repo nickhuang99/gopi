@@ -28,8 +28,14 @@
 // The order is therefore: clean → pull → build → push. Clean before pull because
 // the pull is the one git step that needs a tree it may move; pull before build
 // because the build must run on the merged tree (a build of an unmerged tree
-// proves nothing about what lands); build before push because pushing what was
-// never built is the one thing the channel exists to prevent.
+// proves nothing about what lands); build before push because a build that
+// happened must be the one whose result the push publishes.
+//
+// THE BUILD STEP IS CONDITIONAL ON A DECLARATION (operator ruling, 2026-11-30):
+// a repo that declares no command has NO build step, so that stage is SKIPPED and
+// the skip is recorded (BuildNotDeclaredRecord) — see the block in
+// AttemptDelivery. What the order still forbids is pushing a tree a DECLARED
+// build rejected.
 //
 // and hands the workspace back when the push lands (the code is at origin; a
 // kept local clone would only rot).
@@ -264,6 +270,24 @@ type Config struct {
 	TaskID string
 	// DevRepo is the source repository, host:path (git's own ssh spelling).
 	DevRepo string
+	// Delivery is the repository THIS PROJECT declares as its delivery point
+	// (settings `repos.<path>.delivery` — the per-repo key the epic 01a20a61
+	// added, read through internal/config's DeliveryTargetFor).
+	//
+	// EMPTY MEANS NOT DECLARED, and the delivery point is then DevRepo — which
+	// is ALREADY the row's own repository whenever that is usable
+	// (ResolveCloneSource decides it once, and both legs read that answer). So
+	// the empty case is not a fallback to another project: it is "this row's
+	// repository, measured", which is what the delivery destination probe then
+	// asks about.
+	//
+	// WHY IT IS A SEPARATE KEY AT ALL: a project may want its work delivered
+	// somewhere other than the tree it is developed in (a bare hub beside a
+	// working copy, a peer configured to receive). Declaring that is data about
+	// the repository, not a host-wide guess — the defect this epic repaired was
+	// that `dev_repo`, a HOST-LEVEL single value, decided every project's
+	// delivery.
+	Delivery string
 	// Root is the reclaimable PARENT directory.
 	Root string
 	// Build is the DECLARED build command (settings repos.<path>.build). It
@@ -362,13 +386,75 @@ type Config struct {
 	Log io.Writer
 }
 
+// deliveryPoint is THE repository this delivery pushes into: the project's own
+// declaration when it made one, else the repository this ground was cloned from.
+//
+// The empty case is NOT a fallback to somebody else's repository. DevRepo is
+// already "the row's own repository, when it is usable" (ResolveCloneSource — ONE
+// resolver, read by the spawn leg and the delivery leg alike), so an undeclared
+// repo is delivered into itself. What this function refuses to do — and what the
+// epic's red line forbids — is substitute a DIFFERENT project when this one cannot
+// take the delivery: that redirect is how a worker's commits end up in another
+// project's checkout with both ends reporting green (rows 01a20059 / 01a200a0 /
+// 01a20a3e). A destination that refuses is an ERROR naming it, never a quiet
+// substitute.
+func (cfg Config) deliveryPoint() string {
+	if d := strings.TrimSpace(cfg.Delivery); d != "" {
+		return d
+	}
+	return strings.TrimSpace(cfg.DevRepo)
+}
+
+// DeliveryPoint is deliveryPoint for callers OUTSIDE this package: the clone
+// channel's close-out has to land a local delivery's branch in the SAME
+// repository the push leg sent it to, and Rules 13/14 forbid a second resolver
+// beside this one — a close-out that re-derived the destination could merge into
+// a different repository than the delivery pushed into, which is the redirect
+// rows 01a20059 / 01a200a0 / 01a20a3e were filed for.
+func (cfg Config) DeliveryPoint() string { return cfg.deliveryPoint() }
+
+// repoLabel names the repository this delivery is ABOUT, for the one log line
+// that has to say whose build was skipped (Rule 15: a skip whose subject is
+// unnamed is a skip nobody can act on). It prefers the ROW's own declaration —
+// the repository the operator thinks they configured — and falls back to the
+// resolved clone source, which is what the settings lookup actually read.
+func (cfg Config) repoLabel() string {
+	if r := strings.TrimSpace(cfg.RowRepo); r != "" {
+		return r
+	}
+	if d := strings.TrimSpace(cfg.DevRepo); d != "" {
+		return d
+	}
+	return cfg.deliveryPoint()
+}
+
 // Result is what one task's clone-channel round did.
 type Result struct {
-	Dir       string
-	Branch    string
-	Attempts  int
-	Pushed    bool
-	Reclaimed bool
+	Dir      string
+	Branch   string
+	Attempts int
+	Pushed   bool
+	// PushedRef is the ref this delivery actually pushed (`refs/heads/<...>`
+	// WITHOUT the namespace: the branch NAME, exactly as the destination's own
+	// `git branch` would spell it). It is recorded here rather than re-derived by
+	// a caller because the caller's own candidate is the ADDRESS the workspace
+	// stands on, and the two are different names on every shape but the server's
+	// (see ADDRESS-vs-DESTINATION in AttemptDelivery). A close-out leg that has
+	// to finish the landing needs the ref that was PUSHED, which only this leg
+	// knows.
+	PushedRef string
+	// PushedShape is the DeliveryShape* value the push was made under — the ONE
+	// fact a close-out leg needs to know whether anything still has to merge the
+	// work (DeliveryShapeLocal: yes; every other shape: the destination already
+	// carries it on a branch somebody reads).
+	PushedShape string
+	Reclaimed   bool
+	// pushDestination is WHICH ref this delivery pushed and why — measured by
+	// ResolveDeliveryDestination (delivery_destination.go). It is unexported
+	// because it is this package's own record for composing Detail; the
+	// EXPORTED surface an operator reads is `Detail` and the run log's
+	// `destination:` line.
+	pushDestination DeliveryDestination
 	// Exhausted reports that the brake fired: MaxPushAttempts rounds were all
 	// refused and the workspace was KEPT on purpose.
 	Exhausted bool
@@ -554,6 +640,12 @@ func (b *Blocker) Report() string {
 		// test_compile_gate.go, which owns both halves.
 		sb.WriteString(testCompileGateReport(b))
 		return sb.String()
+	case BlockerKindStyleGate:
+		// THIS KIND'S OWN SENTENCE (it names the step and states that the push
+		// did not happen) followed by the arms' own output — see style_gate.go,
+		// which owns both halves.
+		sb.WriteString(styleGateReport(b))
+		return sb.String()
 	case BlockerKindDiskExhaustion:
 		// THIS KIND'S OWN SENTENCE, and it replaces the generic
 		// "the tool's own words:" tail rather than decorating it: the words of a
@@ -647,10 +739,10 @@ func (b *Blocker) Report() string {
 		if step := strings.TrimSpace(b.Step); step != "" {
 			fmt.Fprintf(&sb, " (ran: %s)", step)
 		}
-		if w := strings.TrimSpace(b.Words); w != "" {
-			fmt.Fprintf(&sb, "; the tool's own words: %s", w)
-		}
-		return sb.String()
+		// NO `return` HERE ON PURPOSE: the shared tail below appends the tool's
+		// own words (`; the tool's own words: …`), and git's line is what tells a
+		// credential refusal apart from a protected branch — the same tail the
+		// default arm uses, so the two sentences cannot drift (Rule 14).
 	default:
 		fmt.Fprintf(&sb, CloneChannelPrefix+"the %s step refused", b.Kind)
 	}
@@ -861,6 +953,41 @@ func checkOutGroundBranch(ctx context.Context, dir, ground string) error {
 	return nil
 }
 
+// BuildNotDeclaredRecord is the ONE spelling of "this run declared no build
+// command, so it ran no build" — the sentence the delivery RECORDS (in
+// Result.Detail, and therefore in the row's reason column) and PRINTS.
+//
+// IT IS THE NON-SILENT HALF OF THE SKIP (Rule 15). The merge side has always
+// treated the same `ResolveRepoBuild` answer — ok=false — as a legitimate
+// "this project has no build step" and skipped silently (cli_tasks_rebuild.go's
+// serveRebuild). The delivery side refused it instead, which made an honest
+// no-build project (a data repo, a docs repo, a pure-script repo) undeliverable:
+// the only way through was to declare a FAKE command ("echo no build"), i.e. the
+// gate pushed an operator into writing a lie. The two readers now agree — and
+// the price of that agreement is that this sentence is written down wherever a
+// build was skipped, so "delivered unbuilt" can never be mistaken for "built".
+const BuildNotDeclaredRecord = "no build command is declared for this repo (settings repos.<path>.build) — " +
+	"this run ran NO build and delivered the workspace as-is"
+
+// BuildNotDeclaredFmt names the REPO whose build was skipped, for the log lines
+// that have the path in hand (Rule 1/13: one spelling, one definition site).
+const BuildNotDeclaredFmt = "no build command is declared for %s — this run ran NO build; the delivery " +
+	"continues as-is (the merge-side rebuild skips the same repo the same way)"
+
+// deliveryDetailWithBuildNote appends the no-build record to a delivery's own
+// sentence. It is called at every SUCCESS exit, so a delivered-but-unbuilt run
+// cannot be read as a built one (Rule 15) — the delivery's account of what it
+// did and the record of what it skipped travel together.
+func deliveryDetailWithBuildNote(detail string, skipped bool) string {
+	if !skipped {
+		return detail
+	}
+	if strings.TrimSpace(detail) == "" {
+		return BuildNotDeclaredRecord
+	}
+	return detail + " — " + BuildNotDeclaredRecord
+}
+
 // AttemptDelivery is ONE delivery attempt: the deterministic steps of
 // clean → pull --rebase → the declared build → push, run ONCE.
 //
@@ -923,14 +1050,41 @@ func AttemptDelivery(ctx context.Context, cfg Config, dir string) (Result, *Bloc
 	// was tried and reverted (9ab17237e): measured 2026-10-28, peer1 carried 15
 	// `task/*` branches, every one already merged into master and never deleted —
 	// a ref no merge path consumes piles up one dead branch per task, forever.
+	//
+	// THAT RULING HOLDS FOR A SERVER, AND IT IS NOT A LAW ABOUT EVERY PROJECT
+	// (epic 01a20a61, 2026-11-24). "Do not publish the address" answers a
+	// question about a destination that ACCEPTS the integration branch — there,
+	// a second ref is litter because the integration branch already carries the
+	// work. A PURE LOCAL project accepts no such push at all, so the choice there
+	// is between a task branch and NO delivery whatsoever. The destination is
+	// therefore MEASURED once here (delivery_destination.go, the four questions)
+	// and this loop pushes what the measurement names: the integration branch for
+	// a server, the run's own task branch for a local project. See that file for
+	// the three classes of project and the measured reason each exists.
+	dest := ResolveDeliveryDestination(ctx, cfg.deliveryPoint(), base, cfg.TaskID)
+	res.pushDestination = dest
+	res.printf(cfg.Log, "destination: %s", dest.Why)
 	build := strings.TrimSpace(cfg.Build)
-	if build == "" {
-		// Refuse BEFORE touching git: a loop that pushes what it never built
-		// is the one thing the channel exists to prevent, and a discovered
-		// `go build` would be the hard-coding Rule 12 bans. NOT a blocker: no
-		// agent round can conjure a declaration that does not exist.
-		return res, nil, errors.New(CloneChannelPrefix + "no build command is declared for this repo " +
-			"(settings repos.<path>.build) — refusing to push a workspace that was never built")
+	// NO DECLARATION = NO BUILD STEP, NOT A REFUSAL (operator ruling, 2026-11-30:
+	// "what the configuration does not mention runs by its default"). The SAME
+	// `ResolveRepoBuild` answer has always been read this way by the MERGE side
+	// (serveRebuild skips it silently), while this leg refused it — so a project
+	// with genuinely no build step (a data repo, a docs repo, a script repo)
+	// could not be delivered at all, and the only way through was to declare a
+	// fake command that makes the gate green while building nothing. Two readers,
+	// two opposite verdicts on one fact, was the defect.
+	//
+	// WHAT THE SKIP COSTS, and why it is written down instead of being quiet
+	// (Rule 15): a project that FORGOT its build declaration now delivers
+	// unbuilt. The channel cannot tell those two apart — that is the whole
+	// consequence of "undeclared means default" — so the fact is RECORDED
+	// (Result.Detail, which the close-out writes into the row's reason column)
+	// and PRINTED, on every attempt and on every success exit.
+	//
+	// The command is still never discovered or defaulted (Rule 12): nothing runs.
+	buildSkipped := build == ""
+	if buildSkipped {
+		res.printf(cfg.Log, BuildNotDeclaredFmt, cfg.repoLabel())
 	}
 	timeout := cfg.BuildTimeout
 	if timeout <= 0 {
@@ -1010,9 +1164,14 @@ func AttemptDelivery(ctx context.Context, cfg Config, dir string) (Result, *Bloc
 			// with the public ref still behind. The hop is idempotent (it asks the
 			// upstream before pushing), so a conclusion that IS fully delivered
 			// costs one `ls-remote` and nothing else.
-			if hopBlk, herr := upstreamHop(ctx, cfg, dir, base); herr != nil {
+			// THE SAME REF the first hop would address (see the landed arm's note):
+			// class ② pushes the run's own task branch, and the upstream
+			// declaration is per-branch.
+			hopBlk, herr := upstreamHop(ctx, cfg, dir, dest.Ref)
+			if herr != nil {
 				return res, nil, herr
-			} else if hopBlk != nil {
+			}
+			if hopBlk != nil {
 				return res, hopBlk, nil
 			}
 			res.printf(cfg.Log, "%s", emptyBlk.Words)
@@ -1046,15 +1205,24 @@ func AttemptDelivery(ctx context.Context, cfg Config, dir string) (Result, *Bloc
 		// a program that no longer exists. Nothing was restored: the ruling's
 		// direction is deletion, so the leg, its gate (census_gate.go), its
 		// re-derive leg (census_redrive.go) and their tests are gone together.
-		res.printf(cfg.Log, "attempt %d/%d: build via the declared command", attempt, MaxPushAttempts)
-		out, err := runBuild(ctx, dir, build, timeout)
-		if err != nil {
-			// TWO OUTCOMES, TWO KINDS (disk_exhaustion.go): a filesystem that
-			// refused the write never linked the revision, so it is not a
-			// statement about the branch and must not wear the build kind's
-			// wording — that conflation sent round after round of agents looking
-			// for a code defect on a full partition.
-			return res, buildBlocker(dir, out), nil
+		if buildSkipped {
+			// NO DECLARATION, NO BUILD STEP — and the skip is SPEAKED, not
+			// swallowed (Rule 15). Nothing is run and nothing is guessed (Rule 12):
+			// the command is never discovered or defaulted. The record of what was
+			// skipped rides the delivery's own Detail (see the success exits), so a
+			// row that delivered unbuilt cannot be read as a built one.
+			res.printf(cfg.Log, "attempt %d/%d: build SKIPPED — %s", attempt, MaxPushAttempts, BuildNotDeclaredRecord)
+		} else {
+			res.printf(cfg.Log, "attempt %d/%d: build via the declared command", attempt, MaxPushAttempts)
+			out, err := runBuild(ctx, dir, build, timeout)
+			if err != nil {
+				// TWO OUTCOMES, TWO KINDS (disk_exhaustion.go): a filesystem that
+				// refused the write never linked the revision, so it is not a
+				// statement about the branch and must not wear the build kind's
+				// wording — that conflation sent round after round of agents looking
+				// for a code defect on a full partition.
+				return res, buildBlocker(dir, out), nil
+			}
 		}
 		// THE MAN SOURCES, AGAINST THE BINARY THIS BRANCH JUST BUILT (man_gate.go).
 		// It sits AFTER the declared build because the binary IS the fact source:
@@ -1082,11 +1250,98 @@ func AttemptDelivery(ctx context.Context, cfg Config, dir string) (Result, *Bloc
 		if blk := testCompileGate(ctx, cfg, dir); blk != nil {
 			return res, blk, nil
 		}
-		res.printf(cfg.Log, "attempt %d/%d: push", attempt, MaxPushAttempts)
-		// ONE DESTINATION, ONE PUSH: the integration branch, which is the
-		// contract (see the ADDRESS-vs-DESTINATION comment above for why the
-		// row's own `task/<id>` is deliberately NOT published — 9ab17237e).
-		pushOut, pushErr := publishGround(ctx, dir, base)
+		// THE WHOLE-TREE STYLE RATCHET (style_gate.go), and it is LAST before the
+		// push for the same reason its siblings are: the refusal must land while
+		// the ref is still here. WHY IT EXISTS AT ALL: every step above measures
+		// the tree's SHAPE (does it build, does it compile, do its man sources
+		// match the binary), and none of them EXECUTES a rule — the test-compile
+		// leg runs `go test -run '^$'`, which builds every test binary and runs
+		// nothing, so internal/stylegate's arms (verdicts that exist only at run
+		// time) are invisible to it BY CONSTRUCTION. The merge path's own
+		// stylegate leg reports without blocking, and the one lane that ran the
+		// whole-tree check has had no production caller since 58b5618b. Measured
+		// consequence: `_ = err` reached master by push (e0117e14) with every
+		// delivery guard green. Its absence is an abstention printed by the gate
+		// itself, never a silent pass (Rule 15).
+		if blk := styleGate(ctx, cfg, dir); blk != nil {
+			return res, blk, nil
+		}
+		// THE FOURTH SHAPE IS LANDED, NOT PUSHED (delivery_local_integration.go,
+		// epic 01a228e3). An INDEPENDENT local project — no remote, non-bare, its
+		// integration branch checked out, its tree clean, and no `repos` declaration
+		// sending its delivery to another repository (it MAY be declared: suyu
+		// names itself) — has NOBODY on this machine who would ever merge a
+		// `task/<id>` branch, so class ② there parks the work on a ref no merge path
+		// consumes (measured on /home/user/work/suyu). Git refuses a PUSH of a
+		// checked-out branch, so the commit travels the one way such a destination
+		// accepts: fetch this ground's HEAD into it, then `merge --ff-only` moves its
+		// own branch. No new ref, no config write.
+		if dest.Shape == DeliveryShapeLocalIntegration {
+			// THE VERDICT IS RE-TAKEN HERE, not trusted from the resolve step: the
+			// destination's tree and trunk are OTHER actors' business and minutes
+			// pass between the two readings. A trunk that went dirty (or grew
+			// commits this ground does not have) is the documented FALLBACK
+			// condition — the run lands as class ② and the Why says which fact
+			// failed, never a silent redirect (constraint 4).
+			point := cfg.deliveryPoint()
+			fresh := ProbePushTargetAcceptance(ctx, point, base)
+			verdict, verr := ResolveLocalIntegration(ctx, point, fresh, base)
+			if verr != nil {
+				verdict = LocalIntegrationVerdict{Reason: fmt.Sprintf("the destination could not be re-measured: %v", verr)}
+			}
+			if verdict.Eligible {
+				detail, lerr := LandLocalIntegration(ctx, dir, point, base, verdict)
+				if lerr == nil {
+					res.Pushed = true
+					res.PushedRef = dest.Ref
+					res.PushedShape = dest.Shape
+					// THE NO-BUILD RECORD RIDES THE DELIVERY'S OWN SENTENCE (Rule 15):
+					// a project with no build step delivers UNBUILT, and this Detail is
+					// what the close-out writes into the row's reason column — so "delivered
+					// unbuilt" can never be read as "built".
+					res.Detail = deliveryDetailWithBuildNote(detail, buildSkipped)
+					res.printf(cfg.Log, "attempt %d/%d: %s", attempt, MaxPushAttempts, detail)
+					return res, nil, nil
+				}
+				// A REFUSED MERGE IS A NAMED FALLBACK, NOT A RETRY: the inner loop
+				// would repeat the same two commands verbatim.
+				verdict = LocalIntegrationVerdict{Reason: lerr.Error()}
+			}
+			fallbackRef := TaskBranchNameFor(cfg.TaskID)
+			if fallbackRef == "" {
+				return res, nil, fmt.Errorf(CloneChannelPrefix+
+					"the delivery point %s could not take the landing (%s) and this row names no task "+
+					"branch to deliver into instead", point, verdict.Reason)
+			}
+			res.printf(cfg.Log,
+				"destination: %s could not take the local-integration landing (%s) — falling back to "+
+					"class ② and pushing %s%s", point, verdict.Reason, refsHeadsPrefix, fallbackRef)
+			dest.Ref = fallbackRef
+			dest.Shape = DeliveryShapeLocal
+			dest.Why = fmt.Sprintf(deliveryLocalIntegrationFallbackFmt, point, base, verdict.Reason)
+		}
+		res.printf(cfg.Log, "attempt %d/%d: push %s", attempt, MaxPushAttempts, dest.Ref)
+		// A LOCAL-SHAPE RE-DELIVERY IS REFUSED BY NAME, NOT RETRIED AND NOT FORCED
+		// (class ②, delivery_destination.go). The task branch is a NEW ref the
+		// first time, so git accepts it; a SECOND delivery of the same row finds
+		// it already there, and after a `pull --rebase` this ground's HEAD no
+		// longer descends from the previous tip — a non-fast-forward that the
+		// brake would spend three attempts mis-describing as a race nobody ran.
+		// Rewriting that ref is worse (something may have read it), and forcing it
+		// is the spelling PROJECT.md bans. So it is an ERROR that names both sides.
+		if dest.Shape == DeliveryShapeLocal {
+			if err := localDestinationReachable(ctx, dir, dest); err != nil {
+				res.printf(cfg.Log, "%v", err)
+				return res, nil, err
+			}
+		}
+		// ONE DESTINATION, ONE PUSH — and WHICH destination is measured, not
+		// assumed (delivery_destination.go): the integration branch when the
+		// destination accepts it (class ①: a project with a server, the
+		// pre-existing behaviour byte for byte), or the run's own task branch
+		// when it does not (class ②: a purely local project, where a NEW ref is
+		// the only shape git accepts and the merge stays on this machine).
+		pushOut, pushErr := publishGround(ctx, dir, dest.Ref)
 		if pushErr == nil {
 			// `push` EXITING 0 IS NOT THE DELIVERY — THE PEER CARRYING THE COMMIT
 			// IS (measured defect, row 01a1a647, 2026-11-04). This arm used to
@@ -1111,19 +1366,35 @@ func AttemptDelivery(ctx context.Context, cfg Config, dir string) (Result, *Bloc
 			// blockers: retrying the inner loop would only repeat the same
 			// transport, and the brake's vocabulary ("the remote kept moving
 			// first") would be a story about a race nobody ran.
-			if landed, why := pushLandedOnPeer(ctx, dir, base); !landed {
+			if landed, why := pushLandedOnPeer(ctx, dir, dest.Ref); !landed {
 				res.printf(cfg.Log, "attempt %d/%d: push reported success but the peer does not carry it — %s",
 					attempt, MaxPushAttempts, why)
 				return res, nil, fmt.Errorf(CloneChannelPrefix+"push reported success on attempt %d and the peer does not carry the commit (%s) (output: %s)",
 					attempt, why, tail(pushOut))
 			}
 			res.Pushed = true
+			res.PushedRef = dest.Ref
+			res.PushedShape = dest.Shape
 			// THE DETAIL NAMES THE DESTINATION, not the address: `branch` is what
 			// the workspace STANDS on (task/<id>), while what the push moved is
-			// `base`. Printing the address here would tell an operator the row's
-			// own ref landed when the integration branch is what advanced.
-			res.Detail = fmt.Sprintf("pushed %s to origin after %d attempt(s)", base, attempt)
-			res.printf(cfg.Log, "attempt %d/%d: push accepted", attempt, MaxPushAttempts)
+			// `dest.Ref`. Printing the address here would tell an operator the
+			// row's own ref landed when the integration branch is what advanced.
+			//
+			// A LOCAL-SHAPE delivery says WHERE THE MERGE NOW HAPPENS, because
+			// that is the one thing an operator of a purely local project has to
+			// know and the one thing that differs from a server delivery: the
+			// branch is at the project's own repository and nothing has merged it
+			// (class ② — delivery_destination.go).
+			res.Detail = fmt.Sprintf("pushed %s to origin after %d attempt(s)", dest.Ref, attempt)
+			if dest.Shape == DeliveryShapeLocal {
+				res.Detail = fmt.Sprintf(
+					"pushed %s to origin after %d attempt(s) — the project has no git server, so this "+
+						"delivery is the run's own branch on the project's repository and the MERGE stays "+
+						"on this machine", dest.Ref, attempt)
+			}
+			res.Detail = deliveryDetailWithBuildNote(res.Detail, buildSkipped)
+			res.printf(cfg.Log, "attempt %d/%d: push accepted — %s", attempt, MaxPushAttempts,
+				pushAcceptedRecipientNote(ctx, dir))
 			// THE SECOND HOP (upstream_hop.go, measured defect 2026-12-01). The
 			// first hop's peer is the LOCAL delivery target, and that target may
 			// itself deliver somewhere — its own `branch.<base>.remote` declares
@@ -1138,9 +1409,18 @@ func AttemptDelivery(ctx context.Context, cfg Config, dir string) (Result, *Bloc
 			// not any of the delivery's own kinds either (every one of those is a
 			// reading of the GROUND). Its absence is an abstention printed by the
 			// hop itself, never a silent pass (Rule 15).
-			if blk, herr := upstreamHop(ctx, cfg, dir, base); herr != nil {
+			// THE REF THE HOP MOVES IS `dest.Ref`, NOT `base`: since
+			// delivery_destination.go the first hop may address the run's own
+			// task branch (class ②, a purely local project), and the upstream
+			// declaration this hop reads is per-branch — asking
+			// `branch.<base>.remote` for a ref nothing landed on would take the
+			// wrong hop. For a SERVER shape the two are the same string, so this
+			// changes nothing there.
+			blk, herr := upstreamHop(ctx, cfg, dir, dest.Ref)
+			if herr != nil {
 				return res, nil, herr
-			} else if blk != nil {
+			}
+			if blk != nil {
 				return res, blk, nil
 			}
 			return res, nil, nil
@@ -1153,7 +1433,7 @@ func AttemptDelivery(ctx context.Context, cfg Config, dir string) (Result, *Bloc
 		// delivery and pushRefused returned "the remote branch does not exist" —
 		// a genuine race (someone landed on master first) would then be reported
 		// as a hard error and the brake would never retry.
-		refused, why := pushRefused(ctx, dir, base)
+		refused, why := pushRefused(ctx, dir, dest.Ref)
 		if !refused {
 			// NOT a race: a bad credential, a dead remote, a hook failure.
 			// Retrying it would only burn the brake — say what happened.
@@ -1268,7 +1548,7 @@ func dirtyStatusLines(out string) []string {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		if strings.HasPrefix(line, "??") {
+		if strings.HasPrefix(line, untrackedStatusPrefix) {
 			continue
 		}
 		dirty = append(dirty, strings.TrimRight(line, " "))
@@ -1649,6 +1929,61 @@ func contains(hay []string, needle string) bool {
 		}
 	}
 	return false
+}
+
+// localDestinationReachable answers, for a LOCAL-shape delivery, whether the
+// destination's task branch can still be CREATED by this push. It exists because
+// the local shape's ref is NEW by construction on the first delivery and is NOT
+// on a re-delivery, and the two facts deserve two different sentences:
+//
+//	absent there          → ok, this push creates it (the ordinary case)
+//	present, and ours     → ok, the push is a fast-forward over our own earlier tip
+//	                       (a retry inside one run, e.g. after a pull landed more)
+//	present, and NOT ours → an ERROR naming both tips: this row's work was already
+//	                       delivered and this ground has since been rebased, so the
+//	                       push is a non-fast-forward. Retrying cannot fix it,
+//	                       forcing it would rewrite a ref somebody may hold, and
+//	                       quietly writing it somewhere ELSE is the fallback this
+//	                       epic's red line forbids (a worker's commits landing in
+//	                       ANOTHER project's checkout: both ends green, the work
+//	                       gone — rows 01a20059 / 01a200a0 / 01a20a3e).
+//
+// Every unmeasured shape ABSTAINS (returns nil) rather than refusing: a peer that
+// does not answer is not evidence that the push will be rejected, and this leg is
+// a courtesy that turns git's opaque non-fast-forward into a sentence — git's own
+// refusal is still the backstop underneath it (Rule 15: an unasked question is
+// never a verdict).
+func localDestinationReachable(ctx context.Context, dir string, dest DeliveryDestination) error {
+	operand, ref := deliveryPeerOperand(deliveryOriginURL(ctx, dir, ""), dest.Ref)
+	if operand == "" {
+		return nil
+	}
+	peerTip := deliveryPeerTipFrom(ctx, dir, operand, ref)
+	if peerTip == "" {
+		return nil
+	}
+	local, code := deliveryRefTip(ctx, dir, gitHeadRef)
+	if code != 0 || local == "" {
+		return nil
+	}
+	if peerTip == local {
+		return nil
+	}
+	// ANCESTRY, not object presence: `cat-file -e` answers "is this object in my
+	// store", which is true for ANY commit this ground ever fetched — including
+	// the previous delivery's tip that this HEAD no longer descends from. The
+	// question the push asks is "is the peer's tip an ANCESTOR of what I am
+	// sending", and only `merge-base --is-ancestor` answers it.
+	if _, err := runCommand(ctx, dir, gitBinary, gitMergeBaseVerb, gitIsAncestorFlag, peerTip, local); err == nil {
+		return nil
+	}
+	return fmt.Errorf(CloneChannelPrefix+
+		"the destination already carries %s at %s, which is not in this ground's history (HEAD is %s): "+
+		"this row's work was delivered by an earlier run and this ground has since been rebased, so pushing "+
+		"it again is a NON-FAST-FORWARD. It is not retried (no attempt can change it) and it is NOT redirected "+
+		"to another repository. To deliver again, dispatch a fresh row (gopi task clone) — or, if the branch is "+
+		"known to be stale, delete it at the destination deliberately",
+		ref, peerTip, local)
 }
 
 // publishGround pushes HEAD to ONE destination in ONE push: the integration

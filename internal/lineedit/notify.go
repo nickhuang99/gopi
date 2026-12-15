@@ -3,8 +3,6 @@ package lineedit
 import (
 	"fmt"
 	"os"
-
-	"golang.org/x/sys/unix"
 )
 
 // notify.go — the wake pipe: how a publisher that is NOT the read loop gets a
@@ -112,7 +110,7 @@ func (p *wakePipe) signal() {
 	}
 	// deliberately ignored: a full pipe (EAGAIN) already holds an unread
 	// notification, which is all the reader needs.
-	_, _ = unix.Write(p.writeFD, []byte{0})
+	_, _ = fdWrite(p.writeFD, []byte{0})
 }
 
 // drain empties the pipe so the next poll blocks again. It reads until the pipe
@@ -124,7 +122,7 @@ func (p *wakePipe) drain() {
 	}
 	var scratch [wakePipeBytes]byte
 	for {
-		n, err := unix.Read(p.readFD, scratch[:])
+		n, err := fdRead(p.readFD, scratch[:])
 		if n <= 0 || err != nil {
 			return
 		}
@@ -147,10 +145,10 @@ func (p *wakePipe) close() {
 func setNotificationPipe(r, w *os.File) (readFD, writeFD int, err error) {
 	readFD = int(r.Fd())
 	writeFD = int(w.Fd())
-	if err := unix.SetNonblock(readFD, true); err != nil {
+	if err := setNonblock(readFD); err != nil {
 		return 0, 0, fmt.Errorf("lineedit: make wake pipe read end non-blocking: %w", err)
 	}
-	if err := unix.SetNonblock(writeFD, true); err != nil {
+	if err := setNonblock(writeFD); err != nil {
 		return 0, 0, fmt.Errorf("lineedit: make wake pipe write end non-blocking: %w", err)
 	}
 	return readFD, writeFD, nil

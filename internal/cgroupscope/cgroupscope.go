@@ -44,7 +44,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/nickhuang99/gopi/internal/boolvocab"
 )
@@ -766,7 +765,10 @@ func MigrationProtocol(uid int, scopeDirName string) (string, error) {
 // must be able to say "you may write here" about the thing the operation
 // writes to — a cgroup directory.
 func Writable(path string) error {
-	if err := syscall.Access(path, accessWrite); err != nil {
+	// accessProbe is the per-platform access(2) primitive (access_posix.go /
+	// access_windows.go): a target with no such binding returns a NAMED refusal
+	// rather than a fabricated "writable" verdict.
+	if err := accessProbe(path); err != nil {
 		return &errAccessError{path: path, err: err}
 	}
 	return nil

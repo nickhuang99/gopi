@@ -838,6 +838,82 @@ type todoState struct {
 	mu      sync.Mutex
 	tasks   []TaskItem
 	hasList bool
+
+	// emptyViews counts how many times the EMPTY state has been reported by
+	// task(action=view) in this run's lifetime. It is what makes the empty
+	// answer progressive (taskViewEmptyNotice): a retry must not receive the
+	// same bytes. Per-state, never a package global (parallel runs would
+	// otherwise share one counter — see nextEmptyOrdinal).
+	emptyViews int
+}
+
+// The EMPTY task-list answer is progressive, and that is a loop-safety
+// property, not a nicety. Measured (run 01a20a87, 2m6s / 14 iterations / zero
+// deliverable): task(action=view) answered a run with no tracked list with ONE
+// byte-identical sentence — "emit a [TASK_LIST_BEGIN] block in your next
+// response" — that never counted, never changed and named no exit. The model
+// read it as "not done yet", called again, got the same bytes, and the
+// toolStreak detector (maxStuckToolfulRounds) killed the run at 10 identical
+// rounds. A read-only tool whose empty state hands back an unacknowledged
+// INSTRUCTION is a dead end; a dead end with no counter is a loop.
+//
+// taskViewEmptyEscalateAt is the answer ORDINAL (1-based) from which the notice
+// stops repeating the instruction and names the count + the two legal exits.
+// The first answer keeps the historical wording byte-for-byte: a model that
+// reads it once still gets the instruction, and callers/tests that quote it
+// keep working.
+const taskViewEmptyEscalateAt = 2
+
+// taskViewEmptyFirstNotice is answer #1 — unchanged from the pre-fix text.
+const taskViewEmptyFirstNotice = "No task list yet — emit a [TASK_LIST_BEGIN]...[TASK_LIST_END] block in your next response to establish one."
+
+// taskViewEmptyEscalatedFormat is answer #N (N >= taskViewEmptyEscalateAt). It
+// must (a) still state the empty fact, (b) count the repetition so a retry
+// produces DIFFERENT bytes, (c) explicitly revoke the instruction, and (d) give
+// two legal exits so the run has somewhere to go instead of retrying.
+const taskViewEmptyEscalatedFormat = "No task list yet — this empty-state answer has now repeated %d times, " +
+	"and it will not change by asking again. Do not call task(action=view) again in this run. " +
+	"Two legal exits: (1) write the [TASK_LIST_BEGIN]...[TASK_LIST_END] block in your reply text — " +
+	"that is the only place the harness reads it, a tool call cannot establish it; " +
+	"(2) skip the task list entirely and continue the actual work."
+
+// taskViewEmptyNotice renders the empty-state answer for its 1-based ORDINAL.
+// ONE renderer serves both empty paths (the dispatch's nil-*todoState branch
+// and an empty tracked list): a second literal would drift (Rule 14).
+func taskViewEmptyNotice(ordinal int) string {
+	if ordinal < taskViewEmptyEscalateAt {
+		return taskViewEmptyFirstNotice
+	}
+	return fmt.Sprintf(taskViewEmptyEscalatedFormat, ordinal)
+}
+
+// nextEmptyOrdinal counts this empty-state answer and returns its 1-based
+// ordinal for taskViewEmptyNotice. The counter is PER-STATE (run lifetime),
+// never a package global: parallel runs and sibling tests would otherwise share
+// one counter and each could read a foreign ordinal (the notice would escalate
+// for a run that asked once).
+func (ts *todoState) nextEmptyOrdinal() int {
+	ts.mu.Lock()
+	ts.emptyViews++
+	n := ts.emptyViews
+	ts.mu.Unlock()
+	return n
+}
+
+// taskViewEmptyNotice answers the empty task-list state for THIS agent. An
+// agent with tracked state (the ordinary case — NewAgent always sets one) counts
+// on that state, so the notice is run-scoped; an Agent literal with no state
+// counts on the agent itself, so BOTH empty paths render through the ONE
+// progressive renderer above instead of keeping a second copy of the literal.
+func (a *Agent) taskViewEmptyNotice() string {
+	if a.TaskState != nil {
+		return taskViewEmptyNotice(a.TaskState.nextEmptyOrdinal())
+	}
+	a.taskViewEmptyMu.Lock()
+	a.taskViewEmptyViews++
+	n := a.taskViewEmptyViews
+	a.taskViewEmptyMu.Unlock()
+	return taskViewEmptyNotice(n)
 }
 
 func newTodoState() *todoState { return &todoState{} }
@@ -871,12 +947,17 @@ func (ts *todoState) view() []TaskItem {
 	return ts.tasks
 }
 
-// format renders the tracked state for the todo tool result.
+// format renders the tracked state for the todo tool result. The EMPTY branch
+// is progressive (taskViewEmptyNotice): the ordinal comes from this state's own
+// emptyViews counter, so a run that retries gets a different answer each time —
+// the defect that killed run 01a20a87 was this branch returning one
+// byte-identical instruction forever.
 func (ts *todoState) format() string {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	if !ts.hasList || len(ts.tasks) == 0 {
-		return "No task list yet — emit a [TASK_LIST_BEGIN]...[TASK_LIST_END] block in your next response to establish one."
+		ts.emptyViews++
+		return taskViewEmptyNotice(ts.emptyViews)
 	}
 	pending, progressing, completed := CountPending(ts.tasks), CountProgressing(ts.tasks), 0
 	for _, t := range ts.tasks {
@@ -886,6 +967,21 @@ func (ts *todoState) format() string {
 	}
 	return fmt.Sprintf("%d pending, %d progressing, %d completed — current task list:\n%s",
 		pending, progressing, completed, FormatTaskList(ts.tasks))
+}
+
+// formatTracked renders the tracked state, or "" when no list was ever
+// established. The retrieval seed (hippocampusTaskContext) asks through THIS
+// accessor, because gathering a seed is not the model asking for the list: a
+// memory search must not advance the empty-state counter and escalate the
+// notice for a run that has called task(action=view) zero times.
+func (ts *todoState) formatTracked() string {
+	ts.mu.Lock()
+	tracked := ts.hasList && len(ts.tasks) > 0
+	ts.mu.Unlock()
+	if !tracked {
+		return ""
+	}
+	return ts.format()
 }
 
 // jobRules teaches the job-management discipline measured in dsh's study
@@ -965,7 +1061,16 @@ func clockRule() string {
 }
 
 // clockRuleUnlimited is the tick line for a disabled budget: the same clock and
-// the same t+300s decision, with no planning ceiling claimed.
+// the same decision, with no planning ceiling claimed.
+//
+// THE DECISION KEEPS ONLY ITS BUDGET-INDEPENDENT HALF. A single call past the
+// threshold is the wrong tool and must be backgrounded — true whatever the
+// budget is, so `job(action=start)` stays. "or cut scope" does NOT: scope is
+// cut AGAINST a ceiling, and this branch exists because there is none, so
+// tutoring it here contradicted the sentence three lines up in the same prompt
+// ("BUDGET: unlimited — no planning ceiling") and read as time pressure that no
+// clock backs (Rule 15: a claim the run cannot make is not a claim to teach).
+// The budgeted spelling keeps both halves — there the ceiling is real.
 // VAR, not const, and deliberately: the two clock lines embed
 // tickDecisionLabel, which clock.go derives from tickDecisionAfter through the
 // same tier function the live clock uses. A const expression cannot call a
@@ -973,16 +1078,27 @@ func clockRule() string {
 // threshold in the prompt — the exact drift Rule 1/13 forbids (measured: the
 // pre-change text said "t+300s" beside a tick that now renders "[t+~5m]").
 var clockRuleUnlimited = "A ticking clock runs from session start — " + tickShapeLabel + ". " +
-	tickDecisionLabel + " = wrong tool: job(action=start) or cut scope."
+	tickDecisionLabel + " = wrong tool: " + tickDecisionAction + "."
 
 // sessionBudgetCeilingClause is the SHORT form of the time dimension for use
 // inside another sentence (the roadmap schema): the minutes come from the
 // budget source, and 0 = unlimited says so instead of inventing a number.
+//
+// The unlimited form is ONE WORD, deliberately: callers wrap the clause in their
+// own brackets — "…completable inside ONE session budget (" + clause + ")" — so
+// a bracketed form nested a bracket inside a bracket ("(unlimited (no ceiling on
+// this run))"), which reads as two competing conditions instead of one, and the
+// trailing "per session" at another call site turned into "no ceiling on this
+// run per session". Flat here means flat at every call site, and the phrase
+// "no ceiling" is already carried verbatim by the two long-form sites
+// (sessionBudgetTimeDimension and sessionBudgetRule), so nothing is lost by
+// keeping the short form short. One source, so the shape is decided once
+// (Rule 1b/14).
 func sessionBudgetCeilingClause() string {
 	if minutes := sessionBudgetMinutesResolved(); minutes > 0 {
 		return fmt.Sprintf("%d minutes", minutes)
 	}
-	return "unlimited (no ceiling on this run)"
+	return "unlimited"
 }
 
 // sessionBudgetTimeDimension states the budget's TIME dimension for the reframe
@@ -1039,7 +1155,7 @@ func sessionBudgetRule() string {
 // It is the budget's FACT half; sessionBudgetRule above is its RULE half.
 var clockRuleBase = "A ticking clock runs from session start — " + tickShapeLabel + ". " +
 	"Session budget %dmin; cannot finish inside it = TOO BIG by definition. " +
-	tickDecisionLabel + " = wrong tool: job(action=start) or cut scope."
+	tickDecisionLabel + " = wrong tool: " + tickDecisionAction + " or cut scope."
 
 // selfKnowledgeSectionName is the registry Name of the self-knowledge block
 // (Rule 1: the name is a value a test and the registry must agree on, so it is
@@ -1108,6 +1224,12 @@ const selfKnowledgeRules = "\n[SELF-KNOWLEDGE — you ARE gopi] " +
 	// and the same one the COMMAND INDEX block below renders.
 	"To learn what a command does, READ THE SOURCE: cmd/agent/cli_*.go (dispatch + usage) and " +
 	"internal/config/help.go's commandIndex (the ONE table `gopi -h` prints, below). `-h` per verb is the slow path. " +
+	// THE VERB SYNOPSES BLOCK (2026-12-11, epic 01a2626a) is NOT announced here.
+	// It says what it is in its own marker, and the reason is the density gate:
+	// this block's text is charged to a 4500-char budget the derived sections are
+	// exempt from (measured while writing this: a 116-char sentence here took the
+	// kernel to 4599 and the gate red). The instruction belongs on the block it
+	// introduces, which is where a reader meets it.
 	// THE ONE ADDRESS KEPT FROM "Yours:". The retired tail was a hand list of
 	// five addresses; four of them (`task`, `tool capture`, `tool act`, `tool
 	// sandbox`) are rows the derived COMMAND INDEX below now prints, so a copy
@@ -1157,6 +1279,7 @@ var promptSections = []PromptSection{
 	{Name: "memLayout", Order: 62, Text: memLayoutHint},
 	{Name: "tickClock", Order: 65, Render: clockRule},
 	{Name: commandsSectionName, Order: commandsSectionOrder, Render: commandsSection},
+	{Name: synopsesSectionName, Order: synopsesSectionOrder, Render: synopsesSection},
 }
 
 // assembleSystemPrompt renders the system prompt from promptSections:
@@ -1322,7 +1445,7 @@ func claudeToolDefs() []deepseek.ClaudeToolDef {
 		},
 		{
 			Name:        toolnames.ToolGitBlame,
-			Description: "Call git_blame for ANY git line-history question — who wrote line N, which commit introduced a bug, WHY the code is this way, and whether your change should DEFER to it. ALWAYS use git_blame over `bash git blame`: it returns structured JSON (no raw-git token waste), guards wrong line numbers / oversized windows, and attributes each line to the gopi TASK that produced it. NEVER run `git blame` via bash when git_blame answers the question. Returns {file_path, task_enrichment (none|partial|full), task_enrichment_note, ledger_access, line_items:[{line_no, commit_hash, author, timestamp, commit_message, code_line, task_id, task_summary, task_status, task_host}]}. In a gopi repo the author field is USELESS (every run commits as gopi <gopi@gopi>) — the information is task_summary/task_status: MEASURED example, git_blame(internal/tools/clone_ground_branch_create_guard_test.go, 1, 6) returns commit 11d5513d with task_id 01a195bb-4287-7ad5-a764-b6df563895dc, task_status completed and task_summary 「run 01a1957a 在自己的 clone 之外还进入了共享主目录 /home/user/work/gopi 并建 task/<id> 分支写入半成品，导致所有人 pull 被挡、make build 报 undefined: scratchGCConsentGiven（/usr/local/bin/gopi 停在旧版）」 — i.e. that work exists to close a real escape path, so a change that re-opens it should DEFER, while a change that serves the same intent may proceed. The tool only REPORTS; the judgement is yours. task_enrichment=none with a note saying no task trailer means the repo was never touched by a gopi run — real information, not a tool failure; it also cannot happen at all outside a gopi repo. file_path is repo-root-relative (e.g. internal/memory/store.go). Omit start_line/end_line for a small default window (50 lines); ranges wider than 200 lines are refused. Only works on files tracked by git. Optional tool: no git in the environment → structured 'unavailable' error, everything else keeps working.",
+			Description: "Call git_blame for ANY git line-history question — who wrote line N, which commit introduced a bug, WHY the code is this way, and whether your change should DEFER to it. ALWAYS use git_blame over `bash git blame`: it returns structured JSON (no raw-git token waste), guards wrong line numbers / oversized windows, and attributes each line to the gopi TASK that produced it. NEVER run `git blame` via bash when git_blame answers the question. Returns {file_path, task_enrichment (none|partial|full), task_enrichment_note, ledger_access, line_items:[{line_no, commit_hash, author, timestamp, commit_message, code_line, task_id, task_summary, task_status, task_host}]}. In a gopi repo the author field is USELESS (every run commits as gopi <gopi@gopi>) — the information is task_summary/task_status: MEASURED example, git_blame(internal/tools/clone_ground_branch_create_guard_test.go, 1, 6) returns commit 11d5513d with task_id 01a195bb-4287-7ad5-a764-b6df563895dc, task_status completed and task_summary 「run 01a1957a 在自己的 clone 之外还进入了共享主目录 <main-checkout> 并建 task/<id> 分支写入半成品，导致所有人 pull 被挡、make build 报 undefined: scratchGCConsentGiven（/usr/local/bin/gopi 停在旧版）」 — i.e. that work exists to close a real escape path, so a change that re-opens it should DEFER, while a change that serves the same intent may proceed. The tool only REPORTS; the judgement is yours. task_enrichment=none with a note saying no task trailer means the repo was never touched by a gopi run — real information, not a tool failure; it also cannot happen at all outside a gopi repo. file_path is repo-root-relative (e.g. internal/memory/store.go). Omit start_line/end_line for a small default window (50 lines); ranges wider than 200 lines are refused. Only works on files tracked by git. Optional tool: no git in the environment → structured 'unavailable' error, everything else keeps working.",
 			InputSchema: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -1476,7 +1599,7 @@ func claudeToolDefs() []deepseek.ClaudeToolDef {
 		},
 		{
 			Name:        toolnames.ToolWebSearch,
-			Description: "Search the web or ask an AI; returns unified JSON ({status,count,results}). Methods: bing (CN direct, fastest), google (overseas/EN), arxiv (papers), deepseek (AI answer), github (repos/issues; code needs a token), wiki (Wikipedia). No method arg = bing+google+arxiv merged (dedup + relevance sort + source attribution). count caps results (default 5, max 20); ignored for the AI-ask methods. Snippets only — follow up with web_fetch for the full page. Use web_search — NOT bash curl of a search engine page or shelling out to the plugin scripts.",
+			Description: "Search the web or ask an AI; returns unified JSON ({status,count,results}). Methods: bing (CN direct, fastest), google (overseas/EN), arxiv (papers), deepseek (AI answer — GENERATED, no url), deepseeksearch (DeepSeek's OFFICIAL search index: real retrieval hits carrying url, title, date, authority 0-4 and rerank_score — the leg to use for a factual or source-backed question, and it needs no plugin scripts), freeserp (FreeSerp — a FREE, no-registration, no-key full-text web index (its own 3.1B-page crawl); measured fastest general-web leg on this host at 0.3-1.0s and the only one that answers both English and Chinese queries; it needs no plugin scripts, so it also works on a fresh clone), github (repos/issues; code needs a token), wiki (Wikipedia — ONE site per language: the edition follows the query, so a Chinese query is answered by zh.wikipedia.org and an English one by en.wikipedia.org). deepseek and deepseeksearch are DIFFERENT: deepseek answers, deepseeksearch retrieves. No method arg = bing+google+arxiv+deepseeksearch+freeserp+wiki merged (dedup + relevance sort + source attribution); the reply always carries inputs[] with each method's own status, and its method label degrades to merged[<contributors> <n>/<total>] whenever some leg failed or found nothing, so a one-source answer never reads as multi-source corroboration. count caps results (default 5, max 20); ignored for the AI-ask methods. When the payload is larger than the tool's output budget, status becomes `truncated` and the payload itself says what was lost (truncated=true, full_count=<what the source returned>, count=<how many survived>, truncated_bytes, plus a message naming the drop) — read count/full_count rather than assuming the answer is small; narrow the query or lower count to see the rest. Snippets only — follow up with web_fetch for the full page. Use web_search — NOT bash curl of a search engine page or shelling out to the plugin scripts.",
 			InputSchema: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -1486,8 +1609,8 @@ func claudeToolDefs() []deepseek.ClaudeToolDef {
 					},
 					"method": map[string]interface{}{
 						"type":        "string",
-						"description": "bing|google|arxiv|deepseek|github|wiki. Empty = merged multi-method default.",
-						"enum":        []string{"bing", "google", "arxiv", "deepseek", "github", "wiki"},
+						"description": "bing|google|arxiv|deepseek|" + tools.WebSearchMethodDeepSeekSearch + "|" + tools.WebSearchMethodFreeSerp + "|github|wiki. Empty = merged multi-method default.",
+						"enum":        []string{"bing", "google", "arxiv", "deepseek", tools.WebSearchMethodDeepSeekSearch, tools.WebSearchMethodFreeSerp, "github", "wiki"},
 					},
 					"count": map[string]interface{}{
 						"type":        "integer",
@@ -1951,6 +2074,13 @@ type Agent struct {
 	// building Agent{} literals may leave it nil (todo reports "no list").
 	TaskState *todoState
 
+	// taskViewEmptyViews is the empty-state counter for an Agent with NO
+	// TaskState (tests and literal call sites). The ordinary path counts on
+	// TaskState.emptyViews, so this one exists only to keep the nil-state branch
+	// progressive too — both render through taskViewEmptyNotice.
+	taskViewEmptyViews int
+	taskViewEmptyMu    sync.Mutex
+
 	// taskAreaActive latches that the session has committed at least one
 	// write_task_area conclusion (the in-session working area exists). Read
 	// by the carry-forward hook (injectTaskAreaConclusions) to decide whether
@@ -2347,6 +2477,14 @@ type Agent struct {
 	// rather than looping. Reset whenever a tool round runs.
 	continuationShot bool
 
+	// toolProtocolLeakRetried latches that this TURN already spent its one-shot
+	// corrective message for a tool-protocol leak — the model writing a call
+	// block as message text, so nothing executes (tool_protocol_leak.go, row
+	// 01a257b0). Reset at every turn boundary: a persistent chat spans many turns
+	// on ONE Agent, and a turn that already spent its shot must not be able to
+	// spend the next turn's.
+	toolProtocolLeakRetried bool
+
 	// KeepThinking is the P2 thinking-trim switch (GOPI_KEEP_THINKING=1).
 	// Default false: assistant reasoning (thinking text) is STRIPPED from
 	// the request wire on every round — the text is already preserved in
@@ -2474,6 +2612,16 @@ type Agent struct {
 	// in runEngine's first-turn branch.
 	plainPrompt bool
 
+	// turnStampPending records that a TURN-OPENING input has just entered the
+	// conversation and the NEXT assembled request must carry the turn stamp —
+	// see openTurn (clock.go), the ONE producer, and turnStampForRequest, the
+	// ONE consumer, which clears it. It is a field rather than a parameter
+	// because an input and the request that answers it are appended at
+	// different moments (a `gopi notify` delivery lands at a round boundary;
+	// another input at the turn's start), and only one of the two parties may
+	// decide (Rules 13/14: one producer, one consumer, one spelling).
+	turnStampPending bool
+
 	// NoEnforceMemoryConsult disables ONLY the review-time memory-consult
 	// accountability checkpoint (memory-consult epic, candidate C) — the
 	// one-shot "which work could a memory search have saved?" question asked
@@ -2494,8 +2642,11 @@ type Agent struct {
 	// API call the estimated token count is compared against the compact
 	// trigger ratio of this window; when exceeded, the oldest messages are
 	// trimmed automatically (system prompt + recent history are kept).
-	// 0 disables trimming. Default: DefaultContextWindow (200000 — the
-	// deployment window; prefill cost, not model context, is the constraint).
+	// 0 disables trimming. Default: DefaultContextWindow (400000 — the
+	// long-horizon window; prefill cost, not model context, is the constraint,
+	// and 400000 halves how often a long task is interrupted by compaction while
+	// keeping a late-task round responsive). Override via GOPI_CONTEXT_WINDOW /
+	// context_window / --context-window; the send-time ceiling follows it.
 	ContextWindow int
 
 	// MaxTokens is the per-response output cap sent as max_tokens in every
@@ -2916,6 +3067,63 @@ func stuckToolfulRounds() int {
 // matches (the loop's surrounding chatter is usually identical too).
 // Parameter change resets (real work varies params every round — that is
 // the point: sleep 115 + fixed ssh = identical hash every time).
+// streakOrigin records WHICH half of the detector accumulated `streak`, so a
+// trip point can refuse to report a mechanism that half never used.
+//
+// WHY AN UNOWNED COUNTER IS NOT ENOUGH: the two halves — the FINGERPRINT half
+// (a byte-identical tool_use repeated) and the POLLING half (a byte-identical
+// poll RESULT repeated) — feed ONE `streak`, so a trip point reading it raw is
+// answering "has the threshold been reached" and then GUESSING which mechanism
+// did it. In today's feed order the guess happens to be right, which is worse
+// than being obviously wrong: the correctness lives in the order of two calls,
+// not in the code. Short-circuit the fingerprint check (chat_ops.go:877) and
+// ten identical non-polling `read` rounds reach the polling trip point at
+// :1009 and are reported as "10 consecutive POLLING rounds returned the
+// identical result … the polled state is frozen" — measured, mutation B in
+// chat_ops_stall_test.go's arms. An owner on the counter makes each trip point
+// answer for its own half, so that edit cannot produce a wrong diagnosis.
+//
+// EVERY trip point reads trippedBy(itsOwnHalf) — runEngine's two included
+// (loop.go's own observe()/observeResults() feeds). It used to say the
+// opposite: that runEngine could keep the bare tripped() because its two
+// feeds are separated by a check each, so a leftover streak "has already
+// been judged" before the other half looks at it. That was true and it was
+// the whole problem — the correctness lived in the ORDER of two call sites
+// and nothing in the code said so. observeResults() returns early for a
+// non-polling round (it never touches `streak`), so the polling trip point
+// was reading a counter the FINGERPRINT half had filled. Untouched, the
+// fingerprint check fires first and returns, so the wrong diagnosis was
+// LATENT rather than live; short-circuit that one line and ten identical
+// non-polling `bash` rounds came back as "10 consecutive rounds with
+// identical poll results (tool=bash)" — a poll that never happened, on a
+// tool that cannot poll (measured; see the run's mutation evidence). An
+// owner on the counter retires the ordering invariant: neither trip point
+// can report a mechanism its own feed did not bill, whatever the order.
+type streakOrigin int
+
+const (
+	// streakOriginNone: no round has been billed yet (a fresh state).
+	streakOriginNone streakOrigin = iota
+	// streakOriginFingerprint: accumulated by observe()'s non-polling
+	// fingerprint comparison (name + param hash + text prefix).
+	streakOriginFingerprint
+	// streakOriginPoll: accumulated by observeResults()'s polled-result
+	// comparison (a byte-identical result from a polling round).
+	streakOriginPoll
+)
+
+// String renders the origin for the notify payload / stderr log. Best-effort
+// observability, never an error.
+func (o streakOrigin) String() string {
+	switch o {
+	case streakOriginFingerprint:
+		return "fingerprint"
+	case streakOriginPoll:
+		return "poll"
+	}
+	return "none"
+}
+
 type toolStreakState struct {
 	streak    int    // consecutive identical-tool_use rounds so far
 	toolName  string // tool name of the last qualifying round
@@ -2923,6 +3131,11 @@ type toolStreakState struct {
 	textPref  string // first stuckTextPrefixChars runes of the last qualifying round's text
 	enabled   bool   // false when the threshold is 0 (env-disabled)
 	threshold int    // rounds needed to trip (maxStuckToolfulRounds default)
+
+	// origin names the half that accumulated `streak` — see streakOrigin. It
+	// is what lets a trip point decide "is THIS my mechanism?" instead of
+	// reporting whichever mechanism the shared counter happens to serve.
+	origin streakOrigin
 
 	// Polling-tool exemption (bug055 follow-up, t-1788306421/…): a Bond
 	// waiting on a background job polls job(action=output, job_id=…) with
@@ -3017,6 +3230,7 @@ func (s *toolStreakState) observe(toolCalls []deepseek.ToolCall, text string) {
 	} else {
 		s.streak = 1
 	}
+	s.origin = streakOriginFingerprint
 	s.toolName, s.paramHash, s.textPref = name, hash, pref
 }
 
@@ -3047,18 +3261,35 @@ func (s *toolStreakState) observeResults(toolCalls []deepseek.ToolCall, results 
 	} else {
 		s.streak = 1
 	}
+	s.origin = streakOriginPoll
 	s.lastPollResult, s.hasPollResult = cur, true
 }
 
-// tripped reports whether the streak has reached the threshold.
+// tripped reports whether the streak has reached the threshold. It answers
+// ONLY that question and says nothing about the mechanism behind it: use
+// trippedBy to report a half's own mechanism.
 func (s *toolStreakState) tripped() bool {
 	return s.enabled && s.streak >= s.threshold
+}
+
+// trippedBy reports whether `want` is the half that accumulated the streak AND
+// that streak has reached the threshold — the predicate a trip point uses, so
+// the mechanism it reports is the mechanism that billed.
+//
+// It is deliberately NOT "tripped() && origin == want": a stale streak left by
+// the other half must not be billable by this one at any age, and the single
+// comparison makes that property readable at the call site. Both trip points
+// therefore see false until THEIR OWN feed has been the one counting — the
+// threshold half of the answer still comes from `streak`, so this cannot make a
+// detector fire EARLIER than before, only stop it reporting another mechanism.
+func (s *toolStreakState) trippedBy(want streakOrigin) bool {
+	return s.enabled && s.origin == want && s.streak >= s.threshold
 }
 
 // summary renders the streak state for the notify payload / stderr log.
 // Best-effort observability, never an error.
 func (s *toolStreakState) summary() string {
-	return fmt.Sprintf("streak=%d tool=%q paramhash=%s text=%q", s.streak, s.toolName, s.paramHash, s.textPref)
+	return fmt.Sprintf("streak=%d origin=%s tool=%q paramhash=%s text=%q", s.streak, s.origin, s.toolName, s.paramHash, s.textPref)
 }
 
 // toolNames extracts the tool names of one round's tool_use blocks — the input
@@ -3570,8 +3801,9 @@ func NewAgentResuming(model string, id RunIdentity) (*Agent, error) {
 		fmt.Fprintf(os.Stderr, "[gopi] session: %v\n", sessionErr)
 	}
 
-	// Context window: default to DeepSeek 1M context with headroom,
-	// overridable via GOPI_CONTEXT_WINDOW.
+	// Context window: DefaultContextWindow, overridable via GOPI_CONTEXT_WINDOW.
+	// The send-time token ceiling (request_tokens_cap.go) DERIVES from this value,
+	// so raising the window here raises the ceiling with it — one knob, not two.
 	window := DefaultContextWindow
 	if v := os.Getenv("GOPI_CONTEXT_WINDOW"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -4463,7 +4695,7 @@ func (a *Agent) runEngine(userInput string, resume bool, history []deepseek.Mess
 		// Seed the recovered conversation verbatim, then append the user's
 		// continuation instruction as an ordinary user message (no [EPIC GOAL]
 		// framing — the model already knows the task).
-		a.Ctx.Messages = append([]deepseek.Message{}, history...)
+		a.Ctx.seedMessages(history)
 		// Cross-RUN working-area carry-forward (memory-aware T2): when the
 		// resume path recovered the ORIGINAL session's id (CarryForwardSessionID
 		// — set from the --task row's session_id column), re-inject that
@@ -4488,6 +4720,10 @@ func (a *Agent) runEngine(userInput string, resume bool, history []deepseek.Mess
 			continuation = resumeContinuationMessage
 		}
 		a.Ctx.AddUserMessage(continuation)
+		// The continuation IS this turn's input: the request that answers it
+		// carries the stamp, and the tool rounds after it carry none
+		// (clock.go openTurn — the one producer of that decision).
+		a.openTurn()
 		if a.SessionLog != nil {
 			a.SessionLog.LogUser(newUUIDv4(), continuation)
 		}
@@ -4502,6 +4738,9 @@ func (a *Agent) runEngine(userInput string, resume bool, history []deepseek.Mess
 		// (internal/deepseek), which is the net under every other builder.
 		if repaired, orphanIDs := repairToolUsePairs(a.Ctx.Messages); len(orphanIDs) > 0 {
 			a.Ctx.Messages = repaired
+			// The repair drops unanswered tool_use messages, so any measurement that
+			// covered this array no longer describes it.
+			a.Ctx.invalidatePromptMeasurement()
 			if a.Logger != nil {
 				a.Logger.Printf("🔗 resume: repaired %d unanswered tool_use(s) in the recovered checkpoint (ids: %s) — the interrupted request carried them without their tool_result", len(orphanIDs), strings.Join(orphanIDs, ", "))
 			}
@@ -4555,6 +4794,13 @@ func (a *Agent) runEngine(userInput string, resume bool, history []deepseek.Mess
 		} else {
 			a.Ctx.AddUserMessage(epicMessage)
 		}
+
+		// The framed briefing IS the turn's input (it arrives from outside the
+		// model's own work — see clock.go openTurn). A plain prompt's first
+		// request is exempted from the stamp TEXT by turnStampForRequest, but
+		// the turn is still opened here, which is what makes the rounds after
+		// it silent rather than stamped.
+		a.openTurn()
 
 		// Log user message to session JSONL.
 		if a.SessionLog != nil {
@@ -4900,6 +5146,26 @@ func (a *Agent) runEngine(userInput string, resume bool, history []deepseek.Mess
 			a.RawLog.Sync()
 		}
 
+		// DAMAGE CONTROL (record_stop.go): the flush above is where a persistent
+		// write failure becomes known — both loggers escalate at
+		// writeAlertStreak consecutive failures, and both latches are asked
+		// HERE, at the one seam that still has a round to not spend. A run whose
+		// record is gone must not build the next request: everything that round
+		// produced would be unreadable afterwards (measured: 7h of reasoning
+		// with session.jsonl and raw.log frozen, 5h of conversation lost).
+		// The exit is engine-forced and Truncated, so the row never closes
+		// `completed`. Everything already FLUSHED is whole; the record being
+		// written when the disk filled may be cut short, and the resume path
+		// drops exactly that tail (`GOPI_RESUME_REPAIR_TRUNCATED_TAIL=1`) —
+		// measured 2026-12-06 on the real binary: 540317 bytes of complete
+		// records kept, 176483-byte tail dropped, the resumed turn answered
+		// from the recovered context.
+		if stopErr := a.recordFailure(); stopErr != nil {
+			endReason = runend.RecordUnwritable
+			fmt.Fprintln(os.Stderr) // newline after streamed text
+			return "", stopErr
+		}
+
 		// NOTHING IS REWRITTEN HERE. This is the task loop's round boundary: it
 		// durably flushes what the round produced, and the history stays
 		// append-only. The ONE reduction gopi has is threshold compression
@@ -4929,10 +5195,13 @@ func (a *Agent) runEngine(userInput string, resume bool, history []deepseek.Mess
 			// cannot see a worktree/branch a background job created, so a row
 			// whose ground comes from a job stayed repo-only. Same seam, same
 			// writer, same ownership guards — only the caller differs (Rules
-			// 13/14). Notices are emitted for naturally-exited jobs only (the
-			// kill action is synchronous), and the probe is directory/git
-			// truth, so a failed job simply resolves nothing. Best-effort,
-			// exactly like the bash caller.
+			// 13/14). A notice arrives for every terminal state the CALLER did
+			// not ask for — a natural exit AND a death by an outside signal
+			// (row 01a25080: the JobKill action is the only one that stays
+			// silent, because that call hands the outcome to its synchronous
+			// caller) — and the probe is directory/git truth, so a job that
+			// resolved nothing simply resolves nothing. Best-effort, exactly
+			// like the bash caller.
 			// A notice produced by a JOB; an external message (session_inbox.go)
 			// has no command and no worktree to probe, so the ground-detection
 			// seam is skipped for it explicitly rather than relying on the
@@ -5022,19 +5291,22 @@ func (a *Agent) runEngine(userInput string, resume bool, history []deepseek.Mess
 		// read-out counts what the server bills (context_tools.go).
 		a.Ctx.SetTools(claudeToolDefs())
 
+		// THE ROUND'S STAMP DECISION, TAKEN ONCE (clock.go takeTurnStamp): the
+		// round that answers an INPUT carries the tick and the budget tag; the
+		// round that answers TOOL RESULTS carries neither (operator's ruling
+		// 2026-12-06 — a stamp per tool round was permanent noise in every later
+		// request's prefix, measured at 60 stamps on one 60-call run). Taking it
+		// ONCE and handing it to the builder keeps the send-time cap's shrink
+		// retry consistent: it rebuilds the same request, and a second
+		// consumption would send the retry without the stamp the round opened
+		// with. A nil Clock makes requestMessagesWithStamp identical to
+		// WireMessages, which is what keeps Agent{} literals in the suite
+		// sending the bytes they always sent.
+		stampCarried := a.takeTurnStamp()
 		buildRoundRequest := func() *deepseek.ClaudeRequest {
 			return deepseek.BuildClaudeRequest(
 				a.Model,
-				// requestMessages, not Ctx.WireMessages: it returns the same wire
-				// list PLUS this request's turn/budget stamp appended as the last
-				// user message (clock.go). The task loop is the surface the whole
-				// epic is about — every round of a worker run, commit beat or not,
-				// carries the elapsed tick and the budget progress tag, so the
-				// 60-minute ceiling is visible on EVERY request instead of only in
-				// the string task(action=commit) returns (P3). A nil Clock makes
-				// the two calls identical, which is what keeps Agent{} literals in
-				// the suite sending the bytes they always sent.
-				a.requestMessages(a.KeepThinking),
+				a.requestMessagesWithStamp(a.KeepThinking, stampCarried),
 				a.SystemPrompt,
 				a.Ctx.ProjectContext,
 				claudeToolDefs(),
@@ -5152,7 +5424,7 @@ func (a *Agent) runEngine(userInput string, resume bool, history []deepseek.Mess
 		// prefix) accumulates; parameter change (real work) or no tool_use
 		// resets. Tripped → terminate + event=loop-stuck-toolful.
 		toolStreak.observe(toolCalls, content)
-		if toolStreak.tripped() {
+		if toolStreak.trippedBy(streakOriginFingerprint) {
 			fmt.Fprintln(os.Stderr) // newline after streamed text
 			if a.Logger != nil {
 				a.Logger.Printf("⛔ stuck loop detected: %d consecutive identical tool_use rounds (%s %s) — terminating (incident Bond 718319 net)",
@@ -5419,7 +5691,7 @@ func (a *Agent) runEngine(userInput string, resume bool, history []deepseek.Mess
 		// RESULT (frozen polled state) accumulates. A changed result resets.
 		// Tripped → same terminate path as the fingerprint signal below.
 		toolStreak.observeResults(toolCalls, results)
-		if toolStreak.tripped() {
+		if toolStreak.trippedBy(streakOriginPoll) {
 			fmt.Fprintln(os.Stderr) // newline after streamed text
 			if a.Logger != nil {
 				a.Logger.Printf("⛔ stuck loop detected: %d consecutive identical poll results (%s %s) — terminating (frozen polled state)",
@@ -5596,6 +5868,13 @@ func (a *Agent) ChatOnCarrier(carrier, userInput string, history []deepseek.Mess
 func (a *Agent) Chat(userInput string, history []deepseek.Message, images ...*deepseek.ClaudeImageSource) (result string, err error) {
 	startTime := time.Now()
 
+	// THE RECORD GATE (record_stop.go) — the same answering-before-spending rule
+	// as ChatOps: a carrier that drives turns one at a time must not open a new
+	// request on a record that is still broken.
+	if stopErr := a.recordFailure(); stopErr != nil {
+		return "", stopErr
+	}
+
 	// Cost is a chat-path invariant: a hand-built Agent (tests, embedded
 	// carriers) may have left it nil — the turn's token accounting and the
 	// chats-table registration both read it.
@@ -5619,7 +5898,7 @@ func (a *Agent) Chat(userInput string, history []deepseek.Message, images ...*de
 	// in ONE user message — image blocks first, text after (the wire's user
 	// case builds exactly that order) — the same shape ChatOps and the task
 	// path's runEngine use.
-	a.Ctx.Messages = append([]deepseek.Message{}, history...)
+	a.Ctx.seedMessages(history)
 	if len(images) > 0 {
 		a.Ctx.AddMessage(deepseek.Message{Role: "user", Content: userInput, Images: derefImages(images)})
 	} else {
@@ -5641,6 +5920,10 @@ func (a *Agent) Chat(userInput string, history []deepseek.Message, images ...*de
 		a.TurnOpenedAt = time.Time{}
 		a.SessionLog.LogUserFromAt(newUUIDv4(), userInput, source, at)
 	}
+	// THE TURN'S INPUT: this request carries the stamp, and nothing else in the
+	// turn does (clock.go openTurn). Said unconditionally — the caller's turn is
+	// an input whether or not a session log is wired.
+	a.openTurn()
 
 	// Max tokens: explicit Agent.MaxTokens wins, else the package default.
 	maxTokens := a.MaxTokens
@@ -5691,10 +5974,14 @@ func (a *Agent) Chat(userInput string, history []deepseek.Message, images ...*de
 	// Build a chat request: the chat system prompt, the project's GOPI.md when
 	// one was loaded (its own system block — chat_ops.go carries the shared
 	// rationale), NO tools. With empty tools no tool_use is ever emitted.
+	// THE TURN'S STAMP DECISION, TAKEN ONCE (clock.go takeTurnStamp). This turn
+	// is a single round, so it is normally an opening — `openTurn` armed it just
+	// above — and the flag also covers the case where it is not.
+	stampCarried := a.takeTurnStamp()
 	buildChatRequest := func() *deepseek.ClaudeRequest {
 		return deepseek.BuildClaudeRequest(
 			a.Model,
-			a.requestMessages(a.KeepThinking),
+			a.requestMessagesWithStamp(a.KeepThinking, stampCarried),
 			chatSystemPromptServed(a),
 			a.Ctx.ProjectContext,
 			nil, // no tools
@@ -5753,6 +6040,19 @@ func (a *Agent) Chat(userInput string, history []deepseek.Message, images ...*de
 		return "", err
 	}
 
+	// A CALL BLOCK WRITTEN AS TEXT IS NOT AN ANSWER (row 01a257b0,
+	// tool_protocol_leak.go). This path advertises NO tools, so there is no
+	// structured channel a leaked call could be routed to and a corrective
+	// retry could not help — the model would be told to call a tool this
+	// request never declared. So the turn is REFUSED at once, by name: the
+	// operator sees "the model emitted tool-protocol text" instead of an agent
+	// that went quiet, and the markup never becomes the answer (it is not
+	// captured, not logged as assistant text, and not seeded into the next
+	// turn's context).
+	if marker, leaked := toolProtocolLeak(res.content, nil); leaked {
+		return "", toolProtocolLeakNoToolsError(marker)
+	}
+
 	// Record the assistant answer in context (feeds the next turn's seed) and
 	// log it to the session JSONL.
 	// SELF-RECORDING (第一期 + 4/5): the chat surface's own record. The chat
@@ -5805,6 +6105,15 @@ func (a *Agent) Chat(userInput string, history []deepseek.Message, images ...*de
 		}
 		if a.RawLog != nil {
 			a.RawLog.Sync()
+		}
+		// DAMAGE CONTROL (record_stop.go) for the NO-TOOLS turn, which has no
+		// round boundary to ask at: this turn's flush is where a persistent
+		// write failure becomes known, and a turn whose record is gone must not
+		// report itself as an answer (every fact it carries is unreadable
+		// afterwards). The error is the latch's, engine-forced and Truncated, so
+		// the carrier leaves instead of continuing the session.
+		if stopErr := a.recordFailure(); stopErr != nil {
+			return "", stopErr
 		}
 	} else {
 		elapsed := time.Since(startTime)
@@ -7006,6 +7315,15 @@ func (a *Agent) executeToolDefaultCtx(ctx context.Context, tc deepseek.ToolCall)
 		return msg
 	}
 
+	// (THE CHAT TOOL BOUNDARY THAT STOOD HERE IS RETIRED — operator ruling
+	// 2026-12-07, task 01a24f56: "chat 实际上就是 personal assistant … 不应该有任何的
+	// 限制". The hook judged every chat tool call against the operator's
+	// ```chat-policy fence, a category table and a startup posture, and returned
+	// `[NEEDS OPERATOR APPROVAL — command NOT run]` / a boundary refusal in place
+	// of the call's result. `gopi chat` now executes the calls it is asked to
+	// execute. Nothing else changed at this seam: the worker path never entered
+	// that hook (it fired only while a.ChatMode was set), so a task run's
+	// deliverable is unaffected by construction.)
 	switch tc.Name {
 	case toolnames.ToolRead:
 		path, _ := args["path"].(string)
@@ -7031,9 +7349,6 @@ func (a *Agent) executeToolDefaultCtx(ctx context.Context, tc deepseek.ToolCall)
 		return tools.GitBlame(filePath, startLine, endLine)
 
 	case toolnames.ToolWrite:
-		if msg := a.chatModeWriteRefusal(tc.Name, args); msg != "" {
-			return msg
-		}
 		path, _ := args["path"].(string)
 		content, _ := args["content"].(string)
 		// follow_symlink arrives as a JSON boolean; false when omitted —
@@ -7054,9 +7369,6 @@ func (a *Agent) executeToolDefaultCtx(ctx context.Context, tc deepseek.ToolCall)
 		return fmt.Sprintf("Successfully wrote %d bytes to %s", len(content), path)
 
 	case toolnames.ToolEdit:
-		if msg := a.chatModeWriteRefusal(tc.Name, args); msg != "" {
-			return msg
-		}
 		path, _ := args[toolnames.ToolArgPath].(string)
 		oldStr, _ := args[toolnames.ToolArgOldStr].(string)
 		newStr, _ := args[toolnames.ToolArgNewStr].(string)
@@ -7095,9 +7407,6 @@ func (a *Agent) executeToolDefaultCtx(ctx context.Context, tc deepseek.ToolCall)
 		return fmt.Sprintf("Successfully edited %s", path)
 
 	case toolnames.ToolBash:
-		if msg := a.chatModeWriteRefusal(tc.Name, args); msg != "" {
-			return msg
-		}
 		command, _ := args["command"].(string)
 		// workdir is optional (string); empty = current directory (BashInDir
 		// validates it as an existing directory before running the command).
@@ -7234,7 +7543,12 @@ func (a *Agent) executeToolDefaultCtx(ctx context.Context, tc deepseek.ToolCall)
 		switch action {
 		case toolnames.ToolTaskView, "":
 			if a.TaskState == nil {
-				return "No task list yet — emit a [TASK_LIST_BEGIN]...[TASK_LIST_END] block in your next response to establish one."
+				// No tracked state at all (an Agent literal, not NewAgent's).
+				// Same progressive notice as the empty-list branch — ONE
+				// renderer, so the two paths cannot drift into different
+				// wordings (Rule 14), and neither can answer a retry with the
+				// same bytes (the run 01a20a87 loop).
+				return a.taskViewEmptyNotice()
 			}
 			return a.TaskState.format()
 		case toolnames.ToolTaskCommit:
@@ -8314,6 +8628,17 @@ func (a *Agent) trimCommittedTaskArea() {
 		kept = append(kept, a.Ctx.Messages[:head]...)
 		kept = append(kept, a.Ctx.Messages[ci:]...)
 		a.Ctx.Messages = kept
+		// THE MEASUREMENT DOES NOT SURVIVE THIS SLICE (task 01a22510). The API's
+		// count was taken over the array that still had this region, and this trim
+		// is a DELETION FROM THE HEAD-SIDE — the shape the old code never
+		// invalidated, because only dropOldestTo carried the invalidation. The stale
+		// count then came back into force by itself as soon as the tail grew back to
+		// `removed` messages, and the reconciliation row wrote
+		// `prediction_anchored: true` over a base measured several requests earlier:
+		// measured 46 rows of 3667 more than 500 tokens out, worst 24,549 (16.4%),
+		// the worst one's predicted_tokens byte-identical to a server count from six
+		// requests before.
+		a.Ctx.invalidatePromptMeasurement()
 		if a.Logger != nil {
 			a.Logger.Printf("🧾 task commit: trimmed %d message(s) of the committed working region (kept epic + commit round + live tail)", removed)
 		}

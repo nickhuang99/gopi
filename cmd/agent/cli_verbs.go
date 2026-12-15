@@ -166,6 +166,14 @@ const (
 	// writing the PNG for pixel-level (IoU) verification. It was
 	// `cmd/text2img-verify` until 2026-10-02.
 	CliVerbText2imgVerify = cliverbs.Text2imgVerify
+	// CliVerbCanvas is the `gopi tool canvas` verb — render a character canvas
+	// from a line-oriented script (internal/canvas) and print it. It exists
+	// because a picture of a LAYOUT (a map, a flow, a boxed table) had no
+	// character-side surface at all: `text2img` renders TEXT to a PNG, which is
+	// the wrong artifact when the reader is an agent reading cells or a terminal
+	// that holds no CJK font. Named through cliverbs so the positional guard's
+	// leaf vocabulary and this dispatch word are one definition (Rule 14).
+	CliVerbCanvas = cliverbs.Canvas
 	// CliVerbSandbox is the `gopi tool sandbox` verb — the ONE agent-sandbox
 	// initializer's CLI face (create/show). It exists so a script, a briefing or
 	// a human gets the STANDARD private profile by asking for it, instead of

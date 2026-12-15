@@ -43,7 +43,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 
 	"github.com/nickhuang99/gopi/internal/borrowedfd"
 )
@@ -301,7 +300,10 @@ func selfTerminate(reason string) {
 	fmt.Fprintf(os.Stderr, "gopi: daemon lifetime: %s — terminating this daemon (pid %d)\n", reason, os.Getpid())
 	// SIGKILL to self: exitCode is irrelevant (the process dies on delivery),
 	// and the error is reported rather than swallowed if the signal is refused.
-	if err := syscall.Kill(os.Getpid(), syscall.SIGKILL); err != nil {
+	// termSignal + the delivery are per-platform (fdposix_posix.go /
+	// fdposix_windows.go): a target that cannot re-raise a signal here reports
+	// the refusal and falls through to the documented exit code below.
+	if err := raiseSelf(termSignal); err != nil {
 		fmt.Fprintf(os.Stderr, "gopi: daemon lifetime: self-terminate failed: %v — exiting instead\n", err)
 		os.Exit(selfTerminateExitCode)
 	}

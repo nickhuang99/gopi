@@ -3794,11 +3794,41 @@ func finishCleanupProcCommand(pid string) string {
 // finishCleanupPathUnder reports whether path is dir itself or nested
 // inside it (the CWD-INSIDE-the-worktree test, separator-aware so
 // "wt-sibling" never matches worktree "wt").
+//
+// THE EMPTY JUDGEMENT COMES FIRST, ON THE TRIMMED ORIGINAL — the same order
+// SameDir documents one package-level sibling away (tasks.go), and for the same
+// reason: filepath.Clean("") answers "." and not "". Read in the other order
+// this guard is DEAD CODE and the predicate answers TRUE for a pair of empty
+// spellings, because "" cleans to "." on both sides and then `path == dir`
+// holds (Rule 15: a guard that can never fire fails silently).
+//
+// Measured on row 01a24f6a before this order was changed, in a process standing
+// in its own temp dir:
+//
+//	finishCleanupPathUnder("", "")  == true   (want false)
+//	finishCleanupPathUnder(".", "") == true   (want false)
+//	finishCleanupPathUnder("", ".") == true   (want false)
+//
+// Both operands come from /proc readings (a holder's cwd, a worktree path) and
+// from a worktree's private git dir, so an empty one is a MISSING measurement —
+// never a claim that some process stands in the tree. Answering true there
+// KEEPS a directory against a holder that was never observed, which is the
+// opposite of this pass's fail-soft direction. Its siblings in this same file
+// state the rule in words (finishCleanupSameWorktreePath: "Empty on either side
+// = no match (never a vacuous positive — Rule 15)"); this one did not keep it.
+//
+// This is the only member of the Clean-then-empty-check family that still had
+// the dead shape: every other site in internal/ and cmd/ that cleans before
+// judging emptiness either tests the TRIMMED original or additionally refuses
+// ".". A future site belongs to that convention, not to this one's old order.
 func finishCleanupPathUnder(path, dir string) bool {
-	path = filepath.Clean(strings.TrimSpace(path))
-	dir = filepath.Clean(strings.TrimSpace(dir))
-	if path == "" || dir == "" || dir == string(filepath.Separator) {
-		return false
+	path, dir = strings.TrimSpace(path), strings.TrimSpace(dir)
+	if path == "" || dir == "" {
+		return false // an empty side is a missing measurement, not a location
+	}
+	path, dir = filepath.Clean(path), filepath.Clean(dir)
+	if dir == string(filepath.Separator) {
+		return false // the filesystem root is not a worktree
 	}
 	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
 }
@@ -4631,24 +4661,35 @@ func finishCleanupHolderEnvLive(raw, name string) (present, alive bool) {
 }
 
 // finishCleanupHolderAnchorLive reads the agent-chain ANCHOR marker, whose
-// value is special: internal/config/agentguard.go documents that it carries the
-// EXPORTER's pid, so that pid answers "which gopi process launched this" even
-// after the exporter has died. The two shapes are read differently from a plain
-// pid marker:
+// value is special: internal/config/agentguard.go documents that it carries
+// `<exporter pid><separator><its starttime>`, so that pid answers "which gopi
+// process launched this" even after the exporter has died. The three shapes are
+// read differently from a plain pid marker:
 //
-//	the value PARSES as a pid  → its liveness decides (the same reading the
-//	                             wrapper-pid marker gets);
-//	the value does NOT parse   → the exporting session is merely NAMED (gopi
-//	                             exports opaque session handles on the non-pid
-//	                             paths), and there is no pid to test. "An agent
-//	                             is above me" is then NOT a death proof, so this
-//	                             reports alive=true and the caller keeps the veto.
+//	the value starts with a pid   → its liveness decides (the same reading the
+//	                                wrapper-pid marker gets). The incarnation
+//	                                half is NOT consulted here: this reader asks
+//	                                "is the exporting process still alive", and
+//	                                a recycled pid answering "alive" only KEEPS
+//	                                the veto (the safe direction, Rule 15);
+//	the value is a bare pid       → the shape an older release wrote (no
+//	                                separator); same reading;
+//	the value does NOT parse      → the exporting session is merely NAMED (gopi
+//	                                exports opaque session handles on the non-pid
+//	                                paths), and there is no pid to test. "An agent
+//	                                is above me" is then NOT a death proof, so this
+//	                                reports alive=true and the caller keeps the veto.
 func finishCleanupHolderAnchorLive(raw string) (present, alive bool) {
 	value, ok := finishCleanupProcEnvValue(raw, finishCleanupHolderEnvAnchor)
 	if !ok {
 		return false, false
 	}
-	anchor, err := strconv.Atoi(strings.TrimSpace(value))
+	// The value is `<pid><separator><starttime>` (config.AgentSessionAnchor);
+	// the pid is the FIRST half. The separator is the one definition site's
+	// spelling, never retyped here (Rules 13/14), and a value WITHOUT it is the
+	// bare-pid shape an older release wrote, which still parses as a pid.
+	pidHalf, _, _ := strings.Cut(strings.TrimSpace(value), config.AgentSessionAnchorSeparator)
+	anchor, err := strconv.Atoi(strings.TrimSpace(pidHalf))
 	if err != nil || anchor <= 0 {
 		return true, true // named, not pid-anchored — never a release
 	}

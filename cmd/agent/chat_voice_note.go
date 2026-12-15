@@ -226,10 +226,17 @@ const (
 	// voiceNoteLeaveBody is the status-ON block's last fact: how to leave.
 	voiceNoteLeaveBody = "`%s` or Esc leaves."
 
+	// voiceNoteLeftMarker opens the leaving row — the ONE substring a read that
+	// wants "the row that says the mode is OFF" can match, spelled once so the
+	// body below and the cases that look for it cannot drift (Rule 14). It does
+	// NOT include the reason: the reason is what tells the exits apart, and a
+	// marker that swallowed it would make "which exit was this?" unanswerable
+	// from the row.
+	voiceNoteLeftMarker = "voice mode OFF "
 	// voiceNoteLeftBody / voiceNoteErrorBody / voiceNoteRetryBody / … are the
 	// single-row bodies. The prefix is concatenated from the ONE constant above,
 	// so the policy has exactly one definition per row and the body stays a body.
-	voiceNoteLeftBody            = "voice mode OFF (%s) — %s"
+	voiceNoteLeftBody            = voiceNoteLeftMarker + "(%s) — %s"
 	voiceNoteErrorBody           = "voice mode FAILED — %v. The mode is OFF; the text on the line is kept."
 	voiceNoteRetryBody           = "voice round FAILED (%d of %d) — %v. Still listening; %d more failed window(s) in a row turns the mode off."
 	voiceNoteStatusOffBody       = "voice mode is OFF — `/%s` starts it."
@@ -502,4 +509,17 @@ func voiceNoteEngineRow(text string) string { return voiceNoteShared(text) }
 const (
 	chatVoiceLeftStoppingTail = "the recorder is stopping; the text already on the line is kept. No further transcript will be inserted."
 	chatVoiceLeftRanOutTail   = "nothing is left to record; the text already on the line is kept. No further transcript will be inserted."
+
+	// chatVoiceLeftSilenceTail is what the note says when THE MODE closed its own
+	// microphone because it heard nothing: the silence bound was reached. It is
+	// the ONLY tail that carries a number (the bound the mode was enforcing) and
+	// it is a FORMAT string for that reason — chatVoiceLeftTail formats it from
+	// the bound that actually fired, so the row cannot state a threshold the loop
+	// was not using.
+	//
+	// THE WORDING CARRIES NO FAILURE. Nothing went wrong: the device worked, the
+	// engine worked, there was simply no speech. It also does not blame the
+	// operator — "you stopped talking" would be a judgement about a person on a
+	// surface that is only reporting a machine's own bound.
+	chatVoiceLeftSilenceTail = "nothing has been heard for %ds, so the microphone was closed; the text already on the line is kept. No further transcript will be inserted."
 )

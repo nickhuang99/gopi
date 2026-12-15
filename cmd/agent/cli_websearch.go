@@ -19,12 +19,33 @@ var webSearchMethods = map[string]bool{
 	"google":   true,
 	"arxiv":    true,
 	"deepseek": true,
-	"github":   true,
-	"wiki":     true,
+	// deepseeksearch is the OFFICIAL Search API leg (a Go net/http leg in
+	// internal/tools/websearch_deepseek.go), distinct from `deepseek`, which is
+	// a pure LLM answer with no retrieval and no url. The value comes from the
+	// tool's own constant (Rule 13: one definition).
+	tools.WebSearchMethodDeepSeekSearch: true,
+	// freeserp is FreeSerp — a free, no-registration, no-key full-text web index
+	// (a Go net/http leg in internal/tools/websearch_freeserp.go). It is the only
+	// general-web leg measured to answer both an English and a Chinese query on
+	// this host. The value comes from the tool's own constant (Rule 13).
+	tools.WebSearchMethodFreeSerp: true,
+	"github":                      true,
+	"wiki":                        true,
 }
 
 // webSearchDefaultCount is the default count (mirrors tools.webSearchDefaultCount).
 const webSearchDefaultCount = 5
+
+// webSearchMethodWiki is the only method whose endpoint is a per-language site,
+// so it is the only one --lang is accepted for (mirrors
+// tools.webSearchMethodWiki).
+const webSearchMethodWiki = "wiki"
+
+// webSearchLangAuto is the --lang default (mirrors tools.webSearchLangAuto): the
+// Wikipedia edition follows the query's own script — a CJK query is answered by
+// zh.wikipedia.org, anything else by en.wikipedia.org. The rule itself lives in
+// wiki_search.py (detect_lang), which is the only place that decides it.
+const webSearchLangAuto = "auto"
 
 // webSearchMaxCount caps --count (mirrors tools.webSearchMaxCount).
 const webSearchMaxCount = 20
@@ -38,12 +59,25 @@ const webSearchMaxCount = 20
 //
 // ONE constant for BOTH faces of the plugin (web search and web fetch, Rule
 // 14): they share the scripts directory, the python3 scripts and this failure
-// class, so a caller wrapping `gopi web …` branches once. It is DISTINCT from
+// class, so a caller wrapping `gopi web` branches once. It is DISTINCT from
 // the usage status (1): "your argument was wrong" and "the tool could not run"
 // are different facts, and a caller retrying one must not retry the other —
 // while status=error (a malformed URL the tool itself refuses) stays 0, because
 // the tool RAN and answered.
 const webPluginExitUnavailable = 3
+
+// webPluginExitUnparsable is the exit status of a run whose payload is NOT JSON
+// at all — the tool emitted bytes no reader can parse.
+//
+// It is a SEPARATE code from webPluginExitUnavailable on purpose, and the
+// separation is the second half of the fix measured 2026-12-01: before it, an
+// unparseable payload made payloadStatus() answer "unavailable", so a caller was
+// told the SEARCH had not run (and was pointed at the credential and the
+// network) when the truth was that our own renderer had cut the payload it had
+// already produced. 3 means "ask again / fix the key"; 4 means "this build's
+// output is broken — do not retry, report it". Collapsing them sends an operator
+// to debug a healthy key.
+const webPluginExitUnparsable = 4
 
 // webSearchUsage is the help text for the web_search CLI subcommand. It is
 // printed when the subcommand is missing required arguments, passes an invalid
@@ -54,25 +88,55 @@ websearch plugin scripts under ` + config.WebSearchScriptsDirEnvName + ` or
 $HOME/.gopi/plugins/websearch/scripts).
 
 Usage:
-  gopi web search "<query>" [--method M] [--count N]
-      --method is one of: bing, google, arxiv, deepseek, github, wiki.
+  gopi web search "<query>" [--method M] [--count N] [--lang L]
+      --method is one of: bing, google, arxiv, deepseek, deepseeksearch,
+                          freeserp, github, wiki.
       Run a web search and print the unified JSON payload ({status,count,results})
       exactly as the tool returns it.
 
-  gopi web search "<query>"                     # merged bing+google+arxiv
+  gopi web search "<query>"                     # merged
+      bing+google+arxiv+deepseeksearch+freeserp+wiki
+      The payload's method label is "merged" only when EVERY method contributed;
+      a partial run degrades it to merged[<contributors> <n>/<total>] and the
+      inputs[] table always lists each method's own status.
   gopi web search "<query>" --method github     # github repository search
-  gopi web search "<query>" --method wiki       # wikipedia articles
-  gopi web search "<query>" --method deepseek   # AI answer
+  gopi web search "<query>" --method wiki       # wikipedia (edition by query script)
+  gopi web search "<query>" --method wiki --lang zh   # force the Chinese edition
+  gopi web search "<query>" --method deepseek   # AI answer (generated, NO url)
+  gopi web search "<query>" --method deepseeksearch   # DeepSeek OFFICIAL
+      Search API: real retrieval hits with url/title/date/authority/rerank
+  gopi web search "<query>" --method freeserp   # FreeSerp: FREE, no key,
+      no registration; its own 3.1B-page full-text web index. Needs no plugin
+      scripts, so it is the one general-web leg that works on a fresh clone.
 
 Flags:
-  --method X   bing | google | arxiv | deepseek | github | wiki. Empty = merged
-               multi-method default. Invalid values error with this usage.
+  --method X   bing | google | arxiv | deepseek | deepseeksearch | freeserp |
+               github | wiki. Empty = merged multi-method default. Invalid
+               values error with this usage. deepseek and deepseeksearch are
+               DIFFERENT things: deepseek ASKS THE MODEL (an answer, no url);
+               deepseeksearch SEARCHES DeepSeek's official index (urls,
+               dates, authority 0-4) and needs no plugin scripts at all.
+               freeserp is a FREE, no-key, no-registration full-text web index
+               (its own crawl) and also needs no plugin scripts.
   --count N    max results to return (default 5, max 20). Ignored for
-               deepseek (AI-ask method).
+               deepseek (AI-ask method); deepseeksearch and freeserp HONOUR it.
+  --lang L     --method wiki only: which Wikipedia language edition answers.
+               "auto" (default) follows the query's own script — a CJK query
+               goes to zh.wikipedia.org, anything else to en.wikipedia.org;
+               a concrete code (zh, en, ja, and any other MediaWiki language
+               code) pins that edition, which is the
+               only way to ask an English-worded question about a Chinese
+               subject the Chinese way. Refused for any other method.
 
 Exit status — the payload is NOT the only signal:
   0   the payload carries results (status=ok). A search with no hits is
       status=empty, which is a natural answer, not a failure.
+      status=truncated ALSO exits 0: the search ran and the source answered, and
+      this build's output budget dropped some WHOLE results. The payload says so
+      in its own fields — truncated=true, full_count=<what the source returned>,
+      count=<how many survived>, truncated_bytes=<size of the full payload>, and
+      a message naming how many were dropped. Nothing is malformed and nothing is
+      hidden: narrow the query or lower --count to see the rest.
   1   a usage error (a missing <query>, an unknown flag, an invalid --method or
       --count) — the message is on stderr with this usage.
   3   the payload carries status=unavailable: the tool COULD NOT RUN (no plugin
@@ -80,6 +144,19 @@ Exit status — the payload is NOT the only signal:
       timeout, a merge that produced nothing). The JSON is still printed, and
       the reason is on stderr — a scripted caller can branch on the exit status
       without parsing the payload.
+      status=blocked ALSO exits 3, and it is a DIFFERENT fact: the source was
+      read but an anti-bot wall (Google /sorry, reCAPTCHA, enablejs stub, HTTP
+      401/403/429) stood in the way, so nothing was learned about what exists.
+      It is never reported as empty — "no material on the web" and "this source
+      was never readable" are opposite conclusions, and the payload's message
+      names which one it is.
+  4   the printed output is NOT valid JSON. This is a rendering defect in this
+      build, never a failed search: the tool ran (the bytes are its own output)
+      and what broke is how this binary serialised them. Do not retry — retrying
+      re-runs the search against a defect that will reproduce; report it. It is
+      deliberately a different code from 3, which points at the credential or the
+      network: the two have opposite remedies, and reporting one as the other is
+      how a healthy key gets debugged for an hour.
 
 If the search reports status=unavailable, check the scripts directory the
 failure names: the plugin scripts are python3 programs that live in the
@@ -169,6 +246,12 @@ type webSearchOptions struct {
 	query  string
 	method string
 	count  int
+	// lang is the Wikipedia edition for --method wiki: webSearchLangAuto (the
+	// default — the script derives it from the query: CJK -> zh, else en) or a
+	// concrete code such as zh/en/ja. It is refused for every other method,
+	// because those scripts pin their own single endpoint and a language there
+	// would be a knob that does nothing.
+	lang string
 }
 
 // parseWebSearchArgs parses args for the web_search subcommand without
@@ -195,6 +278,7 @@ func parseWebSearchArgs(args []string) (*webSearchOptions, error) {
 		query:  strings.TrimSpace(strings.Join(positionals, " ")),
 		method: strings.TrimSpace(fs.get("method")),
 		count:  webSearchDefaultCount,
+		lang:   webSearchLangAuto,
 	}
 
 	// Query is required.
@@ -214,7 +298,21 @@ func parseWebSearchArgs(args []string) (*webSearchOptions, error) {
 
 	// Method must be a known enum value, else Usage error with the enum.
 	if opts.method != "" && !webSearchMethods[opts.method] {
-		return nil, fmt.Errorf("invalid --method %q (must be one of bing|google|arxiv|deepseek|github|wiki)", opts.method)
+		return nil, fmt.Errorf("invalid --method %q (must be one of %s)", opts.method, tools.WebSearchMethodHint)
+	}
+
+	// --lang: only meaningful (and only accepted) for the wiki method, whose
+	// endpoint is a per-language site. Every other method answers from one fixed
+	// endpoint, so accepting the flag there would silently ignore it.
+	if fs.has("lang") {
+		v := strings.TrimSpace(fs.get("lang"))
+		if v == "" {
+			return nil, fmt.Errorf("--lang needs a value (e.g. auto, zh, en)")
+		}
+		if opts.method != webSearchMethodWiki {
+			return nil, fmt.Errorf("--lang applies only to --method wiki, not %q", opts.method)
+		}
+		opts.lang = v
 	}
 
 	// Count: positive integer, default 5, max 20.
@@ -236,7 +334,7 @@ func parseWebSearchArgs(args []string) (*webSearchOptions, error) {
 // subcommand.
 func webSearchFlagMember(flag string) bool {
 	switch flag {
-	case "method", "count":
+	case "method", "count", "lang":
 		return true
 	}
 	return false
@@ -263,14 +361,43 @@ func runWebSearchSubcommand(args []string) {
 		os.Exit(1)
 	}
 
-	out := tools.WebSearch(opts.query, opts.method, opts.count)
+	out := tools.WebSearchInLang(opts.query, opts.method, opts.count, opts.lang)
 	fmt.Println(out)
+	if tools.UnparsableStatus(out) {
+		// FIRST, because it is the one failure that is about THIS BINARY rather
+		// than about the world. What is broken is our own rendering — either the
+		// bytes are not JSON at all, or they are JSON without this tool's status
+		// field. Saying "the tool did not run" here (the pre-fix behaviour, via
+		// payloadStatus's unavailable fallback) sends an operator to check a
+		// credential that is fine.
+		fmt.Fprintf(os.Stderr, "gopi web search: the payload is not a usable web_search payload (not JSON, or JSON without a status field) — this is a rendering defect in this build, not a failed search; do not retry, report it (payload status=%s); exit=%d\n",
+			tools.WebSearchStatusUnparsable, webPluginExitUnparsable)
+		os.Exit(webPluginExitUnparsable)
+	}
+	if tools.TruncatedStatus(out) {
+		// The search RAN and the source answered; the output budget dropped whole
+		// results. Exit 0 because the payload is usable and complete as rendered —
+		// the loss is stated INSIDE it (truncated/full_count/count/message), which
+		// is exactly where a scripted caller reads it. A non-zero status here
+		// would say "failure" about a successful search.
+		fmt.Fprintf(os.Stderr, "gopi web search: results were capped by the output budget — see truncated/full_count/count in the JSON above; exit=0\n")
+	}
 	if tools.UnavailableStatus(out) {
 		// The payload carries the reason (its `message`); stderr carries the
 		// contract, so a caller reading only one stream still learns that the
 		// tool did not run.
 		fmt.Fprintf(os.Stderr, "gopi web search: the tool did not run (payload status=%s) — see the message in the JSON above; exit=%d\n",
 			tools.WebSearchStatusUnavailable, webPluginExitUnavailable)
+		os.Exit(webPluginExitUnavailable)
+	}
+	if tools.BlockedStatus(out) {
+		// A walled source is NOT "no results" (Rule 15: never let one sentence
+		// stand for two different facts). It exits non-zero for the same reason
+		// unavailable does: a scripted caller must be able to tell "searched and
+		// found nothing" from "never got to read the source" without parsing
+		// prose — the payload's own message names the wall.
+		fmt.Fprintf(os.Stderr, "gopi web search: the source was blocked by an anti-bot wall, NOT empty (payload status=%s) — see the message in the JSON above; exit=%d\n",
+			tools.WebSearchStatusBlocked, webPluginExitUnavailable)
 		os.Exit(webPluginExitUnavailable)
 	}
 }

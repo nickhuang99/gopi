@@ -998,7 +998,7 @@ func mergeBuildGateRunCapped(dir string, spec mergeBuildGateSpec, goCache, share
 	cmd.Env = mergeBuildGateEnv(goCache, sharedModCache)
 	// Process-group isolation: a hung build is killed together with its
 	// children at the deadline (the runBuild pattern in rebuild.go).
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = childGroupSysProcAttr()
 	// and the pipes are abandoned at the deadline too: killing the leader is
 	// not enough when a GRANDCHILD holds the (pipe) descriptors — measured, a
 	// `sh -c 'sleep 30'` under a 1s budget made Wait block the full 30s, and

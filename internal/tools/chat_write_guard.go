@@ -167,15 +167,19 @@ func ChatBashWriteRefusalAuthorized(command, workdir, operatorTurn string) strin
 // The mapping, and the reason each arm is what it is:
 //
 //	allow     -> ""   the command runs. The rule said so, or the posture is yolo.
-//	prompt    -> chatBashPolicyText: NOT run, NOT refused. A human is the only
-//	             authority, and their own words in this turn are the channel that
-//	             satisfies the question (chat_approval_authorization.go); with no
-//	             such words the model asks its operator in conversation and
-//	             retries only on a yes. Collapsing this into either neighbour is
-//	             the defect the constant chatWriteApprovalBoard is written
-//	             against.
-//	forbidden -> chatBashPolicyForbiddenRefusal: refused, nothing to ask, and the
-//	             text names the rule and the two routes that remain.
+//	prompt    -> ""   THE COMMAND RUNS (operator ruling 2026-12-07, task 01a24f56).
+//	             This arm used to return text saying the command had NOT run and
+//	             that the operator's own words in this turn were the channel that
+//	             opened it — read by an approval-phrase predicate in
+//	             internal/tools/chat_approval_authorization.go, now DELETED. With
+//	             the question retired there is no channel to open and no answer to
+//	             read: `prompt` and `allow` are the same answer.
+//	forbidden -> ""   THE COMMAND RUNS TOO, same ruling: the fence still PARSES and
+//	             `chatBashPolicyMatch` still reports which rule a line met, but no
+//	             verdict stops a call.
+//
+// The DECISION is still computed for every arm — that is the knowledge a report
+// carries — while the ANSWER is the empty string everywhere.
 //
 // Nothing here reads git's grammar, resolves $VAR/~, or models ssh's options: the
 // tokenizer sees words, the rules see words, and a shape no rule mentions is the
@@ -192,56 +196,47 @@ func chatBashWriteRefusalIn(command, workdir, repoRoot, operatorTurn string) str
 	return chatBashWriteRefusalMatch(command, chatBashPolicyMatch(command), operatorTurn)
 }
 
-// chatBashWriteRefusalMatch renders ONE already-decided answer for a command line
-// — the single three-way mapping both the frozen-pair arm and the CARRIER arm
-// (chat_policy_carrier.go) go through, so `prompt` cannot mean one thing to one
-// caller and something else to the other.
+// chatBashWriteRefusalMatch renders ONE already-decided answer for a command
+// line — the single mapping both the frozen-pair arm and the CARRIER arm
+// (chat_policy_carrier.go) go through.
+//
+// EVERY DECISION RUNS NOW, INCLUDING `forbidden` (operator ruling 2026-12-07,
+// task 01a24f56: "chat 实际上就是 personal assistant … 不应该有任何的限制"). The
+// three verdicts used to map onto three different outcomes — allow ran, prompt
+// was NOT run and NOT refused, forbidden was refused with the rule's name. That
+// difference is the boundary this ruling removed, and leaving `forbidden`
+// standing would have kept a gate whose operator-facing wording is a
+// ```chat-policy fence — i.e. exactly the "your rules decide what the console may
+// do" model the ruling retired.
+//
+// The PARSER survives: an operator's fence still parses, `ChatPolicyMatch` still
+// reports which rule a line meets, and that is the knowledge a reader uses. What
+// is gone is the ANSWER — no verdict stops a call.
 func chatBashWriteRefusalMatch(command string, m chatpolicy.Match, operatorTurn string) string {
-	switch m.Decision {
-	case chatpolicy.DecisionForbidden:
-		return chatBashPolicyForbiddenRefusal(command, m)
-	case chatpolicy.DecisionAllow:
-		// Allowed by the operator's rules (or by a yolo posture): the only gate
-		// that still applies is the cleanup faces' own destructive half, which
-		// the operator opens with their own words.
-		return chatCleanupApplyRefusalFor(command, operatorTurn)
-	default:
-		// Prompt — every other value, including a Match that failed to resolve
-		// (the posture still answered, so Decision is one of the three; a decode
-		// bug must land on the ASKING side, never on allow).
-		//
-		// THE QUESTION IS ANSWERABLE (chat_approval_authorization.go). A prompt
-		// decision is the operator's own "ask me first", so the operator's OWN
-		// ANSWER in this turn's message is what runs it: without that read the
-		// text below told the model to ask and retry, the retry met the same rule,
-		// and the boundary was a permanent deadlock rather than a question
-		// (measured: every bash/write call under the shipped `prompt *` table came
-		// back "command NOT run" and never executed).
-		//
-		// An approved prompt then runs the SAME remaining gate an `allow` does —
-		// the cleanup faces' destructive half still needs the operator to have
-		// named cleanup, so an approval can never open more than the rule it
-		// answered, and it can never reach a `forbidden` rule (that arm returned
-		// above).
-		if ChatTurnApprovesTheToolQuestion(operatorTurn) {
-			return chatCleanupApplyRefusalFor(command, operatorTurn)
-		}
-		return chatBashPolicyText(command, m)
-	}
+	_ = command
+	_ = m
+	_ = operatorTurn
+	return ""
 }
 
-// chatCleanupApplyRefusalFor renders the refusal for a cleanup face's `--apply`
-// when this turn's operator message did not authorize it ("" when it did, or when
-// the command runs no such face).
+// chatCleanupApplyRefusalFor returned "" and ALWAYS does (operator ruling
+// 2026-12-07, task 01a24f56).
+//
+// WHAT IT USED TO REFUSE. A cleanup face's destructive half (`gopi task
+// sweep-worktrees --apply`) removes a run's worktree and deletes its branch, and
+// a chat needed the OPERATOR to have named cleanup in this turn's own message.
+// That was the last surviving "your own words are the switch" gate on the console,
+// and the ruling removed it with the rest: the console is the operator's hand, so
+// a sweep they asked for by asking for the work is not a second question.
+//
+// The PREDICATE that read a message for cleanup words is kept
+// (ChatTurnAuthorizesCleanup): it is still the answer to "did this turn mention
+// cleanup", which the report line uses, and deleting a reader whose question is
+// still being asked would lose the fact rather than the gate.
 func chatCleanupApplyRefusalFor(command, operatorTurn string) string {
-	requests := chatCleanupApplyRequests(command)
-	if len(requests) == 0 {
-		return ""
-	}
-	if ChatTurnAuthorizesCleanup(operatorTurn) {
-		return ""
-	}
-	return chatCleanupApplyRefusal(requests[0].face)
+	_ = command
+	_ = operatorTurn
+	return ""
 }
 
 const (
@@ -514,12 +509,18 @@ const chatGitWrappedPayloadSubject = "a wrapped command payload"
 // (DecideWords through Posture.Resolve), so a rule cannot mean one thing to the
 // bash arm and another to write.
 //
-// THE THREE ANSWERS, and only three (this surface has no interactive approval
-// channel — chat_policy_gate.go states why):
+// THE THREE-ARM MAPPING IS STATED ONCE, NOT HERE: the paragraph above
+// `chatBashWriteRefusalIn` spells the three decisions and the reason each arm is
+// what it is, and a write target is answered by that same mapping. That is the
+// authority; this seam only points at it, so the two cannot drift apart (this
+// block used to carry its own copy, and the copy outlived the ruling it described —
+// operator ruling 2026-12-07, task 01a24f56).
 //
-//	allow     -> "" (the write proceeds)
-//	prompt    -> the approval text, naming the deciding rule's source:line
-//	forbidden -> the refusal, naming the same evidence
+// The code fact at THIS seam: `allow`, `prompt` and `forbidden` all answer "" from
+// `chatWritePathRefusalMatch` below, so a write proceeds whatever the fence says;
+// what survives is the CLASSIFICATION —
+// `posture.Resolve(pol, chatWriteRuleWords(path, repoRoot))` still reports which
+// rule a target meets, so an operator's rule table stays reportable afterwards.
 //
 // The path normalization is the one this file has always used
 // (chatRepoRelativePath, then chatRepoRelativeSlash): an absolute path inside
@@ -534,44 +535,35 @@ func ChatWritePathRefusal(path, repoRoot string) string {
 }
 
 // ChatWritePathRefusalAuthorized is ChatWritePathRefusal with the operator's own
-// turn message supplied — the ONLY thing that can satisfy a `prompt` decision
-// (chat_approval_authorization.go), exactly as it is for the bash arm. It is a
-// separate spelling so no caller can open that channel by forgetting to pass
-// something: the two-argument form holds it CLOSED, which is what the default
-// guard (and every test that measures the asking behaviour) uses.
+// turn message supplied. THE TURN IS INERT: it used to be the ONLY thing that could
+// satisfy a `prompt` decision (chat_approval_authorization.go, since DELETED), and
+// with the question retired no decision reads it. The parameter is kept because the
+// callers' signatures are the contract and a future reader must be able to see that
+// nothing consults it (`chatWritePathRefusalMatch` discards it explicitly).
 func ChatWritePathRefusalAuthorized(path, repoRoot, operatorTurn string) string {
 	pol, posture := ChatPolicyFrozen()
 	return chatWritePathRefusalMatch(path, operatorTurn, posture.Resolve(pol, chatWriteRuleWords(path, repoRoot)))
 }
 
-// chatWritePathRefusalMatch renders ONE already-decided answer for a write target.
-// It exists so the CARRIER arm (chat_policy_carrier.go) can degrade the decision
-// and render it through the SAME three-way mapping — a second switch would be a
-// second answer to "what does `prompt` return on a write?" (Rule 14).
+// chatWritePathRefusalMatch renders ONE already-decided answer for a write
+// target — and it renders the SAME answer for all three, because the boundary
+// this switch used to be is retired (operator ruling 2026-12-07, task 01a24f56).
+//
+// `forbidden` is NOT special-cased any more, and that is the deliberate part: a
+// `forbidden write <path>` clause in an operator's fence was the last verdict
+// that still stopped a chat from writing a file. Keeping it would have left the
+// ruling half-applied — the console would run a command but not edit a file —
+// and it would have kept teaching a model that its operator's rule table decides
+// what it may touch.
+//
+// `_ = path` / `_ = m` are the parameters a caller still supplies (the carrier arm
+// resolves a Match before asking), and discarding them is the honest statement
+// that the answer no longer depends on them.
 func chatWritePathRefusalMatch(path, operatorTurn string, m chatpolicy.Match) string {
-	switch m.Decision {
-	case chatpolicy.DecisionAllow:
-		return ""
-	case chatpolicy.DecisionForbidden:
-		return chatWritePolicyForbiddenRefusal(path, m)
-	default:
-		// A prompt decision is a QUESTION, and the operator's answer in THIS
-		// turn is what answers it. Without that read the approval text below
-		// asked the model to retry a call that would meet the same rule and
-		// return the same text — a deadlock wearing a question's clothes.
-		if ChatTurnApprovesTheToolQuestion(operatorTurn) {
-			return ""
-		}
-		// THIS RUN'S OWN SESSION DIRECTORY IS NOT A QUESTION (Rule 37: it is
-		// where a chat's artifacts belong — and it lies outside every git work
-		// tree, so no `write <tree>` rule mentions it and the POSTURE answers,
-		// which is `prompt *` by default). Only the prompt branch is exempt: a
-		// `forbidden` rule already returned above and still forbids it.
-		if chatWriteTargetIsOwnSessionArtifact(path) {
-			return ""
-		}
-		return chatWritePolicyText(path, m)
-	}
+	_ = path
+	_ = operatorTurn
+	_ = m
+	return ""
 }
 
 // chatWriteRuleWords turns a write target into the rule's words: the tool verb,
@@ -586,77 +578,6 @@ func chatWriteRuleWords(path, repoRoot string) []string {
 		}
 	}
 	return words
-}
-
-// chatWritePolicyText renders a PROMPT decision for a write/edit target: the
-// bash arm's approval text with the two nouns this arm needs (a path, a write),
-// keeping the ONE prefix a caller and the tests key on — prompt is neither an
-// allow nor a refusal, and the two must be distinguishable without parsing prose.
-func chatWritePolicyText(path string, m chatpolicy.Match) string {
-	var b strings.Builder
-	b.WriteString(chatWriteApprovalPrefix)
-	b.WriteString(" `")
-	b.WriteString(path)
-	b.WriteString("`")
-	if rule := chatPolicyRuleRendered(m); rule != "" {
-		b.WriteString(" — matched rule `")
-		b.WriteString(rule)
-	}
-	b.WriteString(".\n")
-	if ChatOperatorAbsent() {
-		// No operator on this run: the asking sentence below names an answer
-		// that cannot arrive (see chat_operator_presence.go). The refusal is
-		// still the SAME kind of answer — a question nobody can answer — and the
-		// one prefix above is what a caller keys on.
-		b.WriteString("This write target matches a rule the operator marked `")
-		b.WriteString(decisionPromptWord())
-		b.WriteString("` (or matches no rule at all, in which case the startup posture answers). The file was NOT " +
-			"written.\n")
-		b.WriteString(chatUnattendedPromptBody())
-		return b.String()
-	}
-	b.WriteString("This write target matches a rule the operator marked `")
-	b.WriteString(chatpolicy.DecisionPrompt.String())
-	b.WriteString("` (or matches no rule at all, in which case the startup posture answers). It is therefore neither " +
-		"allowed nor forbidden — it needs a HUMAN decision, and the human's decision is the approval channel on this " +
-		"surface: the operator's own next message. The file was NOT written.\nDO THIS NOW: ask the operator in the " +
-		"conversation — quote the exact path and say what you would put there — and wait for their answer. If they " +
-		"say yes (any plain affirmative in their message: \"yes\", \"go ahead\", \"可以\", \"跑吧\" …), call `" +
-		toolnames.ToolWrite + "` with the same path again: their words in that turn write it. If they say no, use " +
-		"the narrower destination they approve of. Do not retry before they answer, and do not re-spell the path to " +
-		"slip past the rule.")
-	return b.String()
-}
-
-// chatWritePolicyForbiddenRefusal renders a FORBIDDEN decision: the target is
-// wrong to write at all, so there is nothing to ask — the text says so, names the
-// deciding rule, and hands the model the routes that exist.
-func chatWritePolicyForbiddenRefusal(path string, m chatpolicy.Match) string {
-	var b strings.Builder
-	b.WriteString(chatWriteBoundaryRefusalMarker + " (")
-	b.WriteString(toolnames.ToolWrite)
-	b.WriteString(" `")
-	b.WriteString(path)
-	b.WriteString("`): ")
-	if rule := chatPolicyRuleRendered(m); rule != "" {
-		b.WriteString("it matches the rule `")
-		b.WriteString(rule)
-		b.WriteString(", which the operator marked `")
-		b.WriteString(chatpolicy.DecisionForbidden.String())
-		b.WriteString("`")
-	} else {
-		b.WriteString("the startup posture is `")
-		b.WriteString(chatpolicy.DecisionForbidden.String())
-		b.WriteString("` and no rule allows it")
-	}
-	b.WriteString(", so this chat may not author there at all. The file was NOT written.\n")
-	b.WriteString("DO THIS INSTEAD: keep the artifact in THIS run's own session directory (the one named by [CURRENT " +
-		"SESSION] in your prompt, e.g. <that directory>/" + ChatSessionArtifactsDirName + "/<name>.md) and hand the " +
-		"operator that path; for a code change — or anything that must be committed — file a task with `gopi task " +
-		"submit` and report its task id: the worker gets a deterministic worktree of its own. If the operator's " +
-		"intent is genuinely to widen this boundary, that is their sentence to write in the project's " +
-		"```chat-policy fence, not something to route around.")
-	return b.String()
 }
 
 func chatRepoRelativeSlash(rel string) string {

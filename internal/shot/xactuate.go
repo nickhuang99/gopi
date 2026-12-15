@@ -292,6 +292,14 @@ func (a *XActuator) Click(button int) error {
 func (a *XActuator) TypeText(text string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	// Resolve who RECEIVES these keys BEFORE injecting one. With no recipient
+	// (focus None, or PointerRoot with the pointer on the root background) XTEST
+	// would inject into nothing and this call would return nil anyway — the
+	// measured false success this gate removes (keyrecipient.go). A resolved
+	// recipient changes nothing else: the injected bytes are identical.
+	if _, err := a.keyRecipientLocked(); err != nil {
+		return err
+	}
 	for _, r := range text {
 		keysym, shift, err := keysymForRune(r)
 		if err != nil {
@@ -312,6 +320,11 @@ func (a *XActuator) TypeText(text string) error {
 func (a *XActuator) Key(name string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	// Same recipient gate as TypeText (keyrecipient.go): a named key injected
+	// where no window can receive it is the same false success.
+	if _, err := a.keyRecipientLocked(); err != nil {
+		return err
+	}
 	keysym, shift, err := keysymForName(name)
 	if err != nil {
 		return err

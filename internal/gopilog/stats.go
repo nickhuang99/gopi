@@ -393,7 +393,7 @@ func BuildStatsFromRounds(rounds []HTTPRound) *SessionStats {
 	prev := -1
 	for i := range rounds {
 		r := &rounds[i]
-		rawBytes += int64(len(r.RequestRaw))
+		rawBytes += int64(r.RequestBodyBytes)
 		rs := RoundStat{
 			Number:           r.Number,
 			Probe:            r.Annotation != "",
@@ -410,7 +410,7 @@ func BuildStatsFromRounds(rounds []HTTPRound) *SessionStats {
 		// and its reassembled text/thinking characters. Captured HERE —
 		// RequestRaw / Request are released below, and stats never needs
 		// them again.
-		rs.ReqBytes = len(r.RequestRaw)
+		rs.ReqBytes = r.RequestBodyBytes
 		rs.RespBytes = r.Response.Bytes
 		rs.RespKind = r.Response.Kind
 		if rs.RespKind == "" {
@@ -418,9 +418,10 @@ func BuildStatsFromRounds(rounds []HTTPRound) *SessionStats {
 		}
 		rs.TextChars = r.Response.TextChars
 		rs.ThinkingChars = r.Response.ThinkingChars
-		if r.Request != nil {
-			rs.Messages = len(r.Request.Messages)
-		}
+		// The message count is a field of its own, filled at EVERY scan detail (a
+		// body is opened for its count, never kept for it), so this table reports the
+		// same number for a digest round as for a fully materialised one.
+		rs.Messages = r.MessageCount
 		// Anthropic reports the UNCACHED input in input_tokens and the cached
 		// part separately; the round's prompt total is their sum (verified to
 		// equal the session JSONL request event's prompt_tokens on real logs).
@@ -429,8 +430,10 @@ func BuildStatsFromRounds(rounds []HTTPRound) *SessionStats {
 			rs.CacheHit = r.Response.CacheRead
 			rs.CacheMiss = r.Response.InputTokens
 		}
-		if st.Model == "" && r.Request != nil {
-			st.Model = r.Request.Model
+		// RequestModel is filled at every scan detail, so the model this table reports
+		// does not depend on whether the caller materialised bodies.
+		if st.Model == "" && r.RequestModel != "" {
+			st.Model = r.RequestModel
 		}
 		r.RequestRaw = nil
 		r.Request = nil

@@ -53,8 +53,10 @@ const (
 	JobRunning JobStatus = "running"
 	// JobExited: the process finished on its own (exit code recorded).
 	JobExited JobStatus = "exited"
-	// JobKilled: the process was terminated by the job kill action (or died
-	// by signal).
+	// JobKilled: the process was terminated by a signal. TWO different things
+	// produce this status, and they are told apart by Job.killRequested, never
+	// by this value (row 01a25080): the JobKill tool action, and an OUTSIDE
+	// signal (OOM killer, a peer's `kill`).
 	JobKilled JobStatus = "killed"
 )
 
@@ -79,14 +81,35 @@ type Job struct {
 	Marker string
 	proc   *os.Process
 	done   chan struct{} // closed by the reaper when the process is reaped
+	// killRequested records that THIS process's JobKill action asked for the
+	// job's death, and it is the ONE fact that separates the two meanings
+	// Status=JobKilled has always carried (row 01a25080):
+	//
+	//   - true — the JobKill tool action ended the job. That call is
+	//     SYNCHRONOUS: it returns the final state to the caller, so a notice
+	//     would tell the caller what it already knows.
+	//   - false — something OUTSIDE this run ended it: the OOM killer, a peer
+	//     operator's `kill`, a signal from a watchdog. Nobody synchronous ever
+	//     learns the outcome, and the caller is typically a chat parked on an
+	//     idle select that will never wake again without the notice.
+	//
+	// Judging by Status alone cannot tell those apart — that is the defect this
+	// field exists for. Written under theJobs.mu before the signal is sent, and
+	// read by the reaper under the same lock, so the verdict is never torn.
+	killRequested bool
 }
 
 // JobNotice is a completion notification produced by the reaper when a job
-// reaches a terminal state on its own (P0-3, dsh onJobDone —
+// reaches a terminal state the CALLER did not ask for (P0-3, dsh onJobDone —
 // packages/jobs/tool-jobs/src/index.ts:279-300: the harness injects a user
 // notice into the conversation so the model NEVER busy-polls a job).
-// Killed jobs produce no notice: the kill action is synchronous and the model
-// already knows the outcome.
+//
+// The notice's criterion is `Job.killRequested`, NOT the Status value (row
+// 01a25080). A job the JobKill ACTION ended produces no notice — that call is
+// synchronous and hands the model the outcome. A job an OUTSIDE signal ended
+// (the OOM killer, a peer's `kill`) DOES produce one, because nothing else
+// would ever tell the caller: it is typically a chat parked on an idle select,
+// and an unannounced death there hangs the session forever.
 type JobNotice struct {
 	JobID    string
 	Command  string
@@ -139,7 +162,6 @@ func JobStart(command string) (string, error) {
 		return "", fmt.Errorf("job start: cannot create stderr file: %w", err)
 	}
 
-	cmd := exec.Command("bash", "-c", scratch.ChildLimitPreamble()+command)
 	// The job's own id is minted BEFORE the spawn: the lineage marker below is
 	// derived from it, so the id may not be created after the child exists.
 	jobID := fmt.Sprintf("job-%d", theJobs.next.Add(1))
@@ -156,11 +178,21 @@ func JobStart(command string) (string, error) {
 	// the purposes of a kill — the marker names THIS job and nothing else.
 	marker := jobKillMarkerFor(jobID)
 	env = append(stripEnvName(env, jobDescendantMarkerEnv), jobDescendantMarkerEnv+"="+marker)
+	// THE PARENT-DEATH BINDING (row 01a24850): the job's body is the watcher
+	// followed by the command, and the watcher carries this gopi process's own
+	// identity so it can tell when that process is gone. Without it a job outlived
+	// its LAUNCHER — measured: still forking 35 days later, in a deleted cwd, with
+	// nothing on the host able to collect it.
+	body, watchNote := jobParentWatchBody(command, marker)
+	if watchNote != "" {
+		taskNotifyLog("job start: %s", watchNote)
+	}
+	cmd := exec.Command("bash", "-c", scratch.ChildLimitPreamble()+body)
 	cmd.Env = env
 	// Own session (new session id, own process group): immune to the bash
 	// tool's group-kill on timeout. The job is the session leader, so JobKill
 	// can signal the whole group (children included) with a negative pid.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.SysProcAttr = childSessionSysProcAttr()
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.Stdin = nil // /dev/null
@@ -204,7 +236,7 @@ func JobStart(command string) (string, error) {
 			job.ExitCode = exitErr.ExitCode()
 			// Signal death (e.g. a JobKill) reads as "killed", any other
 			// non-zero exit as "exited" with its code.
-			if st, ok := exitErr.Sys().(syscall.WaitStatus); ok && st.Signaled() {
+			if exitWasSignalled(err) {
 				job.Status = JobKilled
 			} else {
 				job.Status = JobExited
@@ -213,9 +245,15 @@ func JobStart(command string) (string, error) {
 			job.ExitCode = -1
 			job.Status = JobKilled
 		}
-		// P0-3: completion notice for naturally-exited jobs only (the kill
-		// action is synchronous — the caller already knows the outcome).
-		if job.Status == JobExited {
+		// P0-3: a completion notice for every terminal state the caller did NOT
+		// ask for. The criterion is `killRequested`, never the Status value
+		// (row 01a25080): Status=JobKilled carries TWO meanings — "the JobKill
+		// action ended it" (synchronous, the caller already knows) and "some
+		// outside signal ended it" (OOM killer, a peer's `kill`) — and only the
+		// first may stay silent. A job killed from outside is exactly the case
+		// the notice exists for: the caller is a chat parked on an idle select,
+		// and with no notice it never wakes.
+		if job.Status == JobExited || !job.killRequested {
 			theJobs.notices = append(theJobs.notices, JobNotice{
 				JobID:    job.ID,
 				Command:  job.Command,
@@ -308,6 +346,15 @@ func JobKill(jobID string) (string, error) {
 
 	theJobs.mu.Lock()
 	status := job.Status
+	if status == JobRunning {
+		// The caller is ABOUT to ask for this job's death, so the reaper must
+		// stay silent when it observes the death: this call returns the final
+		// state to a SYNCHRONOUS caller, and a notice would repeat what it
+		// already has. Set under the same lock the reaper reads it under, and
+		// BEFORE the signal below, because the reaper may reap the instant the
+		// signal lands (row 01a25080).
+		job.killRequested = true
+	}
 	theJobs.mu.Unlock()
 	if status != JobRunning {
 		return fmt.Sprintf("job %s already %s (code=%d) — nothing to kill",

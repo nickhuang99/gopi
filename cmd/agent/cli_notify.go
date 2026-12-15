@@ -402,9 +402,9 @@ the records your filters excluded.
 
 EXAMPLES (each one is a command line you can type as written):
 
-  gopi notify events --sink /home/user/.gopi/notify/task-events.jsonl --limit 5
+  gopi notify events --sink ~/.gopi/notify/task-events.jsonl --limit 5
   gopi notify events --task <ID> --json
-  gopi notify events --cursor /home/user/.gopi/notify/cursor --follow
+  gopi notify events --cursor ~/.gopi/notify/cursor --follow
 
 EXIT STATUS: 0 read, including "nothing new"; 1 the read failed or no sink
 could be resolved. An unreadable sink is an ERROR, never an empty success.
@@ -451,7 +451,7 @@ authoritative count; this report is what a stream-only consumer can prove.
 
 EXAMPLES (each one is a command line you can type as written):
 
-  gopi notify failed --sink /home/user/.gopi/notify/task-events.jsonl
+  gopi notify failed --sink ~/.gopi/notify/task-events.jsonl
   gopi notify failed --since 2h --json
   gopi notify failed --limit 0
 
@@ -483,7 +483,7 @@ answers which file, not what is in it. Read the stream with gopi notify events.
 EXAMPLES (each one is a command line you can type as written):
 
   gopi notify sink
-  gopi notify sink --sink /home/user/.gopi/notify/task-events.jsonl
+  gopi notify sink --sink ~/.gopi/notify/task-events.jsonl
 
 EXIT STATUS: always 0 — "(none)" is a legitimate ANSWER to this question, not a
 failed read. The refusal line is content, not an error status. A caller that

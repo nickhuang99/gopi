@@ -54,7 +54,23 @@ import (
 // and a test pins that this default satisfies it — a malformed default is the
 // one failure nobody would notice until a release.
 //
-// CURRENT VALUE — why v0.5.0 (MINOR bump, 2026-11-22): the CHAT CONSOLE became
+// CURRENT VALUE — why v0.5.4 (PATCH bump, 2026-12-01): no behaviour changed.
+// This bump carries the milestone date forward to the day this revision was
+// declared; the operator asked why `gopi version` still read 2026-11-22 on a
+// binary 228 commits past v0.5.0, and the answer is that milestone is a
+// hand-written declaration moved only by a release (internal/version/self.go's
+// MilestoneDate contract). A PATCH bump is the smallest release that moves that
+// declaration without claiming any feature change.
+//
+// THE NUMBER IS v0.5.4, NOT v0.5.1: the private trunk and the public export
+// share one version line, and the public repo had already released v0.5.1,
+// v0.5.2 and v0.5.3. Taking v0.5.1 on the trunk would have put two different
+// programs under one version string and erased the "how far past the release"
+// suffix from `git describe`. Always check `git tag` on /home/user/work/github/gopi
+// BEFORE bumping. The v0.5.0 entry below is kept verbatim as the last
+// substantive release.
+//
+// PREVIOUS — why v0.5.0 (MINOR bump, 2026-11-22): the CHAT CONSOLE became
 // a diagnosable surface. v0.4.0 was about tools and tables; this one is about
 // the operator's own window onto a running process, and every change below is
 // something a person types or reads on that window.
@@ -145,7 +161,7 @@ import (
 // task's GROUND (a row carries the workspace as its ground, not a derived
 // worktree name) and that row is driven through a dev_repo switch plus a
 // pull/build/push loop.
-const DefaultVersion = "v0.5.0"
+const DefaultVersion = "v0.5.4"
 
 // MilestoneDate is WHEN THIS VERSION WAS DECLARED — the calendar fact of the
 // milestone, not the date of whichever commit happened to carry this file.
@@ -169,19 +185,46 @@ const DefaultVersion = "v0.5.0"
 // FORMAT: RFC3339 in UTC, e.g. "2026-10-25T06:20:00Z". A test pins the shape
 // (versionMilestoneShape), because a malformed date is the one failure nobody
 // notices until a release page renders garbage.
-const MilestoneDate = "2026-11-22T05:24:00+08:00"
+const MilestoneDate = "2026-12-01T14:47:00+08:00"
 
 // Version is the version this binary reports. It is a VARIABLE, not a
-// constant, for exactly one reason: a release build may stamp an artifact
-// that is not the tree's default with
+// constant, because the value is stamped by the linker:
 //
 //	go build -ldflags "-X github.com/nickhuang99/gopi/internal/version.Version=v1.2.3"
 //
-// and only a variable can be set by the linker. The compile-time default is
-// DefaultVersion, so a build with NO ldflags — the documented build (Rule 12,
-// `CGO_ENABLED=0 go build -o bin/gopi ./cmd/agent/`) — still carries a
-// well-formed, hard-coded version.
+// and only a variable can be set that way.
+//
+// WHO STAMPS IT, AND WHICH VALUE (epic 01a20a34, measured 2026-11-24).
+// `make build` derives it from the tree — `git describe --tags --always
+// --dirty`, verbatim — so a self-built binary answers the string a reader gets
+// from that same command. It did NOT before, and that is the defect this
+// variable's comment used to hide: the documented build passed no ldflags at
+// all, so a fresh clone's `make build && ./bin/gopi --version` printed the
+// COMPILE-TIME DEFAULT (v0.5.0) while the same tree's `git describe` answered
+// v0.5.0-23-g629241a2b-dirty — 23 commits of drift, invisible in the artifact,
+// because only CI stamped anything. DefaultVersion is therefore now only what a
+// build with NO git reports: a tarball extract, or a plain `go build` typed by
+// hand.
+//
+// (The report that opened this work described the tree as v0.5.3 with three
+// CI-minted tags behind it. MEASURED FALSE here — `git tag --list 'v*'` answers
+// v0.5.0 alone, and no remote carries the others. The measurement above is what
+// this change rests on.)
+//
+// The concrete stamp is not a release name a human decided; it is a
+// DESCRIPTION of the checkout (`v0.5.0-23-g629241a2b-dirty` — the release it
+// descends from, commits since, the abbreviated commit, and whether tracked
+// files were modified). A release build stamps a release name the same way;
+// nothing here assumes which.
 var Version = DefaultVersion
+
+// VersionLdflagPath is the `-X` operand that sets Version — the same
+// importpath/name pairing RevisionLdflagPath provides, and for the same reason:
+// the linker validates NEITHER half, so a misspelt operand stamps nothing at
+// exit 0 with empty stderr. One spelling, shared by the Makefile literal (which
+// cannot import Go) through the gate internal/standards/
+// version_ldflags_gate_test.go runs over both sides (Rules 1b/13/14).
+const VersionLdflagPath = buildidentity.VersionLdflagPath
 
 // Revision is the revision THIS BINARY was told it was built from — named by
 // the BUILD RECIPE and set by the linker (a `-X` operand, never computed at run
@@ -260,7 +303,21 @@ const (
 // three dot-separated numeric fields, and an optional pre-release/build tail
 // ("-rc1", "-dirty.2"). It is a named constant (Rule 1b) because the
 // validator and the doc that promises the format must not drift.
-const versionShape = `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`
+//
+// WHY THE TAIL ADMITS `-` (epic 01a20a34, measured): the version is no longer
+// only the hand-written constant. `make build` derives it with
+//
+//	git describe --tags --always --dirty      ⇒ v0.5.0-23-g629241a2b
+//
+// and stamps it through `-X …version.Version=`, so the string this validator
+// meets on a self-built binary carries a SECOND hyphen (the `<N>-g<sha>` tail of
+// a commit that is not itself a tag). A shape without `-` in its tail class
+// rejected the very value the recipe derives — the binary would print a top line
+// that `cmd/agent`'s own `Validate(top)` call (version_identity_test.go) refuses.
+// Admitting `-` widens the LEGAL SET and narrows nothing: the three numeric
+// fields after the leading `v` are still required, and the tail is still
+// non-empty and free of whitespace/slashes.
+const versionShape = `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
 
 // versionShapeRe is versionShape compiled once — Validate runs in a test and
 // must not pay a compile per call.

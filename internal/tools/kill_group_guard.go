@@ -37,12 +37,12 @@ func killGroupStillTheChilds(pid, pgid int) bool {
 	if pid <= 0 || pgid <= 0 {
 		return false
 	}
-	if now, err := syscall.Getpgid(pid); err != nil || now != pgid {
+	if now, err := processGroupID(pid); err != nil || now != pgid {
 		return false
 	}
 	// The pid behind the number must still be our child, not a recycled stranger
 	// that happens to lead a group of its own.
-	return syscall.Kill(pid, 0) == nil
+	return probeProcess(pid) == nil
 }
 
 // signalProcessGroup sends sig to the group `pgid` ONLY when that group is
@@ -54,9 +54,9 @@ func killGroupStillTheChilds(pid, pgid int) bool {
 // to reach processes that no longer exist.
 func signalProcessGroup(pid, pgid int, sig syscall.Signal) (group bool, err error) {
 	if killGroupStillTheChilds(pid, pgid) {
-		return true, syscall.Kill(-pgid, sig)
+		return true, killGroup(pgid, sig)
 	}
 	//stylegate:ignore best-effort direct kill of the child we started; ESRCH (already gone) is expected
-	_ = syscall.Kill(pid, sig)
+	_ = killPID(pid, sig)
 	return false, nil
 }

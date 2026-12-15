@@ -69,6 +69,19 @@ from what this checkout would build, run ` + "`gopi version --drift`" + ` in a s
 // standard: every command answers -h/--help/help) and refuses anything else BY
 // NAME rather than silently ignoring it (Rule 15) — a typo that printed the
 // report anyway would teach a reader that arguments are inert here.
+//
+// THE DRIFT SENTENCE (row 01a22529): between the artifact's own report and the
+// caller, this command asks whether the file at this process's path is still
+// the file this process is EXECUTING (internal/tools/image_inode.go, device+
+// inode — never a timestamp), and appends ONE sentence when it is not. That is
+// the whole point of putting it here: `/version` is the command a person types
+// to ask "am I running the build with the fix I just landed?", and until this
+// the honest answer was "this binary is vX" — a true statement about an
+// artifact that `make build` may have replaced hours ago.
+//
+// The sentence is EMPTY when the artifact is unchanged, which is the property
+// that keeps the answer usable: /version is typed on healthy runs too, and a
+// check that always says something is a check nobody reads.
 func runSlashVersion(args []string, ctx CommandContext) (string, error) {
 	for _, a := range args {
 		switch a {
@@ -77,5 +90,15 @@ func runSlashVersion(args []string, ctx CommandContext) (string, error) {
 		}
 		return "", fmt.Errorf("/version takes no arguments: %q — usage is bare `/version`", a)
 	}
-	return versionReport(), nil
+	return chatVersionWithDrift(versionReport(), chatImageDriftNotice()), nil
+}
+
+// chatVersionWithDrift joins the artifact report and the drift sentence with
+// ONE blank line, and returns the report ALONE when there is no drift — so the
+// healthy answer's shape is exactly what it was before this check existed.
+func chatVersionWithDrift(report, drift string) string {
+	if drift == "" {
+		return report
+	}
+	return report + "\n\n" + drift
 }

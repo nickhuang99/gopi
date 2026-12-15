@@ -85,6 +85,7 @@ import (
 
 	"github.com/nickhuang99/gopi/internal/cliindex"
 	"github.com/nickhuang99/gopi/internal/gendoc"
+	"github.com/nickhuang99/gopi/internal/gitver"
 	"github.com/nickhuang99/gopi/internal/scratch"
 )
 
@@ -189,10 +190,17 @@ const (
 	// mergeAnchorGateMergeTreeVerb / mergeAnchorGateMergeTreeWriteFlag are
 	// git's own union-of-two-revisions command and the flag that makes it write
 	// the resulting tree (`git merge-tree --write-tree`) — how this lane reads
-	// the CONTENT of a merge result without touching an index, worktree or ref
-	// (Rule 1b: the spelling lives once, beside its reader).
-	mergeAnchorGateMergeTreeVerb      = "merge-tree"
-	mergeAnchorGateMergeTreeWriteFlag = "--write-tree"
+	// the CONTENT of a merge result without touching an index, worktree or ref.
+	//
+	// THE WORDS ARE internal/gitver'S (Rules 13/14). Three lanes spell this
+	// command — this gate, the union gate and the clone channel's delivery loop —
+	// and the flag is younger than the oldest git a peer may run, so a second
+	// spelling is a second chance for one lane to look at the same output and
+	// answer differently: the delivery loop used to call an old parser's refusal
+	// a CONTENT CONFLICT while this gate abstained honestly on the identical
+	// words (epic 01a233d3). The leaf package is where that spelling lives now.
+	mergeAnchorGateMergeTreeVerb      = gitver.MergeTreeVerb
+	mergeAnchorGateMergeTreeWriteFlag = gitver.WriteTreeFlag
 
 	// mergeAnchorGatePathSeparator splits one `git ls-tree -r` line into its
 	// metadata half and its path; mergeAnchorGateLsTreeFieldCount is how many
@@ -271,7 +279,7 @@ type mergeAnchorGateSuite struct {
 // EVERY ARM LEAVES A DURABLE RECORD (epic 01a144bfb, acceptance item 1). This
 // lane has one refusing arm and ~26 abstaining ones, and until 2026-10-16 the
 // only trace of ANY of them was a stderr line (`taskNotifyLog`), which no file
-// keeps: measured 2026-10-16 on nick-HP-Laptop, `~/.gopi/merger/` holds no log
+// keeps: measured 2026-10-16 on this host, `~/.gopi/merger/` holds no log
 // at all, so after four published-anchor drifts landed on master in one day the
 // question "which arm let this through, and why" had no instrument — the answer
 // existed only in a stream that had already scrolled away.
@@ -577,7 +585,7 @@ func mergeAnchorGateSuiteRun(dir string, packages []string, timeoutSec int, cach
 	// Process-group isolation + bounded pipes: the same two guards the build
 	// gate measured (a hung command is killed with its children at the deadline,
 	// and a grandchild holding the pipes cannot make Wait outlive the budget).
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = childGroupSysProcAttr()
 	cmd.WaitDelay = mergeBuildGateWaitDelay
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil && cmd.Process != nil {

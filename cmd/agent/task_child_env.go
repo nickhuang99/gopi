@@ -197,7 +197,7 @@ const (
 	// taskCwdSourceGround is the resolution outcome "the row's GROUND, resolved
 	// or created by this spawn" — the source label of the ordinary repo-aware
 	// run once the worker owns the ground.
-	taskCwdSourceGround = "row's own linked worktree (the worker created or reused it)"
+	taskCwdSourceGround = "row's own ground: a clone of its repository (the worker opened or reused it)"
 	// taskEnvStripFmt renders the strip record: WHICH execution-context names
 	// the spawning process carried, so an operator can tell "nothing leaked"
 	// from "nothing was checked".

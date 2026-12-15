@@ -41,6 +41,17 @@ const (
 	// costs nothing on a healthy run and turns an unreachable service into a
 	// REPORT instead of a hang.
 	finalBudget = 30 * time.Second
+	// finalBudgetAudioScale turns the audio's OWN length into the extra wait a
+	// long recording is owed, and it is the fix for the defect this constant
+	// measures. THE MEASUREMENT (2026-11-24, real service): the file endpoint
+	// consumes audio at roughly 4.8x real time, so a 110 s recording finishes
+	// inside the fixed budget above, while a 434 s one is still being processed
+	// when a FIXED 30 s deadline expires — the client then returned the text it
+	// had (539 of ~4500 characters) as though it were the transcript, and no
+	// frame ever carried the last-packet flag. The wait is therefore the fixed
+	// floor PLUS half the audio's own length, which is ~2x the observed need at
+	// every length measured and still bounded (434 s of audio ⇒ 247 s cap).
+	finalBudgetAudioScale = 2
 	// drainQuietReads is how many consecutive reads may time out, with the
 	// audio fully sent, before the run gives up on the final package. The
 	// service answers asynchronously, so "quiet" is a budget rather than a
@@ -56,6 +67,22 @@ const (
 
 // headerFieldBytes is the width of the two optional envelope fields.
 const headerFieldBytes = 4
+
+// completenessAudioToleranceMS is how much audio the service may leave
+// unreported on a run that IS complete: it reports `audio_info.duration` in
+// whole seconds as it consumes packets, so the very last packet's audio may not
+// be reflected in the final response. A gap larger than this is not rounding —
+// it is audio the service never recognised.
+const completenessAudioToleranceMS = 5000
+
+// finalBudgetFor is THE ONE place the wait for the last package becomes a
+// duration, so the file arm and any future caller agree about it (Rule 2).
+func finalBudgetFor(audioMS int) time.Duration {
+	if audioMS <= 0 {
+		return finalBudget
+	}
+	return finalBudget + time.Duration(audioMS)*time.Millisecond/finalBudgetAudioScale
+}
 
 // ── the request geometry the service is sent ───────────────────────────
 //
@@ -175,6 +202,11 @@ type Result struct {
 	// recorded when the socket ends, so a normal close is not reported as
 	// silence with no provenance.
 	closeReason string
+	// svcAudioMS is the service's own audio_info.duration — how much of the
+	// audio IT processed. A value below AudioMS is the service's statement that
+	// it dropped the rest, which is exactly what an incomplete transcript looks
+	// like from the inside (investigation field).
+	svcAudioMS int
 	// level is THIS CLIENT's own measurement of the audio it sent (audio_level.go),
 	// folded by whichever arm produced the result: Transcribe measures the decoded
 	// file once, Session folds each captured packet. It answers a question the four
@@ -364,9 +396,17 @@ type requestMeta struct {
 // object wrapping it (devdoc/doubao-asr-eval/minclient's raw transcript is the
 // evidence). A `payload_msg` field would therefore be a field nothing sends.
 type responseDoc struct {
-	Code   int            `json:"code"`
-	Error  string         `json:"error,omitempty"`
-	Result responseResult `json:"result"`
+	Code      int               `json:"code"`
+	Error     string            `json:"error,omitempty"`
+	Result    responseResult    `json:"result"`
+	AudioInfo responseAudioInfo `json:"audio_info"`
+}
+
+// responseAudioInfo is the service's own account of the audio it processed.
+type responseAudioInfo struct {
+	// Duration is how many milliseconds of audio the service consumed, as of
+	// this response.
+	Duration int `json:"duration"`
 }
 
 // responseResult is the `result` object of one response. It is a NAMED type
@@ -562,7 +602,7 @@ func Transcribe(ctx context.Context, opts Options) (*Result, error) {
 
 	// The final wait: read until the last package, the peer closes, or the
 	// budget runs out.
-	deadline := time.Now().Add(finalBudget)
+	deadline := time.Now().Add(finalBudgetFor(audioMS))
 	quiet := 0
 	for !res.last && quiet < drainQuietReads && time.Now().Before(deadline) {
 		select {
@@ -678,6 +718,9 @@ func (r *Result) fold(o responseObservation, start time.Time) {
 	if o.errMsg != "" {
 		r.errMsg = o.errMsg
 	}
+	if o.svcAudioMS > r.svcAudioMS {
+		r.svcAudioMS = o.svcAudioMS
+	}
 	if o.text != "" {
 		if r.FirstTextAt == 0 {
 			r.FirstTextAt = time.Since(start)
@@ -715,6 +758,8 @@ type responseObservation struct {
 	// definite is the service's "this utterance is closed" verdict, false
 	// whenever the response carried no segmentation.
 	definite bool
+	// svcAudioMS is the service's audio_info.duration, when it sent one.
+	svcAudioMS int
 }
 
 // observeResponse decodes the v3 envelope. It never fails loudly: an
@@ -781,6 +826,7 @@ func observeResponse(msg []byte) responseObservation {
 		o.definite = doc.Result.Utterances[n-1].Definite
 	}
 	o.text = doc.Result.Text
+	o.svcAudioMS = doc.AudioInfo.Duration
 	o.errMsg = doc.Error
 	return o
 }
@@ -790,6 +836,24 @@ func observeResponse(msg []byte) responseObservation {
 // explanation is a defect, not a result).
 func (r *Result) finish(reqID string) error {
 	if strings.TrimSpace(r.Text) != "" {
+		// A NON-EMPTY TRANSCRIPT IS NOT A COMPLETE ONE. Until this guard
+		// existed, any text at all was returned as the answer, so a run cut
+		// short (the fixed deadline above, a dropped socket, a service that
+		// stopped consuming) handed back a fifth of the recording with exit 0
+		// and no sentence saying so — the operator had to count characters
+		// against the truth to discover it (Rule 15). The service's own
+		// `audio_info.duration` is the one fact that separates the two: it says
+		// how much of the audio it actually consumed.
+		if finding := r.incompleteFinding(); finding != "" {
+			return &IncompleteTranscriptError{
+				Finding:   finding,
+				Chars:     len([]rune(r.Text)),
+				AudioMS:   r.AudioMS,
+				Processed: r.svcAudioMS,
+				LogID:     r.LogID,
+				ReqID:     reqID,
+			}
+		}
 		return nil
 	}
 	if r.errMsg != "" {
@@ -821,6 +885,58 @@ func (r *Result) finish(reqID string) error {
 	// finding travels as NoTranscriptError (see its comment).
 	return &NoTranscriptError{Finding: r.emptyTranscriptFinding(), Level: r.level, ReqID: reqID, LogID: r.LogID}
 }
+
+// incompleteFinding answers "is what arrived the WHOLE recording", in one
+// sentence, or "" when it is. It never guesses: it compares the audio this
+// client SENT against the audio the service says it consumed, and a run that
+// reports neither (a silent socket, a live session before any packet) is not
+// judged incomplete on that basis alone.
+func (r *Result) incompleteFinding() string {
+	if r.AudioMS <= 0 || r.svcAudioMS <= 0 {
+		return ""
+	}
+	if r.svcAudioMS+completenessAudioToleranceMS >= r.AudioMS {
+		return ""
+	}
+	return fmt.Sprintf(
+		"INCOMPLETE transcript: got %d chars for %s of audio, but the service consumed only %s of it — "+
+			"the rest was never recognised (logid %s)",
+		len([]rune(r.Text)),
+		secondsText(r.AudioMS), secondsText(r.svcAudioMS), r.LogID)
+}
+
+// secondsText renders a millisecond count the way every report on this surface
+// states audio lengths, so a message and a summary line read the same.
+func secondsText(ms int) string {
+	return fmt.Sprintf("%.1f s", float64(ms)/float64(milliPerSecond))
+}
+
+// IncompleteTranscriptError is a run that produced text for PART of the
+// recording. It is a failure rather than a result because a partial transcript
+// handed back as an answer is the defect this type exists to make impossible:
+// the caller must be able to print "got N chars for M s of audio" and exit
+// non-zero without parsing English.
+type IncompleteTranscriptError struct {
+	// Finding is the sentence above.
+	Finding string
+	// Chars is how many characters DID arrive.
+	Chars int
+	// AudioMS is how much audio was sent.
+	AudioMS int
+	// Processed is how much of it the service says it consumed.
+	Processed int
+	// LogID / ReqID identify the request.
+	LogID string
+	ReqID string
+}
+
+func (e *IncompleteTranscriptError) Error() string { return e.Finding }
+
+// ProcessedAudioMS is how much of the sent audio the service says it consumed;
+// 0 when no response carried an audio_info. It is EXPORTED because the caller's
+// summary line prints it beside the length that was sent — the pair is the
+// figure an operator compares to decide whether a run is trustworthy.
+func (r *Result) ProcessedAudioMS() int { return r.svcAudioMS }
 
 // emptyTranscriptFinding is the ONE sentence an empty transcript without a code
 // earns, chosen from what this run actually observed. Each branch names the fact

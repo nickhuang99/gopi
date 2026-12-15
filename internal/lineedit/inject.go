@@ -263,8 +263,13 @@ const (
 	// KeyNameLeft / KeyNameRight are cursor motions inside the editing line.
 	KeyNameLeft  = "left"
 	KeyNameRight = "right"
-	// KeyNameEnter is CR: submit, or ACCEPT the open completion menu.
+	// KeyNameEnter is CR: a NEWLINE (content), or ACCEPT the open completion
+	// menu.
 	KeyNameEnter = "enter"
+	// KeyNameSubmit is the SUBMIT key: Ctrl+Enter as the kitty keyboard
+	// protocol reports it (CSI 13;5u). It is the named spelling a replay uses
+	// to send a turn — the old "enter" no longer submits.
+	KeyNameSubmit = "submit"
 	// KeyNameTab is the completion-accept key.
 	KeyNameTab = "tab"
 	// KeyNameBackspace / KeyNameDelete edit the line (the first also clears the
@@ -301,6 +306,7 @@ var injectableKeys = []injectedKey{
 	{KeyNameRight, []byte(escCSI + "C"), KeyRight},
 	{KeyNameLeft, []byte(escCSI + "D"), KeyLeft},
 	{KeyNameEnter, []byte{crByte}, KeyEnter},
+	{KeyNameSubmit, []byte(SubmitKeySeq), KeySubmit},
 	{KeyNameTab, []byte{tabByte}, KeyTab},
 	{KeyNameBackspace, []byte{delByte}, KeyBackspace},
 	{KeyNameDelete, []byte(escCSI + "3~"), KeyDelete},

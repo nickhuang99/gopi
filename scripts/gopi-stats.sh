@@ -10,6 +10,16 @@
 #   scripts/gopi-stats.sh                  # measure the current worktree
 #   scripts/gopi-stats.sh --delta [REF]    # add a growth table against REF
 #                                          # (default: the 2026-09-20 snapshot)
+#   scripts/gopi-stats.sh --report         # ALSO render the human face:
+#                                          # a .docx and a .pdf of this snapshot
+#   scripts/gopi-stats.sh --report --report-dir DIR
+#
+# TWO AUDIENCES, TWO ARTIFACTS, ONE MEASUREMENT (operator, 2026-11-16):
+# the plain text is what an AGENT reads — greppable, commit-pinned, one number
+# per dimension; the .docx/.pdf are what a HUMAN reads. Both come out of the
+# SAME snapshot, in ONE invocation, so the document can never describe a tree
+# the text did not measure. The text still goes to stdout unchanged; --report
+# only ADDS files (and prints where they landed on stderr).
 #
 # CONTRACT: the script is READ-ONLY over the repo. It reports the commit it
 # measured and warns (never fails) when the worktree is dirty, because a dirty
@@ -47,7 +57,6 @@ readonly HELP_ENV_FLAG="--help-env"
 # The `--help-env` table's own shape: a line that starts two spaces and an
 # upper-case name, then the settings key, then the flag.
 readonly ENV_NAME_RE='^  [A-Z][A-Z0-9_]+'
-readonly DEVDOC_INDEX_FILE="devdoc/DOC-INDEX.tsv"
 readonly HEAVY_INVENTORY_FILE="testdata/heavy-tests.tsv"
 readonly STANDARDS_GLOB="internal/standards/*_test.go"
 readonly CI_WORKFLOWS_GLOB=".github/workflows/*"
@@ -169,14 +178,98 @@ readonly KINDS_DIR_REL=".gopi/sessions"
 readonly RAW_DIR_REL=".gopi/raw"
 readonly RULES_FILE="GOPI.md"
 readonly CONFIG_FILE="CONFIG.md"
+# THE RULES DOCUMENT A CLONE CARRIES IS TWO FILES, AND ONE OF THEM IS LOCAL.
+# PROJECT.md is the project's contract: tracked, so it travels with every clone.
+# GOPI.md is the CLIENT's operations policy: gitignored at the repo root, so it
+# exists on the operator's host and in NO export. The census used to read only
+# the second one and print "0 rules" when it was absent — a missing file read as
+# a measured zero. Both are counted here, and whichever is absent is DECLARED
+# (Rule 15: a file this repo does not carry is not a reading).
+readonly RULES_DOC_PRIMARY="PROJECT.md"
+# The heading an in-repo rule carries, and the ONLY definition of it (Rule 13).
+readonly RULE_HEADING_RE='^## Rule '
+# Rule 5b/36 retired the shared devdoc manifest: a table every author must edit
+# is a table two authors always conflict in, so a document's class lives in the
+# document's OWN first line. This is that banner, and the vocabulary it may use.
+readonly DOC_CLASS_RE='^<!-- doc-class:'
+readonly DOC_CLASS_DEFAULT="no-banner"
+# The class VOCABULARY itself is deliberately NOT restated here: it lives in
+# internal/devdoc's exported Classes, which the standards gates read, and a shell
+# copy would be a second definition that drifts silently (Rule 14). This census
+# counts whatever banner it finds and buckets the absence of one; a page with a
+# misspelled class shows up under that spelling instead of being folded in.
+# The ONE wording a site uses when a file is not in this repo (Rule 15 — the
+# refusal names its own cause instead of leaking a tool's error text to stderr).
+readonly NOT_CARRIED="not carried in this repo"
+readonly TOP_COMMIT_PREFIXES=10
 
 # --- arguments ---------------------------------------------------------------
 DELTA_REF=""
-if [[ "${1:-}" == "--delta" ]]; then
-  DELTA_REF="${2:-$DELTA_REF_DEFAULT}"
-fi
+REPORT=0
+# The human face lands OUTSIDE the tree by default: a .docx written into the
+# repository would be untracked litter in the very tree this script measures
+# (and `dirty files` would then report the report itself, Rule 30).
+readonly REPORT_DIR_DEFAULT="$TMPROOT_DEFAULT/gopi-reports"
+REPORT_DIR="$REPORT_DIR_DEFAULT"
+
+# The ORIGINAL argv, kept before the parse loop consumes it: the --report leg
+# re-invokes this script for the snapshot, and `"$@"` after the loop is EMPTY —
+# that bug shipped once and was caught by measuring the growth section, which
+# silently vanished because the inner run never saw --delta.
+ORIGINAL_ARGS=("$@")
+
+# `--delta` takes an OPTIONAL ref, so it cannot be read by a bare positional
+# shift: `--delta --report` must not swallow "--report" as a revision.
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --delta)
+      if [[ -n "${2:-}" && "${2:0:2}" != "--" ]]; then
+        DELTA_REF="$2"; shift
+      else
+        DELTA_REF="$DELTA_REF_DEFAULT"
+      fi
+      ;;
+    --delta=*) DELTA_REF="${1#--delta=}" ;;
+    --report)  REPORT=1 ;;
+    --report-dir)
+      REPORT_DIR="${2:?--report-dir needs a directory}"; shift ;;
+    --report-dir=*) REPORT_DIR="${1#--report-dir=}" ;;
+    *)
+      printf 'gopi-stats: unknown argument %s\n' "$1" >&2
+      printf 'usage: scripts/gopi-stats.sh [--delta [REF]] [--report] [--report-dir DIR]\n' >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
 
 cd "$(dirname "$0")/.." || exit 1
+
+# --- the human face ----------------------------------------------------------
+# The snapshot is CAPTURED to a file first, then echoed, then rendered: piping
+# straight into the renderer would leave it reading a file while tee was still
+# flushing (measured shape of this bug class: a report built from half a
+# snapshot that then looks complete). The inner run is guarded by
+# GOPI_STATS_SNAPSHOT so this cannot recurse.
+if [[ "$REPORT" == 1 && -z "${GOPI_STATS_SNAPSHOT:-}" ]]; then
+  export GOPI_STATS_SNAPSHOT
+  GOPI_STATS_SNAPSHOT="$REPORT_DIR/snapshot.txt"
+  mkdir -p "$REPORT_DIR" || exit 1
+  bash "$0" "${ORIGINAL_ARGS[@]}" > "$GOPI_STATS_SNAPSHOT" 2>&1
+  rc=$?
+  cat "$GOPI_STATS_SNAPSHOT"
+  if [[ "$rc" -ne 0 ]]; then
+    printf 'gopi-stats: the snapshot itself failed (rc=%s); no report rendered.\n' "$rc" >&2
+    exit "$rc"
+  fi
+  if ! python3 scripts/gopi-report.py --stats "$GOPI_STATS_SNAPSHOT" --out "$REPORT_DIR"; then
+    printf 'gopi-stats: the snapshot is above; the HUMAN report could not be rendered.\n' >&2
+    exit 1
+  fi
+  printf 'gopi-stats: text=%s (agents) · docx+pdf in %s (humans)\n' \
+    "$GOPI_STATS_SNAPSHOT" "$REPORT_DIR" >&2
+  exit 0
+fi
 
 # --- helpers -----------------------------------------------------------------
 hdr() { printf '\n== %s ==\n' "$1"; }
@@ -185,6 +278,80 @@ loc() { # total lines of the files listed on stdin
   xargs -r wc -l 2>/dev/null | tail -1 | awk '{print $1}'
 }
 cnt() { wc -l | tr -d ' '; }
+# topn — the first N lines of stdin, reading ALL of it.
+# `sort | head -N` looks equivalent and is not: `head` exits after N lines, the
+# writer upstream gets SIGPIPE, and GNU sort answers with
+# `sort: write failed: 'standard output': Broken pipe` on STDERR — noise a
+# reader has to tell apart from a real failure (measured: it was 2 of the 8
+# stderr lines this census emitted in a clean clone). awk consumes the whole
+# stream and prints only the first N, so the ranking is identical and nothing
+# fails to write.
+topn() { awk -v n="$1" 'NR<=n'; }
+# "This repo does not carry it" is a RESULT, not an error (Rule 15 read the right
+# way round): the census prints it in the column it would have filled, so a
+# reader never has to tell "the dimension is empty" from "the script looked in
+# the wrong place". Every reader of a possibly-absent file goes through this.
+not_carried() { printf '%s' "$NOT_CARRIED"; }
+
+# rules_doc_line — the rules census over files that MAY be absent.
+# A tracked file is read; an absent one is DECLARED by name. The count of a file
+# that is not here is never rendered as 0 (that was the defect: "0 rules in
+# GOPI.md" is a measurement of nothing dressed as a measurement of zero).
+rules_doc_line() {
+  local f n_rules n_lines parts
+  parts=""
+  for f in "$RULES_DOC_PRIMARY" "$RULES_FILE"; do
+    if [[ -f "$f" ]]; then
+      n_rules=$(grep -c "$RULE_HEADING_RE" "$f" 2>/dev/null) || n_rules=0
+      n_lines=$(wc -l < "$f" 2>/dev/null) || n_lines=0
+      parts="${parts}${parts:+ · }$n_rules rules in $f ($n_lines lines)"
+    else
+      parts="${parts}${parts:+ · }$f: $(not_carried)"
+    fi
+  done
+  printf '%s' "$parts"
+}
+
+# rules_at_rev — the same count, read out of the OBJECT STORE at a revision
+# (Rule 29: no second checkout). A file that did not exist at that revision is
+# DECLARED, never rendered as 0 — the growth table's left-hand side is otherwise
+# indistinguishable from "the project had zero rules then", which is exactly the
+# reading this run's fix removed from the worktree column.
+rules_at_rev() {
+  local rev="$1"
+  if git cat-file -e "$rev:$RULES_DOC_PRIMARY" 2>/dev/null; then
+    git show "$rev:$RULES_DOC_PRIMARY" 2>/dev/null | grep -c "$RULE_HEADING_RE"
+  else
+    printf '%s' "absent at $rev"
+  fi
+}
+
+# doc_class_census — the devdoc corpus by the class each document DECLARES on
+# its own first line (Rule 36). This replaces the retired shared manifest:
+# a document's identity is its file name, so its class is its own banner and no
+# table has to be kept in step (Rule 5b forbids that table outright).
+# Prints "<total> documents: class=N … (M without a banner)" over the tracked
+# devdoc markdown, and reads the banner with the same regex the class vocabulary
+# is spelled with — an unreadable first line is counted, never dropped.
+doc_class_census() {
+  git ls-files "$DEVDOC_DIR/$DOC_GLOB" | {
+    while IFS= read -r doc; do
+      printf '%s\t%s\n' "$doc" "$(head -n 1 "$doc" 2>/dev/null)"
+    done
+  } | awk -F'\t' -v def="$DOC_CLASS_DEFAULT" -v re="$DOC_CLASS_RE" '
+      { line = $2 }
+      line ~ re {
+        cls = substr(line, index(line, "doc-class:") + length("doc-class:"))
+        sub(/^[[:space:]]*/, "", cls); sub(/[[:space:]].*$/, "", cls)
+        n[cls]++; total++
+        next
+      }
+      { n[def]++; total++ }
+      END {
+        printf "%d documents:", total
+        for (c in n) printf " %s=%d", c, n[c]
+      }'
+}
 
 # --- hygiene instrument (Rule 1: the rule below is the ONE definition) -------
 # The old section printed ONE number — `git grep -l "$HOME"` over every tracked
@@ -286,12 +453,12 @@ hdr "architecture (production code by area)"
 # inside internal/, or cmd/<verb>/): the shape a newcomer has to learn.
 printf '%s\n' "$PROD_GO" | xargs -r wc -l 2>/dev/null | grep -v ' total$' | \
   awk -v top="$TOP_PACKAGES" '{p=$2; n=split(p,a,"/"); key=(n>=3)?a[1]"/"a[2]:a[1]; loc[key]+=$1}
-       END{for (k in loc) printf "%8d %s\n", loc[k], k}' | sort -rn | head -"$TOP_PACKAGES"
+       END{for (k in loc) printf "%8d %s\n", loc[k], k}' | sort -rn | topn "$TOP_PACKAGES"
 echo "--- largest production files ---"
-printf '%s\n' "$PROD_GO" | xargs -r wc -l 2>/dev/null | grep -v ' total$' | sort -rn | head -"$TOP_FILES" | \
+printf '%s\n' "$PROD_GO" | xargs -r wc -l 2>/dev/null | grep -v ' total$' | sort -rn | topn "$TOP_FILES" | \
   awk '{printf "%8d %s\n", $1, $2}'
 echo "--- top-level trees (tracked files) ---"
-git ls-files | awk -F/ 'NF>1 {print $1} NF==1 {print "(root files)"}' | sort | uniq -c | sort -rn | head -"$TOP_PACKAGES" | \
+git ls-files | awk -F/ 'NF>1 {print $1} NF==1 {print "(root files)"}' | sort | uniq -c | sort -rn | topn "$TOP_PACKAGES" | \
   awk '{printf "  %-16s %s\n", $2, $1}'
 
 # --- other source ------------------------------------------------------------
@@ -313,9 +480,9 @@ echo "devdoc files:     $DEVDOC_FILES"
 echo "devdoc LOC:       $DEVDOC_LOC"
 echo "doc:code LOC:     $(awk -v d="$MD_LOC" -v p="$PROD_LOC" 'BEGIN{printf "%.2f", d/p}')"
 echo "--- documents by area (tracked .md) ---"
-git ls-files '*.md' | awk -F/ 'NF>1 {print $1} NF==1 {print "(root)"}' | sort | uniq -c | sort -rn | head -"$TOP_PACKAGES" | \
+git ls-files '*.md' | awk -F/ 'NF>1 {print $1} NF==1 {print "(root)"}' | sort | uniq -c | sort -rn | topn "$TOP_PACKAGES" | \
   awk '{printf "  %-16s %s\n", $2, $1}'
-echo "rules doc:        $(grep -c '^## Rule ' "$RULES_FILE" 2>/dev/null) rules in $RULES_FILE ($(wc -l < "$RULES_FILE" 2>/dev/null) lines)"
+echo "rules doc:        $(rules_doc_line)"
 echo "config reference: $(wc -l < "$CONFIG_FILE" 2>/dev/null) lines in $CONFIG_FILE"
 
 # --- growth delta ------------------------------------------------------------
@@ -342,7 +509,7 @@ if [[ -n "$DELTA_REF" ]] && git rev-parse --verify --quiet "$DELTA_REF^{commit}"
   row "python"        "$(rev_census "$DELTA_REF" '*.py')"                       "$(rev_census HEAD '*.py')"
   echo "(columns: files old -> new (delta)   LOC old -> new (delta)   factor)"
   echo "commits:              $(git rev-list --count "$DELTA_REF") -> $(git rev-list --count HEAD) (+$(( $(git rev-list --count HEAD) - $(git rev-list --count "$DELTA_REF") )))"
-  echo "rule count:           $(git show "$DELTA_REF:$RULES_FILE" 2>/dev/null | grep -c '^## Rule ') -> $(grep -c '^## Rule ' "$RULES_FILE") rules"
+  echo "rule count:           $(rules_at_rev "$DELTA_REF") -> $(grep -c "$RULE_HEADING_RE" "$RULES_DOC_PRIMARY" 2>/dev/null) rules in $RULES_DOC_PRIMARY"
   echo "tool names:           $(git show "$DELTA_REF:$TOOLNAMES_DIR/$TOOLNAMES_FILE" 2>/dev/null | grep -oE 'Tool[A-Za-z]+ *= *"[a-z_]+"' | sed 's/.*"\(.*\)"/\1/' | sort -u | cnt) -> $(grep -oE 'Tool[A-Za-z]+ *= *"[a-z_]+"' "$TOOLNAMES_DIR/$TOOLNAMES_FILE" 2>/dev/null | sed 's/.*"\(.*\)"/\1/' | sort -u | cnt)"
   echo "hardcoded $HOME:    $(hygiene_code_files "$DELTA_REF" '*.go' ':(exclude)*_test.go' ":(exclude)$HYGIENE_POC_DIR/*") -> $(hygiene_code_files HEAD '*.go' ':(exclude)*_test.go' ":(exclude)$HYGIENE_POC_DIR/*") production .go CODE files ($(hygiene_code_lines "$DELTA_REF" '*.go' ':(exclude)*_test.go' ":(exclude)$HYGIENE_POC_DIR/*") -> $(hygiene_code_lines HEAD '*.go' ':(exclude)*_test.go' ":(exclude)$HYGIENE_POC_DIR/*") CODE lines) — all tracked: $(git grep -l "$HOME" "$DELTA_REF" 2>/dev/null | cnt) -> $(git grep -l "$HOME" 2>/dev/null | cnt) files"
 else
@@ -803,7 +970,7 @@ echo "files touched:    $(git log --numstat --format='' | cnt)"
 echo "--- commits per month ---"
 git log --format='%ad' --date=format:'%Y-%m' | sort | uniq -c | awk '{printf "  %s %s\n",$2,$1}'
 echo "--- commit type prefixes ---"
-git log --format='%s' | grep -oE '^[a-z]+(\([^)]*\))?:' | sed 's/(.*//;s/://' | sort | uniq -c | sort -rn | head -10 | awk '{printf "  %-10s %s\n",$2,$1}'
+git log --format='%s' | grep -oE '^[a-z]+(\([^)]*\))?:' | sed 's/(.*//;s/://' | sort | uniq -c | sort -rn | topn "$TOP_COMMIT_PREFIXES" | awk '{printf "  %-10s %s\n",$2,$1}'
 
 # --- ledger ------------------------------------------------------------------
 hdr "ledger & knowledge base (~/.gopi)"
@@ -853,14 +1020,14 @@ if [[ -d "$SESS_DIR" ]]; then
   # Adoption: the NEWEST ADOPTION_SESSIONS logs by mtime, counting `"name":"…"`
   # tool_use records. This measures what the LLM actually calls, which is the
   # only honest test of a declared tool surface (GOPI.md Rule 11).
-  mapfile -t NEWEST < <(find "$SESS_DIR" -name '*.jsonl' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -"$ADOPTION_SESSIONS" | cut -d' ' -f2-)
+  mapfile -t NEWEST < <(find "$SESS_DIR" -name '*.jsonl' -printf '%T@ %p\n' 2>/dev/null | sort -rn | topn "$ADOPTION_SESSIONS" | cut -d' ' -f2-)
   echo "adoption sample:  ${#NEWEST[@]} newest session logs ($(printf '%s\n' "${NEWEST[@]}" | xargs -r du -cb 2>/dev/null | tail -1 | awk '{printf "%.1f", $1/1048576}') MiB)"
   if [[ ${#NEWEST[@]} -gt 0 ]]; then
     printf '%s\n' "${NEWEST[@]}" | xargs -r grep -ho '"name":"[a-z_]*"' 2>/dev/null | sed 's/.*"\(.*\)"/\1/' | sort | uniq -c | sort -rn > "$GOTMPDIR/adoption-$$.txt"
     TOTAL_CALLS=$(awk '{s+=$1} END{print s+0}' "$GOTMPDIR/adoption-$$.txt")
     echo "tool calls:       $TOTAL_CALLS"
     echo "--- top $ADOPTION_TOP tools (share of all calls) ---"
-    head -"$ADOPTION_TOP" "$GOTMPDIR/adoption-$$.txt" | awk -v t="$TOTAL_CALLS" '{printf "  %-16s %7s  %5.1f%%\n", $2, $1, ($1*100)/t}'
+    topn "$ADOPTION_TOP" < "$GOTMPDIR/adoption-$$.txt" | awk -v t="$TOTAL_CALLS" '{printf "  %-16s %7s  %5.1f%%\n", $2, $1, ($1*100)/t}'
     echo "--- declared-but-rare (bottom of the ranking) ---"
     tail -6 "$GOTMPDIR/adoption-$$.txt" | awk -v t="$TOTAL_CALLS" '{printf "  %-16s %7s  %5.2f%%\n", $2, $1, ($1*100)/t}'
     rm -f "$GOTMPDIR/adoption-$$.txt"
@@ -913,33 +1080,21 @@ echo "     POC bucket ($HYGIENE_POC_DIR, NOT counted in ①-③ above): $(hygien
 echo "CI workflows:     $(git ls-files "$CI_WORKFLOWS_GLOB" | cnt)"
 echo "secrets scan:     $(git grep -lE "$SECRETS_ERE" 2>/dev/null | cnt) files with a key-shaped string"
 echo "--- governance ---"
-# The corpus gap is a SET comparison, and the shell's own line readings of the
-# two sides disagree unless both are normalised to PATH-ORDER first: an empty
-# `comm` in BOTH directions is the only honest "no gap". Two questions are
-# asked separately, because they have different denominators — a .md file with
-# no row (unclassified) and a row naming no path on disk (stale).
-DOC_TMP="${GOTMPDIR:-$TMPROOT_DEFAULT}"
-mkdir -p "$DOC_TMP" 2>/dev/null
-DOC_FILES_LIST="$DOC_TMP/docfiles-$$.txt"
-DOC_ROWS_LIST="$DOC_TMP/docrows-$$.txt"
-DOC_ALL_LIST="$DOC_TMP/docall-$$.txt"
-git ls-files "$DEVDOC_DIR/$DOC_GLOB" | sort > "$DOC_FILES_LIST"
-git ls-files "$DEVDOC_DIR" | sort > "$DOC_ALL_LIST"
-# An untracked devdoc (one just written, not yet `git add`ed) is on disk and IS
-# part of the corpus, so it counts here — otherwise a snapshot run inside a
-# worktree reports its own new document as "a row naming no file on disk".
-git ls-files --others --exclude-standard "$DEVDOC_DIR" | sort >> "$DOC_ALL_LIST"
-sort -u -o "$DOC_ALL_LIST" "$DOC_ALL_LIST"
-awk -F'\t' '!/^#/ && $1 ~ /^devdoc\/.*\.md$/{print $1}' "$DEVDOC_INDEX_FILE" | sort > "$DOC_ROWS_LIST"
-printf 'devdoc truth:     %s rows classify %s of %s markdown files (%s unclassified, %s rows name no file on disk)\n' \
-  "$(grep -vc '^#' "$DEVDOC_INDEX_FILE")" \
-  "$(comm -12 "$DOC_FILES_LIST" "$DOC_ROWS_LIST" | cnt)" \
-  "$(git ls-files "$DEVDOC_DIR/$DOC_GLOB" | cnt)" \
-  "$(comm -23 "$DOC_FILES_LIST" "$DOC_ROWS_LIST" | cnt)" \
-  "$(comm -13 "$DOC_ALL_LIST" <(awk -F'\t' '!/^#/ && $1 ~ /^devdoc\//{print $1}' "$DEVDOC_INDEX_FILE" | sort) | cnt)"
-command rm -f "$DOC_FILES_LIST" "$DOC_ROWS_LIST" "$DOC_ALL_LIST"
+# The truth class of a devdoc lives on LINE 1 OF THE DOCUMENT (Rule 36), never in
+# a shared manifest: that manifest was retired and gitignored (Rule 5b — a table
+# every author must edit is a table two authors always conflict in, and 475001d
+# ran `git rm --cached` on it). The census used to READ it, so on any clone that
+# lacked the ignored file awk/grep printed "cannot open" on stderr while the
+# column printed a 0. It now reads the banner each document carries, so the
+# figure survives the manifest's retirement and no second artifact is kept in
+# step — which is why this section needs no "missing file" branch at all.
+echo "devdoc truth:     $(doc_class_census)"
 echo "standards gate files:    $(git ls-files "$STANDARDS_GLOB" | cnt)"
-echo "heavy-test inventory:    $(grep -vc '^#' "$HEAVY_INVENTORY_FILE") rows"
+if [[ -f "$HEAVY_INVENTORY_FILE" ]]; then
+  echo "heavy-test inventory:    $(grep -vc '^#' "$HEAVY_INVENTORY_FILE") rows"
+else
+  echo "heavy-test inventory:    $HEAVY_INVENTORY_FILE: $(not_carried)"
+fi
 
 # --- public-facing summary ---------------------------------------------------
 hdr "summary (for a reader meeting the project)"

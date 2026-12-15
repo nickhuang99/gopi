@@ -41,7 +41,8 @@ var Sections = []envSection{
 	}},
 	{"Tools (bash / file / websearch / memory)", []string{
 		"GOPI_TOOL_TIMEOUT_SEC", "GOPI_BASH_TIMEOUT_SEC", "GOPI_BASH_IDLE_SEC",
-		"GOPI_ALLOW_DANGEROUS", WebSearchScriptsDirEnvName, "GOPI_MEMORY_DB",
+		JobTermGraceEnv, JobSweepEnv,
+		"GOPI_ALLOW_DANGEROUS", CommandGuardAllowEnv, CommandGuardDenyEnv, WebSearchScriptsDirEnvName, "GOPI_MEMORY_DB",
 		"GOPI_BASH_LOCALE", "GOPI_SHOT_CHROME", "GOPI_CODE_SEARCH_ROOT",
 		"GOPI_WEB_ADDR", "GOPI_WEB_TOOLS", "GOPI_WEB_TOKEN",
 		"GOPI_CLI_TURN_TIMEOUT_SEC", "GOPI_LINKS_BIN",
@@ -782,6 +783,12 @@ var commandIndex = []commandSection{
 		{"gopi tool vision_analyze <image>", "Image understanding / OCR via the vision model."},
 		{"gopi tool voice_input <audio>", "Speech to text. BARE records a mic and transcribes it with the `doubao` cloud engine (DEFAULT, uploaded) or `--engine local` (Fun-ASR-Nano); `--server` serves HTTP, `--client` records a mic — `gopi tool voice_input -h`."},
 		{"gopi tool text2img <input.txt>", "Render a text file to PNG (pure Go, CJK)."},
+		// The character canvas is the TEXT-side counterpart of text2img, and it
+		// earns a front-door row because the alternative an agent reaches for
+		// otherwise is hand-escaped ASCII whose columns shift the moment a CJK
+		// label appears (one glyph = two cells). One line only: the vocabulary
+		// lives on `gopi tool canvas -h`.
+		{"gopi tool canvas [FILE|-]", "Cell-grid character canvas from a script (CJK-safe)."},
 		{"gopi tool text2img-verify", "Render the `知` sample at N px (IoU check)."},
 		{"gopi tool proxy", "Anthropic/OpenAI protocol proxy."},
 		{"gopi tool sandbox <subcommand>", "The ONE standard agent sandbox; `gopi tool sandbox -h`."},

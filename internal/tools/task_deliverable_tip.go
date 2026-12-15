@@ -238,8 +238,17 @@ func TaskDeliverableTipReachable(taskID string) (deliverableTipOutcome, error) {
 		// alone while their commits were ancestors of origin/master. The record
 		// now carries the tip; this asks it — through the SAME function the
 		// proof uses, so the two readings cannot drift.
+		//
+		// ASKED BY ROW AND CHECKED FOR REPOSITORY IDENTITY, exactly as the proof
+		// asks it (this arm is a DISPLAY of the same witness, never a second
+		// policy): asking by branch handed this readout a stranger's tip on every
+		// clone ground (they all stand on `master`), and a sha from another
+		// repository is not a tip this row's delivery can be described by. The
+		// refusal reason is not rendered here — the note the caller shows is built
+		// by the proof's own composer, and this arm's job is the Tip field alone.
 		if out.Tip == "" {
-			out.Tip = deliveryProofGroundRemovalTip(branch, taskID)
+			t, _ := deliveryProofGroundRemovalTip(taskID, out.Repo)
+			out.Tip = t
 		}
 	}
 	// ②c THE ROW'S OWN LANDED RECORD — the clone channel's statement that it
@@ -411,7 +420,7 @@ func TaskDeliverableTipReachable(taskID string) (deliverableTipOutcome, error) {
 	// claim in either direction).
 	if producedNothing, why := deliverableTipProducedNothing(taskID, out); producedNothing {
 		out.Verdict = deliverableTipVerdictProducedNothing
-		out.Note = deliverableTipProducedNothingNote(out, why)
+		out.Note = deliverableTipProducedNothingNote(ctx, out, why)
 		return out, nil
 	}
 	out.Verdict = deliverableTipVerdictUnreachable
@@ -525,8 +534,7 @@ func deliverableTipProducedNothing(taskID string, out deliverableTipOutcome) (bo
 		return true, fmt.Sprintf("branch %s's own reflog names %s as the commit it was cut at, and HEAD is that commit (%s)",
 			out.Branch, branchDeleteShortHash(out.Tip), out.Ground)
 	}
-	dir := deliveryProofTipDir(out.Repo, out.Ground)
-	if verdict, evidence := deliveryProofProduced(ctx, taskID, dir, out.Tip); verdict == deliveryProofProducedNo {
+	if verdict, evidence := deliveryProofProduced(ctx, taskID, deliveryProofProducedDirs(out.Repo, out.Ground), out.Tip); verdict == deliveryProofProducedNo {
 		return true, evidence
 	}
 	return false, ""
@@ -537,9 +545,39 @@ func deliverableTipProducedNothing(taskID string, out deliverableTipOutcome) (bo
 // measurement, denies the phantom loss BY NAME (so an operator who greps for the
 // old sentence on this row knows it is absent on purpose), and says where the
 // run's real deliverable is — the row's own `reason:`/report, not a ref.
-func deliverableTipProducedNothingNote(out deliverableTipOutcome, why string) string {
-	return fmt.Sprintf("run %s claims `%s` for %s, and its deliverable branch %s resolves to no ref — but branch %s was still AT ITS CUT POINT when this was measured, so the run produced NO commit of its own: there is no delivery to prove and NOTHING to look for. Nothing is lost, moved or restored by this arm, and the run's actual deliverable (a decomposition, a verdict, a report) is in the row's own reason/report, not in a ref. Evidence: %s",
-		out.TaskID, taskStatusCompleted, out.Repo, out.Branch, out.Branch, why)
+//
+// THE CONCLUSION IS NARROWED TO WHAT WAS MEASURED (epic 2026-11-24, row
+// 01a20aa1-eee3). The pre-fix sentence said "the run produced NO commit of its
+// own", and every clause of it was true of the GROUND while the row's real
+// deliverable sat in a DIFFERENT repository (403547-byte replay.gif + frames/ +
+// README, committed as 061b18aa in /home/user/work/github/gopi). A reader takes
+// "the run produced no commit" as a verdict on the RUN, so the sentence now says
+// what it actually read — THIS branch's tip is not a commit of this run — and
+// carries producedNothingScope beside it (task_produced_nothing_scope.go), which
+// names the directory measured and says out loud that a commit made anywhere else
+// is invisible here. Rule 15: the assertion may not exceed the measurement.
+//
+// AND THE ZERO CLAIM IS WITNESSED A SECOND WAY (row 01a20aa1-eee3, same epic,
+// measured 2026-11-24). The scope clause above MEASURES the row's declared
+// repository inside the run's execution window; task_delivery_foreign.go asks
+// the complementary question — does a commit anywhere on this host carry the
+// run's own `task:` trailer — which catches a run that committed under a
+// different address, or before/after the window the row's own clock drew.
+// foreignDeliveryZeroClaim appends that answer when there is one and leaves this
+// sentence VERBATIM when the zero is real, so the counter-proof rows this note
+// exists for keep their wording.
+// REBASE NOTE (delivery round 2/3, 2026-11-24): master (1c732e16c, 06b86ac33)
+// narrowed this function's signature and sentence; this branch appends the
+// foreign-delivery witness. The two are ORTHOGONAL — neither drops the other's
+// half: the sentence and the scope clause are master's, the wrapper is this
+// branch's.
+func deliverableTipProducedNothingNote(ctx context.Context, out deliverableTipOutcome, why string) string {
+	measured := deliveryProofTipDir(out.Repo, out.Ground)
+	zero := fmt.Sprintf("run %s claims `%s` for %s, and its deliverable branch %s resolves to no ref — but branch %s was still AT ITS CUT POINT when this was measured, so the tip this arm read is %s: there is no delivery to prove and NOTHING to look for in %s. Nothing is lost, moved or restored by this arm, and the run's actual deliverable (a decomposition, a verdict, a report) is in the row's own reason/report, not in a ref%s. Evidence: %s",
+		out.TaskID, taskStatusCompleted, out.Repo, out.Branch, out.Branch, producedNothingNotThisRunToken,
+		measured,
+		producedNothingScopeForTask(ctx, out.TaskID, measured, producedNothingDirLabel(measured, out.Repo), out.Repo), why)
+	return foreignDeliveryZeroClaim(out.TaskID, out.Repo, out.Ground, zero)
 }
 
 // deliverableTipUnreachableNote is the defect sentence: WHO claims delivery,

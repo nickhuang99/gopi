@@ -30,16 +30,13 @@ package main
 // wrapper, no second implementation of anything.
 
 import (
-	"github.com/nickhuang99/gopi/internal/cliverbs"
-
 	"errors"
 	"fmt"
-
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 
+	"github.com/nickhuang99/gopi/internal/cliverbs"
 	"github.com/nickhuang99/gopi/internal/closeouthandoff"
 	"github.com/nickhuang99/gopi/internal/runcmd"
 	"github.com/nickhuang99/gopi/internal/tools"
@@ -243,6 +240,21 @@ func runTaskWorkerResume(wa workerArgs) {
 		// The resolution refused: NOTHING was created, nothing was entered and
 		// nothing was removed (the resolver is a pure read — Rule 15b).
 		fmt.Fprintf(os.Stderr, "%s: %v\n", workerProgTopLevel, err)
+		// A GROUND THAT IS GONE WHILE THE CHECKPOINT SURVIVES IS NOT A DEAD END,
+		// and the exit code does not change because of it: this face still ran
+		// nothing (exit 1 is the honest report of that). What the third kind adds
+		// is the ROUTE — the exact commands, rendered by the tools layer from the
+		// vocabulary owners — printed on its own labelled line so an operator
+		// holding a refusal does not have to grep a refusal body for a repair
+		// (the arm this epic exists for: the row's clone is reclaimed at
+		// close-out while its checkpoint survives, and the only door left used to
+		// be `task update --status completed --force`, i.e. declaring that nobody
+		// owes work the checkpoint holds).
+		if r, ok := tools.TaskResumeGroundRefusalOf(err); ok &&
+			r.Kind == tools.TaskResumeGroundRefusalGoneResumable && strings.TrimSpace(r.Repair) != "" {
+			fmt.Fprintf(os.Stderr, "%s: %s %s: %s\n", workerProgTopLevel,
+				workerResumeNextLabel, r.TaskID, r.Repair)
+		}
 		os.Exit(workerExplicitExitFailed)
 	}
 	fmt.Fprintln(os.Stderr, ground.Report())
@@ -278,31 +290,20 @@ func runTaskWorkerResume(wa workerArgs) {
 	// directory, not the resumed row. Naming that row here is what keeps the
 	// decline honest; see runTaskWorkerResumeCleanupFor.
 	//
+	//
 	// THE DIRECTORY IS CAPTURED HERE, BEFORE THE RELEASE (measured defect
-	// 2026-10-15). runTaskWorkerResumeCleanup re-parents this process's CWD to
-	// the filesystem root on purpose (it must not hold the ground its own next
-	// step is allowed to remove), so a reading of the cwd taken AFTER that call
-	// answers "/" — and "/" is not a work tree, so every successful run ended
-	// with the false pair of lines
-	// `close-out for /: resume: --worktree / is not a work tree: …`.
-	// The cwd is read ONCE, here, and only ONCE per run: the cleanup function no
-	// longer asks for it at all (the second call site was the same reading, one
-	// release too late).
+	// 2026-10-15). The release re-parents this process's CWD to the filesystem
+	// root on purpose (it must not hold the ground its own next step is allowed
+	// to remove), so a reading of the cwd taken AFTER it answers "/" — and "/"
+	// is not a work tree, so every successful run ended with a false
+	// `--worktree / is not a work tree` pair. The cwd is read ONCE, here, and
+	// only ONCE per run.
 	ownDir := pwdOrEmpty()
-	rep := runTaskWorkerResumeCleanup(ground)
-	// NO FAILURE FRAME HERE, and that is the state's own answer (measured
-	// 2026-10-31, epic 01a18799 report). This arm used to print
-	// `close-out for <row> produced NO report: no cause in this chain's own
-	// output (…)` whenever `rep` was nil — which was written when a nil meant
-	// "the chain was asked and failed". Since the finish-cleanup mechanism was
-	// retired there is no chain to ask, so `rep` is nil on EVERY healthy run: the
-	// frame told a healthy operator their close-out had failed, and its cause
-	// sentence claimed nothing above named why, after the machinery that could
-	// have named it had been removed. The absence and its cause are now stated
-	// ONCE, in the normal frame, by the seam that knows it
-	// (runTaskWorkerResumeCleanup, workerResumeCloseoutRetiredFormat) — Rule 15,
-	// and Rule 43: a reader is retired together with the mechanism that fed it.
-	runTaskWorkerResumeCleanupFor(ownDir, rep)
+	// THE RELEASE IS THE WHOLE OF THIS FACE'S CLOSE-OUT — the producer-side
+	// obligation the delivery loop runs from a run's own END hook (Rule 6c).
+	// It runs ONCE, and it runs FIRST, before the ground below is read.
+	worktreerelease.ReleaseReporting(os.Stderr, workerResumeProgName)
+	runTaskWorkerResumeCleanupFor(ownDir)
 	os.Exit(workerExplicitExitOK)
 }
 
@@ -376,96 +377,32 @@ func workerResumeChild(ground tools.TaskResumeGround) (int, error) {
 	return 0, nil
 }
 
-// runTaskWorkerResumeCleanup is the close-out step of the mode, and its
-// reporting is the point rather than a courtesy (Rule 15): the incident's
-// symptom was a chain that never ran and never said anything.
-//
-// It reports THREE outcomes, exactly as the resume path's own tail does —
-// performed, refused-with-reason, errored — and it NEVER rewrites the resumed
-// session's success: a cleanup refusal is a fact about a directory, not a
-// verdict on the work (the same fail-soft posture as runResumeFinishCleanup,
-// whose reporting shape this mirrors deliberately: an operator on either face
-// must read the same sentence).
-//
-// ONE REPORT PER RUN, and this is the one (epic worker-resume-report-once,
-// measured 2026-09-26). This face is the LAST reporter in the chain and the only
-// one outside the child's process: the child's end hook and its resume tail
-// both deferred to it, each naming it, because this face declared itself before
-// spawning the child (closeouthandoff.ParentReportsEnv — see workerResumeChild).
-// So the parent's report must be UNCONDITIONAL: a child that died before its
-// hook declared nothing, and this is then the only report there is. The chain
-// is asked either way; only the printing is single-sourced.
-//
-// The CWD release runs FIRST, before the chain, and the order is a producer
-// obligation rather than style: this process may have started in the repo whose
-// row is being closed out, and the chain removes directories — releasing first
-// is what keeps the arm's liveness reading honest (internal/worktreerelease).
-//
-// IT NO LONGER ASKS FOR THIS FACE'S OWN GROUND, and that is the fix rather than
-// an omission (measured 2026-10-15): the release above puts this process at
-// worktreerelease.ProcessRootPath, so a reading of the cwd taken AFTER it — the
-// reading this function used to take, and took TWICE per run with the caller's
-// own call — asked the resolver about "/", which is not a work tree. The report
-// for this face's own ground is made by runTaskWorkerResumeCleanupFor from the
-// directory the CALLER captured before the release; one reading, one report.
-func runTaskWorkerResumeCleanup(ground tools.TaskResumeGround) *tools.FinishCleanupReport {
-	worktreerelease.ReleaseReporting(os.Stderr, workerResumeProgName)
-	resumeClosedOutRow = ground.TaskID
-	// THE CLOSE-OUT CHAIN IS RETIRED (task 01a18799, slice 3/4), so this face has
-	// nothing left to ask it. What used to happen here — this process closing its
-	// own row out through the chain — now belongs to the producer-side release the
-	// delivery loop runs from the run's own END hook (Rule 6c). The release ABOVE
-	// still runs, and still runs FIRST, for the reason its own comment gives: it
-	// is a producer obligation, not a step of the chain.
-	//
-	// SO NO REPORT EXISTS, ON EVERY RUN, and that is stated ONCE, HERE, as the
-	// ordinary condition of this mode rather than as a failed close-out (Rule 15:
-	// the fact is printed, not dropped). It is NOT a cause the reader has to
-	// invent and NOT a failure to attribute: with the mechanism gone, "no report"
-	// is what a healthy run's close-out looks like, and the row it would have
-	// reported is named by the release line above (measured 2026-10-31: the
-	// caller used to say `close-out for … produced NO report: no cause in this
-	// chain's own output`, i.e. it kept the failure frame of a mechanism that no
-	// longer exists — Rule 43's reader half).
-	//
-	// A nil return is therefore the honest answer, not a failure to report: the
-	// caller (runTaskWorkerResumeCleanupFor) reads it as "no reading to compare
-	// against" and claims nothing it did not measure.
-	var rep *tools.FinishCleanupReport
-	fmt.Fprintf(os.Stderr, workerResumeCloseoutRetiredFormat, workerResumeProgName, ground.TaskID)
-	return rep
-}
-
 // runTaskWorkerResumeCleanupFor resolves the row THIS FACE's own working
 // directory belongs to and REPORTS it, so the ground the mode stands in is not
 // a silent loose end.
 //
 // THE DIRECTORY IS AN ARGUMENT, NEVER A READING (measured defect 2026-10-15).
-// This function is called after runTaskWorkerResumeCleanup has re-parented the
-// process's CWD to the filesystem root, so reading the cwd HERE answers "/" —
-// and asking git about "/" produced the false pair of lines every successful run
-// printed:
-//
-//	close-out for /: resume: --worktree / is not a work tree: git rev-parse
-//	--show-toplevel in /: exit status 128
+// This function is called after the release has re-parented the process's CWD
+// to the filesystem root, so reading the cwd HERE answers "/" — and asking git
+// about "/" produced a false `--worktree / is not a work tree` pair on every
+// successful run.
 //
 // The caller captured the directory before the release and passes it in; this
 // function asks the process nothing. The reading itself is the tools layer's
 // (tools.TaskResumeGroundForOwnDir — never a path convention), so the report is
 // re-derivable from the same reader a resume by path uses.
 //
-// SCOPED HONESTLY — this epic's own words, because overstating coverage is
-// worse than a gap: running a SECOND chain for that row, and the path an
-// operator uses to free this ground in general (`gopi worktree release`), are a
-// WIDER change than the report-once fix. What this step does is the part the
-// count depends on: it resolves the row through the LEDGER's own binding, and
-// NAMES the step that frees it when the row is not the one just closed out. A
-// checkout no row names is reported as exactly that rather than guessed at
-// (Rule 15: never a silent skip).
-func runTaskWorkerResumeCleanupFor(dir string, rep *tools.FinishCleanupReport) {
+// SCOPED HONESTLY — overstating coverage is worse than a gap: running a SECOND
+// cleanup for that row, and the path an operator uses to free this ground in
+// general (`gopi worktree release`), are a WIDER change than this reading. What
+// this step does is resolve the row through the LEDGER's own binding and NAME
+// the step that frees it when the row is not this face's own. A checkout no row
+// names is reported as exactly that rather than guessed at (Rule 15: never a
+// silent skip).
+func runTaskWorkerResumeCleanupFor(dir string) {
 	path := strings.TrimSpace(dir)
 	if path == "" {
-		fmt.Fprintf(os.Stderr, "%s: close-out: this face's own working directory is unavailable\n", workerResumeProgName)
+		fmt.Fprintf(os.Stderr, "%s: own ground: this face's own working directory is unavailable\n", workerResumeProgName)
 		return
 	}
 	ground, err := tools.TaskResumeGroundForOwnDir(path)
@@ -474,28 +411,17 @@ func runTaskWorkerResumeCleanupFor(dir string, rep *tools.FinishCleanupReport) {
 		// The directory WAS named and the reading still failed: the ledger could
 		// not be read, or git could not be asked. That is an error about the
 		// reading, not a normal answer below — the two must never render the
-		// same way (Rule 15). It KEEPS the close-out frame on purpose: it is a
-		// failure of the same seam, and a reader must be able to tell the plain
-		// acknowledgement apart from it by its first words.
+		// same way (Rule 15). Its first words name its own cause, so a reader can
+		// tell the plain acknowledgement apart from it at a glance.
 		fmt.Fprintf(os.Stderr, workerResumeOwnGroundFailedFormat,
 			workerResumeProgName, path, err)
-	case strings.TrimSpace(ground.TaskID) != "" && samePath(path, workerResumeNormalOwnGround(rep)):
-		// THE NORMAL CONDITION, stated as one. This face stands in the ground the
-		// close-out just released: the reading came back as the row that was
-		// closed out AND the chain reported that same directory removed. Nothing
-		// is left to do, and saying so plainly is the whole point (Rule 15).
-		fmt.Fprintf(os.Stderr, workerResumeOwnGroundNormalFormat, workerResumeProgName, workerResumeOwnGroundNormalSummary, path)
 	case strings.TrimSpace(ground.TaskID) == "":
 		// THE ORDINARY HEALTHY SHAPE, and the one three sessions misread: this
 		// face stands where the operator launched it, which is NOT the task's
-		// ground (that is the design of this mode). The chain may also have just
-		// removed this directory, which is why the answer says which of the two
-		// readings was taken rather than only "no row".
+		// ground (that is the design of this mode). Nothing here consults a
+		// report: this face produces none, and asks for none.
 		fmt.Fprintf(os.Stderr, workerResumeOwnGroundNormalFormat, workerResumeProgName,
-			workerResumeNoRowSummary(rep, path), path)
-	case ground.TaskID == resumeClosedOutRow:
-		fmt.Fprintf(os.Stderr, "%s: this face's own ground %s is the row just closed out (%s)\n",
-			workerResumeProgName, path, ground.TaskID)
+			workerResumeNoRowSummary(path), path)
 	default:
 		fmt.Fprintf(os.Stderr, "%s: this face's own ground %s belongs to row %s — release it with `%s`\n",
 			workerResumeProgName, path, ground.TaskID, workerResumeOwnGroundHint)
@@ -520,17 +446,16 @@ func runTaskWorkerResumeCleanupFor(dir string, rep *tools.FinishCleanupReport) {
 //
 // TWO CHANGES, and both are needed:
 //
-//	① THE FRAME. The normal answer no longer opens with "close-out": it names
-//	   itself as the own-ground NOTE and leads with the verdict (nothing to do
-//	   here is the EXPECTED reading), so a grep for the close-out's frame no
-//	   longer returns a healthy run's line. The failure arm above KEEPS the
-//	   frame deliberately — that is what makes the two unmistakable.
-//	② THE CAUSE. The close-out's own sentence no longer has to be inferred
-//	   either — it is printed by the seam that knows it (see the retired-chain
-//	   block below, which replaced the 2026-10-28 "produced NO report" sentence
-//	   once the mechanism it described was deleted). A reader no longer has to
-//	   choose between two neighbouring sentences, because only one of them is
-//	   about a failure, and it is the one that says so.
+//	① THE FRAME. The normal answer does not open with a closure verdict at all:
+//	   it names itself as the own-ground NOTE and leads with the verdict
+//	   (nothing to do here is the EXPECTED reading). The failure arm above names
+//	   its own cause instead, so the two are unmistakable.
+//	② NO THIRD SENTENCE. There used to be a separate line about a close-out
+//	   report, and later a line about that mechanism being retired. Both are
+//	   gone with the mechanism (58b5618b and this change): a healthy run has
+//	   nothing to say about a chain it does not run, so there is no third
+//	   neighbour to choose between — only the acknowledgement, and a failure
+//	   that says what failed.
 //
 // "normal" is the word the epic asks for and the word an operator needs: the
 // directory this face stands in is not the task's ground, and that is the
@@ -553,148 +478,28 @@ const (
 	workerResumeOwnGroundNormalFormat = "%s: " + workerResumeOwnGroundNormalLabel + " " + workerResumeOwnGroundNormalWord + ": %s — %s\n"
 	// workerResumeOwnGroundNoRowSummary is the "nothing names it, nothing to
 	// do" answer: the ordinary case, and the one three sessions misread.
-	workerResumeOwnGroundNoRowSummary = "no ledger row names it, so this face has no ground to close out"
-	// workerResumeOwnGroundNormalSummary is the same fact said by the reading
-	// that RESOLVED: the directory came back as the row that was just closed
-	// out, so this face is standing in the ground it released.
-	workerResumeOwnGroundNormalSummary = "this directory is the row just closed out, which this close-out already reported"
-	// workerResumeOwnGroundRemovedSummary is the reading AFTER the chain removed
-	// the directory — the lookup missing it is the result, not a cause.
-	workerResumeOwnGroundRemovedSummary = "the ledger no longer names it because the close-out above REMOVED this directory (worktree-freed)"
-	// workerResumeOwnGroundFailedFormat KEEPS the close-out frame: this arm is a
-	// real failure of the same seam, and the frame is what tells a reader which
+	workerResumeOwnGroundNoRowSummary = "no ledger row names it, so this face has no ground to release"
+	// workerResumeOwnGroundFailedFormat names its own cause: this arm is a real
+	// failure of the same reading, and its first words are what tell a reader which
 	// one they are looking at.
-	workerResumeOwnGroundFailedFormat = "%s: close-out for %s FAILED: %v\n"
+	workerResumeOwnGroundFailedFormat = "%s: own ground %s: the ledger reading failed: %v\n"
 )
 
-// THE CLOSE-OUT'S ABSENCE IS THE MODE'S ORDINARY CONDITION, NOT A FAILURE
-// (measured 2026-10-31, this epic's own re-measurement at 07171cb).
+// workerResumeNoRowSummary answers the ordinary healthy shape: no ledger row
+// names the directory this face stands in.
 //
-// WHAT WAS WRONG. The retirement of the finish-cleanup chain (58b5618b, task
-// 01a18799 slice 3/4) left this face with nothing to ask, so its
-// `runTaskWorkerResumeCleanup` stopped returning a report on ANY run — and the
-// caller's `rep == nil` arm still printed the sentence that had been written for
-// the opposite meaning:
-//
-//	gopi worker --resume: close-out for t-…: produced NO report: no cause in
-//	this chain's own output (the close-out report is absent and nothing above
-//	names why)
-//
-// On a healthy, exit-0 run. Two defects in one line, and they are different
-// ones: the FRAME was borrowed from a failure (3e6b687's whole point — memory
-// #19830), and the CAUSE claimed that nothing in the chain named why, after the
-// only machinery that could have named it had been deleted. A reader gets the
-// false verdict first and the false reason second.
-//
-// WHAT REPLACES IT. One sentence, in this face's NORMAL frame, stating the
-// three facts a reader needs and nothing else: no report is produced for which
-// row, that this is the design (the chain is retired), and that the release the
-// operator cares about has already run above it (Rule 15: the fact is printed
-// once — a silent removal would be the other defect). The failure frame is now
-// reserved for what it says: `close-out for … FAILED:` remains in
-// workerResumeOwnGroundFailedFormat, reachable only when a READING fails.
-const (
-	// workerResumeCloseoutRetiredLabel names WHAT the line is about, so it can
-	// never be read as part of another seam's sentence (Rule 1: one spelling,
-	// referenced by the format and by the tests).
-	workerResumeCloseoutRetiredLabel = "close-out"
-	// workerResumeCloseoutRetiredWord is the one word that says the mechanism
-	// the reader was looking for no longer exists — the word that replaces the
-	// invented cause.
-	workerResumeCloseoutRetiredWord = "(retired)"
-	// workerResumeCloseoutRetiredReason is the CAUSE, said by the seam that knows
-	// it: not "nothing names why", but the named mechanism and where its duty
-	// went. A reader who came for a report learns why there is none and what did
-	// happen instead (the release line above this one).
-	workerResumeCloseoutRetiredReason = "the finish-cleanup chain is retired, so no report exists for it; the cwd release above already ran and is the only close-out step this face performs"
-	// workerResumeCloseoutRetiredFormat renders the whole sentence. %s is the
-	// face's program name, then the row the resume closed out. Reading as the
-	// tests do: a literal, on purpose — editing the sentence at a call site must
-	// turn the regression RED rather than be followed silently.
-	workerResumeCloseoutRetiredFormat = "%s: " + workerResumeCloseoutRetiredLabel + " " + workerResumeCloseoutRetiredWord + ": no report for row %s — " + workerResumeCloseoutRetiredReason + "\n"
-)
-
-// workerResumeCloseoutRetiredLine renders the whole line for a row — the ONE
-// sentence this face prints about the report it can no longer produce.
-//
-// Extracted rather than inlined for the reason the failure sentence was: the
-// regression must be able to read the exact operator-facing text, and the
-// end-to-end capture must be able to count it (exactly once — Rule 15's "the
-// fact is not deleted, it is stated once").
-func workerResumeCloseoutRetiredLine(taskID string) string {
-	return fmt.Sprintf(workerResumeCloseoutRetiredFormat, workerResumeProgName, taskID)
-}
-
-// workerResumeNoRowSummary picks WHICH normal reading to state when no ledger row
-// names the directory — the two readings have different evidence, and a reader
-// needs the one that was actually taken rather than a generic "nothing here":
-//
-//	· the chain removed THIS directory: the lookup missing it is the RESULT of
-//	  the close-out above, so the note says that and names the marker which
-//	  proves it (`worktree-freed=`);
-//	· otherwise: nothing names the directory and nothing removed it. This face
-//	  simply stands where it was launched, which is the design of the mode.
-//
-// THE PATH MUST MATCH, and that is the whole point of taking it (measured in
-// this change's own run): that predicate is true
-// whenever the chain's worktree step succeeded over ANY directory, and the
-// ordinary resume frees the ROW's ground (`…/wt`) while this face stands in its
-// launch directory (`…/repo`). Reading the flag alone would have printed "the
-// close-out above REMOVED this directory" about a directory still on disk —
-// an unverified claim in the very sentence that exists to stop readers inventing
-// causes. So the answered claim is an identity between two spellings (Rule 15:
-// the report states what was measured).
-//
-// It reads the report it is handed and never re-derives one (Rule 2).
-func workerResumeNoRowSummary(rep *tools.FinishCleanupReport, dir string) string {
-	// NO REPORT CAN EXIST ANY MORE (task 01a18799, slice 3/4): the close-out chain
-	// that produced it is retired, so this face never holds one and the sentence
-	// that existed to answer "did the close-out above remove this directory?" has
-	// no measurement behind it. Returning the no-row answer is the honest one —
-	// it claims nothing about removal (Rule 15: a verdict carries its reason, and
-	// an unverified claim is not made). `rep` and `dir` stay in the signature so
-	// the call site and its own doc (the path-identity reasoning above) keep
-	// reading true the day a report exists again.
-	_, _ = rep, dir
+// It used to CHOOSE between two readings by asking a close-out report whether
+// the chain had just removed this very directory. There is no chain and no
+// report (58b5618b, and this change deletes the last of its reporting code), so
+// the choice has one honest answer: nothing named it and nothing removed it —
+// this face simply stands where the operator launched it, which is the design
+// of the mode. That claims nothing about removal (Rule 15: an unverified claim
+// is not made), and the directory argument is kept because the identifier is
+// what the call site reads when it renders the path.
+func workerResumeNoRowSummary(dir string) string {
+	_ = dir
 	return workerResumeOwnGroundNoRowSummary
 }
-
-// workerResumeNormalOwnGround renders the directory the normal-condition arm
-// compares against: the row's own recorded ground, when the report carries one.
-//
-// WHY THIS COMPARISON AND NOT "ANY ANSWER IS NORMAL" (honesty about coverage):
-// the arm above must not claim "normal" for a directory that genuinely belongs
-// to a DIFFERENT live row — that is a loose end this face can name, and the
-// `belongs to row …` arm still does. So only the two shapes with nothing left to
-// do read as normal: no row at all (the launch directory of an ordinary resume),
-// and the row this very pass closed out. An empty answer means "no reading to
-// compare against", which keeps the consequence arm (removed worktree) in reach.
-func workerResumeNormalOwnGround(rep *tools.FinishCleanupReport) string {
-	// ALWAYS "" now: the normal-condition arm compares against a reading from the
-	// close-out report, and no close-out runs any more, so there is no reading to
-	// compare against. "" means "no reading", which keeps the row-naming arms —
-	// the ones that report a live loose end — in reach (Rule 15).
-	_ = rep
-	return ""
-}
-
-// samePath reports whether two directory spellings name the same directory.
-// Compared after filepath.Clean so a trailing separator (the fixture's own
-// spelling) cannot make an identical directory look foreign — and ONLY that
-// much: an unresolved symlink is deliberately not followed, because the caller
-// compares two spellings of a path it was handed, not two filesystem objects.
-func samePath(a, b string) bool {
-	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
-	if a == "" || b == "" {
-		return false
-	}
-	return filepath.Clean(a) == filepath.Clean(b)
-}
-
-// resumeClosedOutRow is the row the cleanup above just reported, so the pass
-// below can tell "that WAS my own ground" from "a different row is waiting" —
-// one writer, one reader (Rule 2).
-var resumeClosedOutRow string
 
 // workerResumeOwnGroundHint is the step this face NAMES for freeing its own
 // ground. It is quoted as text, never invoked: a bare `gopi worktree release`
@@ -717,6 +522,13 @@ func pwdOrEmpty() string {
 // behalf — one spelling per face, one grep (the resumeProgName /
 // taskProgName / workerProgTopLevel convention, Rule 1b).
 const workerResumeProgName = "gopi worker --resume"
+
+// workerResumeNextLabel names the repair line this face prints when the refusal
+// is a ROUTE rather than a dead end (the `ground-gone-resumable` kind). The
+// label exists so a reader can tell "here is what to run" apart from "here is
+// what failed" at a glance — the same posture the own-ground note adopted after
+// three sessions misread a neighbouring line (workerResumeOwnGroundNormalLabel).
+const workerResumeNextLabel = "next"
 
 // workerResumeRefusal renders the CONTRADICTION refusals of the resume mode.
 // It is a package function (not a method) so the validator's one caller reads

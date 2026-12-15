@@ -254,14 +254,12 @@ func repoSweepReportSpentBranch(repo, branch string, res *RepoSweepResult) (Task
 			strings.Join(rep.LiveRows, ", "))
 		// ALWAYS-ON stderr warn FIRST, then the notify event. The notify half
 		// alone is not enough (Rule 15a): NotifySyntheticEvent returns SILENTLY
-		// when the event is outside the operator's allow-list, and the shipped
-		// default list is "claimed,in_progress,completed,failed,superseded" —
-		// so on a
-		// default install the alarm this epic exists to raise would have been
-		// invisible. Measured 2026-09-19: the host's settings.json lists
-		// "…,stale,build-failed" and would still have dropped it. A live owner
-		// about to be pruned is a bug signal by definition; it must be visible
-		// even with notify unconfigured.
+		// when the event is outside the operator's allow-list, and an allow-list
+		// is whatever the operator configured — since 2026-12-06 the shipped
+		// default does carry every synthetic alarm (taskNotifyEventsDefault), so
+		// a DEFAULT install now hears this one, but any host with a narrower
+		// explicit list still would not. A live owner about to be pruned is a bug
+		// signal by definition; it must be visible even with notify unconfigured.
 		repoSweepWarnf("%s", summary)
 		NotifySyntheticEvent(repoSweepWouldPruneNoticeEvent, "", "", summary)
 	}

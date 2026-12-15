@@ -875,6 +875,37 @@ is the only door:
                              #   repo half (self-scheduling scripts, scheduler
                              #   install recipes, tracked state/lock artifacts) is
                              #   tested by: go test ./internal/testutil/ -run Rule35
+  gopi tool scratch-gc job-orphans
+                             # CENSUS the job-channel processes whose LAUNCHER IS
+                             #   GONE — the class JobStart can create and nothing on
+                             #   the host ever collects: a job child is spawned with
+                             #   Setsid and no Pdeathsig BY DESIGN (a job must outlive
+                             #   the call that started it), and the only thing that
+                             #   collects the tree is JobKill inside the SAME gopi. So
+                             #   when that gopi dies, the tree outlives it and reparents
+                             #   to this host's init. Measured here 2026-12-06: 19 such
+                             #   roots, oldest 35 days, three spin loops, eleven
+                             #   holding a loopback TCP port.
+                             #   DEFAULT IS A DRY RUN: one logfmt line per carrier
+                             #   (pid, verdict, age, ppid, state, startticks, children,
+                             #   ports, marker, cmd, reason) plus a summary line. The
+                             #   marker (GOPI_JOB_DESCENDANT) is OWNERSHIP, not an
+                             #   orphan test — a running job's descendants carry it
+                             #   too, so a carrier is an orphan only when its parent
+                             #   is an orphan-reparent target (init, or a systemd
+                             #   --user manager). Verdicts: killable / spinner /
+                             #   held (LISTENs on a port, or its subtree does — never
+                             #   killed: a port is a human decision) / live-parent
+                             #   (a RUNNING job) / unmeasurable (every unknown is a
+                             #   keep).
+                             #   --kill    SIGKILL every killable/spinner carrier and
+                             #             RE-MEASURE afterwards; survivors are
+                             #             reported by pid and exit non-zero. Every
+                             #             signal is addressed to one process and
+                             #             guarded by its kernel incarnation, never to
+                             #             a pgid or a name (Rule 42).
+                             #   --sample-ms N   CPU-sample window (default 300) used
+                             #             to tell a spinner from an idle tree.
   gopi tool scratch-gc -h         # this help (zero side-effects)
 
 The declared trees are the ones no bound used to reach (measured 2026-09-20:
@@ -1154,6 +1185,15 @@ func runScratchGCSubcommand(args []string) {
 			// host is running.
 			runScratchGCDeps()
 			return
+		case scratchGCJobOrphansFlag:
+			// The JOB-CHANNEL ORPHAN arm: it censuses the processes whose
+			// launcher is gone (Rule 35's forbidden shape would be a reaper that
+			// ticks; this is a pure read that only an explicit flag makes act),
+			// so it takes its OWN flags and never falls through to the sweep
+			// parser below — `--kill` must not be read as a sweep option.
+			sample, kill := scratchGCJobOrphansSampleFromArgs(args[1:])
+			runScratchGCJobOrphans(kill, sample)
+			return
 		}
 	}
 	// staleMin is this invocation's FLAG value for the stale window (0 = not
@@ -1274,9 +1314,9 @@ func runScratchGCSubcommand(args []string) {
 		case strings.HasPrefix(a, scratchGCStaleMinFlag+"="):
 			staleMin = scratchGCParseStaleMin(strings.TrimPrefix(a, scratchGCStaleMinFlag+"="))
 		default:
-			fmt.Fprintf(os.Stderr, "gopi %s: unexpected argument %q (want %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s or -h)\n",
+			fmt.Fprintf(os.Stderr, "gopi %s: unexpected argument %q (want %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s or -h)\n",
 				CliVerbScratchGC, a, scratchGCBaseFlag, scratchGCTreesFlag, scratchGCProfileFlag, scratchGCSandboxesFlag, scratchGCStubsFlag,
-				scratchGCRootsFlag, scratchGCDepsFlag, scratchGCGocacheFlag, scratchGCDryRunFlag, scratchGCExplainFlag, scratchGCStubsYesFlag, scratchGCStubsRootFlag,
+				scratchGCRootsFlag, scratchGCDepsFlag, scratchGCJobOrphansFlag, scratchGCGocacheFlag, scratchGCDryRunFlag, scratchGCExplainFlag, scratchGCStubsYesFlag, scratchGCStubsRootFlag,
 				scratchGCStaleMinFlag, scratchGCGocachePathFlag, scratchGCGocacheTrimFlag, scratchGCGocacheMaxGiBFlag, scratchGCGocacheHeadroomGiBFlag)
 			os.Exit(scratchGCExitError)
 		}

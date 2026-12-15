@@ -37,12 +37,12 @@ func runTaskMerge(opts *tasksOptions) {
 	for _, o := range counts.Outcomes {
 		fmt.Printf("merge %-32s %-10s %s\n", o.Branch, o.Action, o.Detail)
 	}
-	fmt.Printf("task merge (%s): repos=%d merged=%d deleted=%d dispatched=%d duped=%d concluded=%d rework-owned=%d conflict=%d exempt=%d contract-refused=%d build-refused=%d "+tools.TaskMergeActionHeadOffIntegration+"=%d failed=%d\n",
+	fmt.Printf("task merge (%s): repos=%d merged=%d deleted=%d dispatched=%d duped=%d concluded=%d rework-owned=%d stranded=%d exempt=%d contract-refused=%d build-refused=%d "+tools.TaskMergeActionHeadOffIntegration+"=%d failed=%d\n",
 		map[bool]string{false: "no-submit", true: "submit"}[opts.submit],
 		counts.Repos,
 		counts.Merged, counts.Deleted, counts.Dispatched, counts.Duplicated,
 		counts.Concluded, counts.ReworkOwned,
-		counts.Conflicted, counts.Exempt, counts.ContractRefused, counts.BuildRefused,
+		counts.Stranded, counts.Exempt, counts.ContractRefused, counts.BuildRefused,
 		counts.HeadOffIntegration, counts.Failed)
 	// Rebuild-after-merge (epic 2026-09-02): the manual merge round's LAST
 	// step — branches landed (merged/deleted), so the repo's declared build
@@ -61,7 +61,7 @@ func runTaskMerge(opts *tasksOptions) {
 	switch {
 	case counts.Failed > 0:
 		os.Exit(2)
-	case counts.Conflicted > 0 || counts.Dispatched > 0 || counts.ContractRefused > 0 ||
+	case counts.Stranded > 0 || counts.Dispatched > 0 || counts.ContractRefused > 0 ||
 		counts.BuildRefused > 0 || counts.HeadOffIntegration > 0:
 		// A refusal is a non-zero exit for the same reason the gates above are:
 		// a script or a post-receive hook reading this face must not be told

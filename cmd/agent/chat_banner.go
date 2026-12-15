@@ -54,6 +54,22 @@ const (
 	// mark is never drawn clipped (chatBannerArtRowsMax bounds its height;
 	// chatBannerLogoArt's own width bounds this).
 	chatBannerLeftColMin = 22
+	// chatBannerLeftColFull is the mark column's TARGET width: the column the
+	// WIDE wordmark needs, so the product's full name is drawn wherever the
+	// terminal can pay for it.
+	//
+	// WHY THE PANEL YIELDS TO IT (operator's report, 2026-11-24: the mark column
+	// is too narrow while the side panel is more than wide enough). The panel
+	// used to be paid FIRST out of the inner width, up to
+	// chatBannerPanelMaxCols, and the mark column took the remainder. Measured
+	// at 104 columns with a real 36-cell session uuid: the panel took 46 and the
+	// mark column got 51 — but the panel's own content asked for only 43 (its
+	// longest tip), so the layout was handing the panel cells no row of it could
+	// use, while at the 80-column width people actually open the mark column sat
+	// 4 cells short of the full wordmark. The direction is now the operator's:
+	// the MARK column is the fixed-width one (this constant), the panel takes
+	// what is left and is the elastic one.
+	chatBannerLeftColFull = 33
 	// chatBannerFactValueCells is how much room a fact VALUE may take. It caps
 	// the panel's width so a long path cannot push the mark column off its own
 	// floor; a longer value is shortened (chatBannerShortenDir) rather than
@@ -301,17 +317,18 @@ const (
 // then nothing in the panel is believed again.
 const (
 	// chatBannerTipNewlineKitty is the tip when the terminal ANSWERED the
-	// keyboard-protocol query: it reports Shift+Enter as its own event, so the
-	// key the operator would reach for anyway is the key to name.
-	chatBannerTipNewlineKitty = "Shift+Enter inserts a newline"
+	// keyboard-protocol query: it reports Ctrl+Enter as its own event
+	// (CSI 13;5u), so that is the key to name — Enter inserts a newline, and
+	// Ctrl+Enter sends.
+	chatBannerTipNewlineKitty = "Enter inserts a newline; Ctrl+Enter sends"
 	// chatBannerTipNewlineFallback is the tip on a terminal that stayed SILENT —
 	// the operator's own terminal (xterm; measured 2026-10-02, see
-	// devdoc/kitty-keyboard-protocol.md). It says BOTH things on purpose: the key
-	// that works, and why the obvious one cannot be offered. "Alt+Enter inserts a
-	// newline" alone leaves the operator who reaches for Shift+Enter with a
-	// submitted message and no explanation, and the reason is exactly what the
-	// negotiation measured.
-	chatBannerTipNewlineFallback = "Alt+Enter inserts a newline (this terminal cannot report Shift+Enter)"
+	// devdoc/kitty-keyboard-protocol.md). It says BOTH things on purpose: Enter
+	// still inserts a newline, Ctrl+Enter cannot be distinguished from Enter on
+	// this terminal, and the fallback key that DOES send is Ctrl+O. A tip that
+	// named only Ctrl+Enter would be a dead end here; the reason is exactly
+	// what the negotiation measured.
+	chatBannerTipNewlineFallback = "Enter = newline; no Ctrl+Enter here — Ctrl+O sends"
 )
 
 // chatBannerTipPriority ranks a MUST tip on the panel: LOWER IS EARLIER, and the
@@ -677,8 +694,42 @@ func chatBannerPanelCols(spec chatBannerSpec, inner int) int {
 	if w := chatBannerFactCells + 1 + factValue; w > want {
 		want = w
 	}
-	if max := inner - chatBannerLeftColMin; want > max {
-		want = max
+	// THE PANEL YIELDS ONE CELL AT A TIME — never the whole ramp in one step.
+	//
+	// THE DEFECT (operator's report, 2026-11-25). The cap used to be a two-way
+	// choice: `inner - chatBannerLeftColFull` when that still cleared the
+	// panel's floor, else `inner - chatBannerLeftColMin`. The switch happens at
+	// inner = chatBannerPanelColsMin()+chatBannerLeftColFull = 68, and it wrote
+	// the mark column's ENTIRE transition (chatBannerLeftColMin ->
+	// chatBannerLeftColFull, eleven cells) into that one step: measured, inner=67
+	// drew panel=45 / mark=22 and inner=68 drew panel=35 / mark=33 — ten cells
+	// leaving the panel and arriving in the mark between two ADJACENT terminal
+	// widths, so one column of resize reflowed every row of the screen.
+	//
+	// THE FIX IS A RAMP, NOT A CLAMP, and the two ends are untouched on purpose:
+	// below inner=68 the mark still holds its floor and the panel takes
+	// everything (byte-identical to the old narrow layout); from inner=68 the
+	// mark is handed ONE cell for each cell of inner — the panel keeps what it
+	// had while the debt is repaid — until it reaches chatBannerLeftColFull after
+	// eleven steps (inner=78), and from there the panel grows again into its own
+	// content demand. Every layout the old code drew at inner <= 67 and at
+	// inner >= 78 is therefore reproduced EXACTLY, and the eleven widths in
+	// between are the only ones that move: they are the widths the jump used to
+	// happen at.
+	markCols := chatBannerLeftColMin
+	if rampFirst := chatBannerPanelColsMin() + chatBannerLeftColFull; inner >= rampFirst {
+		// One cell of mark per cell of inner past the trigger — the +1 is the
+		// trigger width itself handing over its first cell.
+		markCols += inner - rampFirst + 1
+	}
+	if markCols > chatBannerLeftColFull {
+		// Past the ramp the mark column is the FIXED-WIDTH one (the operator's
+		// direction, 2026-11-24): every further cell of inner belongs to the
+		// panel, which is the elastic column.
+		markCols = chatBannerLeftColFull
+	}
+	if cap := inner - markCols; want > cap {
+		want = cap
 	}
 	return want
 }
@@ -984,15 +1035,26 @@ type bannerFact struct {
 // panel growing past the box's row budget.
 func chatBannerRightColumn(spec chatBannerSpec, cols int, tips []string, facts []bannerFact) []bannerRow {
 	rows := make([]bannerRow, 0, len(tips)+len(facts)+4)
+	// add prints one line of text, FOLDED onto as many rows as it needs. A
+	// sentence that does not fit the panel is wrapped, never cut: the panel's
+	// width is a layout budget, and spending it by dropping the end of a tip
+	// silently deletes the half that explains WHY the tip exists (measured: the
+	// silent-terminal newline tip lost "(this terminal cannot report
+	// Shift+Enter)" and kept only the advice).
 	add := func(style lineedit.Style, text string) {
-		row := bannerRow{}
-		row.addBounded(style, text, cols)
-		row.padTo(spec.pal.Hint, cols)
-		rows = append(rows, row)
+		for _, line := range lineedit.WrapToCols(text, cols) {
+			row := bannerRow{}
+			row.addBounded(style, line, cols)
+			row.padTo(spec.pal.Hint, cols)
+			rows = append(rows, row)
+		}
 	}
 	// addFact prints one label/value pair: the label padded into
 	// chatBannerFactCells so the panel's values line up in a column, and the
-	// value bounded to the room actually left.
+	// value bounded to the room actually left. A FACT VALUE IS CROPPED, not
+	// folded — the opposite of a tip — because a shortened path or uuid is still
+	// itself (and chatBannerIdentityValue marks the elision), whereas a folded
+	// value would break the label/value alignment the column exists for.
 	addFact := func(f bannerFact) {
 		if f.value == "" {
 			return
@@ -1273,13 +1335,22 @@ func chatBannerTips(spec chatBannerSpec, cols int) []string {
 		if tip.applies != nil && !tip.applies(spec) {
 			continue
 		}
-		out = append(out, chatBannerCrop(tip.text, cols))
+		// NOT CROPPED HERE, and that is the operator's direction (2026-11-24:
+		// the side panel may fold a long line onto a second row). The panel
+		// used to crop every tip to its own width, which made the panel's width
+		// a hard gate on what could be SAID: measured at 100 columns, the
+		// silent-terminal newline tip (71 cells) rendered as "Alt+Enter inserts
+		// a newline (this terminal …", i.e. the advice survived while the
+		// reason it is needed did not. Cropping is right for a fact VALUE (a
+		// truncated path is still a path), but a sentence is WRAPPED, not cut —
+		// chatBannerRightColumn folds whatever does not fit.
+		out = append(out, tip.text)
 		if len(out) >= chatBannerTipsMax {
 			return out
 		}
 	}
 	for _, tip := range chatBannerRotateTips(spec, chatBannerTipsMax-len(out)) {
-		out = append(out, chatBannerCrop(tip, cols))
+		out = append(out, tip)
 	}
 	return out
 }
@@ -1385,24 +1456,16 @@ const chatBannerToolsHint = "  (tools ON)"
 // drift apart: each half is a claim about internal/lineedit's own key map.
 const (
 	// chatBannerNewlineKey is the key that inserts a newline WITHOUT submitting
-	// on EVERY terminal gopi can run on: the decoder turns ESC + CR/LF into
-	// KeyNewline (lineedit/keys.go decodeEscape), which is the same key the
-	// encoder-free path depends on. It is the operator's own measured fact
-	// (2026-10-02: pressed on a real terminal, the newline went in).
-	chatBannerNewlineKey = "Alt+Enter"
-	// chatBannerEnterSendsFact is the other half of the sentence, and it names
-	// only what the DECODER does: a bare CR is Enter (keys.go), so the keystroke
-	// the user already knows is the one that sends.
-	//
-	// WHY THIS AND NOT Shift+Enter. A terminal that never answers the kitty
-	// keyboard query hands Shift+Enter as a bare CR, so on this operator's
-	// terminal the two are the same byte — but the surface cannot yet say which
-	// of the three cases THIS terminal is in, and asserting one of them on the
-	// screen would be a guess printed as a fact. The tri-state wording is the
-	// sibling task's own deliverable (task 01a0fadf: "应反映本终端实测的三态而非写死
-	// 文案"), so this line stays on the two facts that hold on every terminal
-	// rather than pre-empting a sentence that task owns.
-	chatBannerEnterSendsFact = "Enter sends"
+	// on EVERY terminal gopi can run on: a bare Enter is content now (the
+	// decoder maps CR/LF to KeyEnter/KeyNewline, both inserted as "\n"), so the
+	// key the operator already presses is the newline. Alt+Enter still inserts
+	// one too (lineedit/keys.go decodeEscape), and the tip names Enter because
+	// that is the undiscoverable half.
+	chatBannerNewlineKey = "Enter"
+	// chatBannerEnterSendsFact is the other half of the sentence on a terminal
+	// that reports Ctrl+Enter distinctly: the submit gesture. The fallback
+	// (Ctrl+O) is named by chatBannerTipNewlineFallback instead.
+	chatBannerEnterSendsFact = "Ctrl+Enter sends"
 )
 
 // chatBannerRotatingTip is the rotating pool's entry: the line plus how often it

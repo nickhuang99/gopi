@@ -130,6 +130,56 @@ recognised by payload hash, canonical hash and trigram similarity — and `--liv
 narrows the report to claimable rows. It is report-only and exits **2** when
 twins were found, which is the CI-visible half of its contract.
 
+## `published` — does PUBLIC actually serve this content?
+
+`gopi task published` is the **publication-side self-proof**, and it exists
+because every other delivery witness can be green while the content is not
+live: a local commit, a local branch, a row marked `completed` and a merged
+`master` all describe THIS side. The question it answers is the one only the
+public side can answer — *does the PUBLIC branch serve this local ref's
+content?*
+
+It asks the public side (`git ls-remote`) for the tip of `--branch`, then
+compares the **git object id** of `--path` on both sides, byte for byte. An
+object id is the only witness that cannot be green while the content is not
+live, which is why the comparison is an id and not a size, a timestamp or a
+diff of the two sides.
+
+The flags, in the order the synopsis prints them:
+
+- `--ref R` — the LOCAL revision to compare (a sha, a branch, a tag).
+- `--path P` — repository-relative path of the file under judgement.
+- `--remote NAME` — the remote git knows; default `origin`.
+- `--branch B` — the branch ON THE PUBLIC SIDE; default `master`. It is the
+  public branch, not the local one, so the two may differ and often do.
+- `--repo DIR` — the clone the read-only git commands run in; default the
+  current directory.
+- `--json` — machine-readable answer: both blob ids and sizes, the tip, and
+  whether a fetch happened.
+
+**Four statuses, and the difference between them is the command's whole
+content:**
+
+- **0 `published`** — both sides were read and the ids are identical.
+- **1 `not-published`** — both sides were read and the ids DIFFER. It names
+  both ids, so the reader can act without re-running anything.
+- **2 `usage`** — the question was not asked completely (a missing `--path`,
+  an unknown flag). It is this verb's OWN usage status and never the family's
+  generic 1, because on this verb **1 already means "both sides measured, the
+  ids differ"** — the two must not collapse into one exit code.
+- **3 `unverified`** — at least one side could not be read. **An unmeasurable
+  question is not a "no" and it is emphatically not a "yes"**: a remote that
+  does not answer, an unreachable `--branch`, or an object absent on both
+  sides reports `UNVERIFIED` with its own sentence, never a verdict.
+
+It is **READ-ONLY by construction**: it moves no ref and pushes nothing. It
+may FETCH the public tip into this object store when the tip is absent
+locally — bounded and reported in the answer, never silently.
+
+The `-h` page carries the syntax index; this section carries the contract, and
+`devdoc/gopi-task-help-surface-inventory.md` is the third document that lists
+the verb's flags beside the test that drives it.
+
 ## The four retired audits (2026-10-30, task 01a18799)
 
 `for-branch`, `branch-refs`, `orphans` and `stranded` are **retired spellings**.
@@ -166,7 +216,7 @@ on `gopi task -h`, and own no implementation. What they were:
   says the run is over while the ledger calls it live). Both halves are still on
   the read: `gopi task show <id>` prints the ledger status AND the advisory
   ground line for the same row, and a run log is a file —
-  `/home/user/.gopi/sessions/<task-id>/output.log`. `gopi task list --status pending`
+  `~/.gopi/sessions/<task-id>/output.log`. `gopi task list --status pending`
   marks an unclaimable row `[queue-skip]` with the parent gate's own reason.
 
 The one thing that did NOT die with those files is the shared instrument they
@@ -225,6 +275,61 @@ NOT a master switch and it is not "skip the check":
 Use it to close a row whose delivery is known to be out of band (an operator
 move, a manual push, a hand-verified artifact). Leaving the row OPEN is the other
 honest answer, and it keeps the row on the delivery queue.
+
+`gopi task update --clear-ground` is the **FIRST of the two recorded steps**
+that MOVE a row whose ground is already recorded, and it is where the ground
+refusal sends its reader. A ground is single-owner by construction — the
+merger's attribution, the sweep's ownership arm and the finish recycle all read
+the pair `deliverable.worktree` + `branch` — so a re-point is never one write:
+
+1. `--clear-ground` REMOVES the pair, REQUIRES `--reason`, and writes the reason
+   plus **both** old values to the append-only trail as `ground_cleared`. It
+   touches neither the repo axis, nor the secondary grounds, nor the
+   attachments manifest.
+2. `gopi task update <task_id> --repo <path-to-live-worktree>` then STAMPS the
+   new one, through the unchanged never-rebind guard — which by then has
+   nothing left to re-bind.
+
+The two flags are **mutually exclusive by name**: honouring both in one
+invocation would be exactly the one-step rebind the 2026-09-12 foreign-owner
+guard exists to forbid, behind a trail that looked audited. The parser refuses
+the pair and names both steps in the order to type them, so a reader who tries
+the short form is told the long one rather than left to guess.
+
+`gopi task update --kind <SHAPE> [--artifacts-dir <DIR>]` DECLARES the row's
+**deliverable shape** after it was submitted. It exists for the row whose
+deliverable is FILES rather than a commit and whose files already live somewhere
+on disk — 100 `.h3m` maps under `/home/user/diabloforum/maps/2026-12-12/`, an
+installed tree, a backup directory. Those rows were submitted before the shape
+could be declared (or before anyone knew it), `submit` is not re-openable, and
+the close-out could answer only `produced-nothing` (refused, needing `--force`)
+or `unverified` (a terminal state that can never become `verified`).
+
+- **`artifacts`** is the only declarable value this build can prove; anything
+  else is refused BY NAME, exactly as at `submit`.
+- **`--artifacts-dir`** names WHICH directory, as an **absolute** path — it is
+  measured later, by the close-out, from a different working directory, so a
+  relative spelling would name a different place at every reading. Omitted, the
+  measured directory is the default under the row's own session tree
+  (`<gopi-home>/.gopi/sessions/<task-id>/artifacts`). A directory passed WITHOUT
+  the shape is refused by name: a directory is only measurable under it.
+- **The criterion is unchanged** from the shape's own definition: regular,
+  non-empty, non-dot files directly in that directory, each file's mtime against
+  the row's EARLIEST attempt start. None of them ⇒ `produced-nothing` ⇒ the
+  completed writeback is REFUSED (and `--force` waives it, recording the
+  waiver). An unreadable execution clock or an unreadable directory ⇒
+  `unverified`, which never refuses — refusing what could not be MEASURED is what
+  wedged row `01a183fa`.
+- **Only an OPEN row may declare** (`pending` / `claimed` / `in_progress`). The
+  shape is the premise the close-out judges by, so writing it after the verdict
+  would be editing the answer sheet after it was marked; every terminal status is
+  refused by name, with the operator's escape named beside it.
+- **The declaration is a statement, never an inference.** Nothing scans a
+  directory and decides a row is artifact-shaped; a row that declares nothing
+  keeps the repository measurement byte for byte, including its zero-commit
+  guard. The declaration and the directory are carried on the deliverable blob
+  (`{"kind":"artifacts","artifacts_dir":"/abs/path"}`), and `gopi task show`
+  renders both as `deliverable.kind:` / `deliverable.artifacts:`.
 
 Each ledger verb's synopsis line in `gopi task -h` carries that verb's FULL
 flag list, so the page stays a complete syntax index and the reasoning lives

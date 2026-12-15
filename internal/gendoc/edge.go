@@ -1410,11 +1410,17 @@ func anchorFindings(root, doc string, pop anchorPopulation) []string {
 			continue
 		}
 		trimmed := strings.TrimSpace(lines[num-1])
+		// THE REPAIR HINT (see anchor_candidates.go): a finding that names only
+		// the defect sends the reader to a grep. Computed ONCE per drifted
+		// anchor, for the three arms below, and empty when the file offers no
+		// declaration to suggest — where it then appends nothing rather than a
+		// sentence about a read that established nothing.
+		hint := declarationCandidates(root, file, num)
 		switch {
 		case trimmed == "":
-			findings = append(findings, fmt.Sprintf(regionAnchorNotADeclarationFormat, doc, ref, pop.sentence, AnchorBlankLineVerdict))
+			findings = append(findings, fmt.Sprintf(regionAnchorNotADeclarationFormat, doc, ref, pop.sentence, AnchorBlankLineVerdict+hint))
 		case strings.HasPrefix(trimmed, CommentPrefix):
-			findings = append(findings, fmt.Sprintf(regionAnchorNotADeclarationFormat, doc, ref, pop.sentence, AnchorCommentLineVerdict))
+			findings = append(findings, fmt.Sprintf(regionAnchorNotADeclarationFormat, doc, ref, pop.sentence, AnchorCommentLineVerdict+hint))
 		case isSeparatorOnlyLine(trimmed):
 			// THE THIRD OUTCOME (task 01a1b0c7). A target made of nothing but
 			// brackets and separators declares nothing, so an anchor landing
@@ -1423,7 +1429,7 @@ func anchorFindings(root, doc string, pop anchorPopulation) []string {
 			// invisible to BOTH populations. It is an ADDITION: the two arms
 			// above are untouched, and the order is the measured one (a `// }`
 			// line is a comment before it is punctuation).
-			findings = append(findings, fmt.Sprintf(regionAnchorNotADeclarationFormat, doc, ref, pop.sentence, AnchorSeparatorOnlyVerdict))
+			findings = append(findings, fmt.Sprintf(regionAnchorNotADeclarationFormat, doc, ref, pop.sentence, AnchorSeparatorOnlyVerdict+hint))
 		}
 	}
 	return findings

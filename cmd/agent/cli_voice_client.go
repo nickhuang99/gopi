@@ -836,7 +836,7 @@ func voiceCaptureStreaming(dev voiceDevice, seconds int) ([]byte, error) {
 // spawned it and any tool that signals groups) are outside it. See also
 // killChildTree's os.Getpgrp() guard, the second half of this defence.
 func voiceRecorderSysProcAttr() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{Setpgid: true}
+	return childGroupSysProcAttr()
 }
 
 // stopVoiceRecorder ends a recorder whose window is complete: the stop signal

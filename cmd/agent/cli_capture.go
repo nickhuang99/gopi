@@ -291,6 +291,11 @@ func runCaptureSubcommand(args []string) {
 		fmt.Fprintf(os.Stderr, "gopi %s: %v\n", CliVerbCapture, err)
 		os.Exit(1)
 	}
+	// ADVISORY FIRST (cli_x11residue.go): a left-over input-only full-screen
+	// window makes this capture silently useless — it covers the desktop and
+	// receives every click — so it is reported before any pixels are taken, and
+	// never made a refusal.
+	warnX11ResidueBeforeDisplayUse(req.display)
 	// The listing is not a capture: it is dispatched BEFORE the engine so that
 	// the read-only mode cannot inherit a write path (it has no output file to
 	// report, and the conflict/--out refusals above already ran).

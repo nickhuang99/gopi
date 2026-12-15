@@ -1253,7 +1253,7 @@ func measuredEntry(tree DeclaredTree, path string, isDir bool, now time.Time) Tr
 // this function says which one it is: NO holder is consulted here (grep this
 // body — `held`/`Holder` appear zero times). It is a WALK OF THE TREE, filtered
 // by entryName and nothing else, which makes `holding_n` EQUAL to the probe's
-// `entries` on every tree (measured 2026-10-27 on the host: 46 tree lines
+// `entries` on every tree (measured 2026-10-27 on this host: 46 tree lines
 // across four invocations, `entries != holding_n` on ZERO of them; the pair
 // `budget-runs entries=431 holding=9175448847 holding_n=431` is that identity).
 //

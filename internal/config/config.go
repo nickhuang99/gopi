@@ -137,6 +137,18 @@ type Config struct {
 	// env channel over this key.
 	AudioVerbose bool `json:"audio_verbose,omitempty"`
 
+	// VoiceSilenceExitSeconds is the `/voice` mode's SILENCE BOUND: how many
+	// seconds of CONSECUTIVE silent recording windows end the mode (equal to
+	// pressing Esc — the transcript already on the line is kept).
+	//
+	// Zero means UNCONFIGURED and resolves to
+	// config.DefaultVoiceSilenceExitSeconds through the ONE reader,
+	// ResolveVoiceSilenceExitSeconds (Rule 2). It is an int rather than a
+	// duration string because the loop counts WINDOWS of a known length, and a
+	// value in the same unit it is compared in cannot be mis-scaled at the call
+	// site.
+	VoiceSilenceExitSeconds int `json:"voice_silence_exit_seconds,omitempty"`
+
 	// ── the PRE-RENAME surface, still read (2026-10-09) ────────────────────
 	//
 	// Every field below is the old spelling of something now inside
@@ -172,6 +184,19 @@ type Config struct {
 	// not the raw list — two readers of one list is how a message and a check
 	// drift apart.
 	audioEngineParamUnknown []AudioEngineUnknown
+	// The COMMAND POLICY has the same treatment, one layer over: encoding/json
+	// cannot tell a knob this build models from a typo, and a typo in that block
+	// configures NOTHING while reading like a policy in force — so the block is
+	// judged by its OWN strict reader at load time (see settings.go, which refuses
+	// the document) and this field is only its MODELLED-KEY mirror.
+	//
+	// CommandGuardRaw is the `command_guard` block AS WRITTEN, so the block is a
+	// MODELLED settings key (a key with no field prints as
+	// "unrecognized — so it is IGNORED", the measured 2026-11-13 defect) while the
+	// POLICY a run acts on is only ever produced by the strict decoder
+	// (DecodeCommandGuardPolicy), which refuses a misspelled sub-key by name. The
+	// raw map is a mirror for the report's benefit and is read by nobody else.
+	CommandGuardRaw map[string]json.RawMessage `json:"command_guard,omitempty"`
 	// rawTopLevel is the settings document's own top level, kept so a question
 	// about what the FILE carries (a retired key, an unmodelled block) can be
 	// answered without a second read — see SettingsCarriesKey.
@@ -255,8 +280,17 @@ type Config struct {
 	RawLogDir string `json:"raw_log_dir,omitempty"`
 
 	// --- tools (bash / file / websearch / memory) ---
-	BashTimeoutSec   int    `json:"bash_timeout_sec,omitempty"`
-	BashIdleSec      int    `json:"bash_idle_sec,omitempty"`
+	BashTimeoutSec int `json:"bash_timeout_sec,omitempty"`
+	BashIdleSec    int `json:"bash_idle_sec,omitempty"`
+	// JobTermGraceSec and JobSweepSec are the job channel's parent-death
+	// binding (row 01a24850): the SIGTERM→SIGKILL grace a job tree gets once
+	// the gopi process that started it is gone, and how often the wrapper's
+	// watcher looks. Settings keys job_term_grace_sec / job_sweep_sec; env
+	// GOPI_JOB_TERM_GRACE_SEC / GOPI_JOB_SWEEP_SEC; CLI --job-term-grace /
+	// --job-sweep. Resolved in exactly one place — config.JobTermGraceSec and
+	// config.JobSweepSec (internal/config/jobwatch.go).
+	JobTermGraceSec  int    `json:"job_term_grace_sec,omitempty"`
+	JobSweepSec      int    `json:"job_sweep_sec,omitempty"`
 	ToolTimeoutSec   int    `json:"tool_timeout_sec,omitempty"`
 	AllowDangerous   bool   `json:"allow_dangerous,omitempty"`
 	WebSearchScripts string `json:"websearch_scripts_dir,omitempty"`
@@ -499,6 +533,19 @@ type Config struct {
 	// (cmd/agent/memory_sync_on_store_retired.go).
 	MemorySyncOnStore string `json:"memory_sync_on_store,omitempty"`
 
+	// MemorySyncMaxRows is the per-session row cap of a MANUAL memory-asset
+	// sync (settings key "memory_sync_max_rows"): how many knowledge rows ONE
+	// `gopi memory sync` invocation may ship, so a corpus larger than one ssh
+	// bound can be converged by repeating the command. Resolved in exactly one
+	// place — config.ResolveMemorySyncMaxRows (env GOPI_MEMORY_SYNC_MAX_ROWS >
+	// here > MemorySyncMaxRowsDefault), the CLI flag `--max-rows` publishing
+	// into that env var. A value below 1 is an error (there is no "unbounded"
+	// spelling).
+	//
+	// 0 means "the key is absent" — the resolver falls through to the default
+	// — because a stated 0 is REFUSED, so the two cannot be confused.
+	MemorySyncMaxRows int `json:"memory_sync_max_rows,omitempty"`
+
 	// --- task staleness (stale-REPORT grace) ---
 	// TaskStallSec is the heartbeat-stall grace: an in_progress row whose
 	// last_toolcall_at (created_at fallback) is older than this many
@@ -619,6 +666,66 @@ type RepoConfig struct {
 	// Absent (the default) = the refusal stands, so a bare `git tag`-shaped
 	// burial can never happen by configuration drift.
 	ArchiveBuryOverride string `json:"archive_bury_override,omitempty"`
+
+	// Delivery declares WHERE this repository's finished work is delivered —
+	// the per-repo answer the clone channel used to GUESS from the host-level
+	// `dev_repo` (epic 01a20a61, measured 2026-11-24).
+	//
+	// WHY IT EXISTS: `dev_repo` is a HOST-LEVEL single value — on this host it is
+	// `peer1:/home/user/work/gopi`, gopi's own repository — so before this key
+	// every project on the host delivered into THAT repository or nothing. Two
+	// structural facts made that unreadable: one value served all projects, and
+	// this struct carried no per-repo source or target at all.
+	//
+	// THE THREE SHAPES a project can have, all normal (delivery_destination.go
+	// carries the measured detail and the code that decides between them):
+	//
+	//	① with a git server      — a bare repo, a host configured to receive, a
+	//	                           forge. Delivery pushes the integration branch.
+	//	② with NO server         — a plain local repository with no remote at all.
+	//	                           THIS IS NORMAL, NOT A DEFECT, and it MUST be
+	//	                           supported: delivery pushes the run's own
+	//	                           `refs/heads/task/<id>` (a new ref, which git
+	//	                           accepts) and the MERGE stays local. Most
+	//	                           projects may have no git remote server.
+	//	③ no git at all          — a working directory that is not a repository;
+	//	                           the pre-existing worktree channel, untouched.
+	//
+	// ABSENT = not declared, and the channel then measures the row's own
+	// repository (never a silent redirect to `dev_repo`: a destination that
+	// cannot take the delivery is an ERROR naming it — putting a worker's commits
+	// in another project's checkout is how four rows reported completed with the
+	// work gone).
+	Delivery string `json:"delivery,omitempty"`
+}
+
+// RepoDeliveryKey is the settings key carrying a repo's delivery target (Rule
+// 1b: the key is spelled once, and every message that names it takes it here).
+const RepoDeliveryKey = "delivery"
+
+// DeliveryTargetFor returns the delivery target declared for repo. found=false
+// means the repository declared none — which is NOT an error and NOT a reason to
+// substitute another repository: the caller measures the row's own repo instead.
+// A settings file that cannot be READ is reported as an error rather than
+// answered with "" (Rule 15: an unreadable declaration must not read as "declares
+// nothing").
+func DeliveryTargetFor(repo string) (target string, source string, err error) {
+	repo = strings.TrimSpace(repo)
+	if repo == "" {
+		return "", "", nil
+	}
+	cfg, err := FromSettingsFile(ResolveSettingsPath())
+	if err != nil {
+		return "", "", fmt.Errorf("config: %s: %w", ReposSettingsKey, err)
+	}
+	rc, ok := cfg.Repos[repo]
+	if !ok {
+		return "", "", nil
+	}
+	if t := strings.TrimSpace(rc.Delivery); t != "" {
+		return t, fmt.Sprintf("settings %s[%s].%s", ReposSettingsKey, repo, RepoDeliveryKey), nil
+	}
+	return "", "", nil
 }
 
 // RepoArchiveBuryOverrideKey is the settings key carrying a repo's explicit
@@ -642,6 +749,51 @@ func ArchiveBuryOverrideFor(repo string) string {
 	return strings.TrimSpace(rc.ArchiveBuryOverride)
 }
 
+// RepoDeliveryElsewhere answers whether `repo`'s OWN declaration sends its
+// delivery somewhere OTHER than itself — the question the local-integration
+// delivery shape asks before it merges into a project's own trunk
+// (delivery_local_integration.go).
+//
+// WHY NOT "is it declared in the `repos` table at all", which is what this shape
+// first asked and what the fixture on this host disproved: measured 2026-11-30,
+// /home/user/work/suyu — the INDEPENDENT project this epic is about, whose master
+// never received the work — IS declared, as
+//
+//	{"build": "echo 'suyu is a data project: no build step'", "delivery": "/home/user/work/suyu"}
+//
+// and `/home/user/work/sudoku` is declared too. A project declaring a `build` and
+// naming ITSELF as the delivery point is still independent: nobody merges its
+// `task/<id>` branches. So presence in the table decides nothing, and a criterion
+// keyed on it would have excluded the very repository the defect was measured on.
+// What DOES decide it is the declaration's SUBSTANCE — a delivery target that
+// resolves to a different repository means this project has a delivery path of its
+// own, and merging into its local trunk behind that path's back is not this
+// channel's decision.
+//
+// A settings document that cannot be READ is an ERROR, never "not elsewhere": the
+// two answers lead to different actions (merge here vs. deliver a task branch), and
+// a read failure must not pick one silently (Rule 15).
+func RepoDeliveryElsewhere(repo string) (string, error) {
+	repo = strings.TrimSpace(repo)
+	if repo == "" {
+		return "", nil
+	}
+	target, _, err := DeliveryTargetFor(repo)
+	if err != nil {
+		return "", err
+	}
+	if target == "" {
+		return "", nil
+	}
+	// The same repository spelled two ways is the same delivery point: compare the
+	// cleaned paths (Rule 13/14 — one comparison, and it is the one the rest of the
+	// system uses for a local path).
+	if filepath.Clean(target) == filepath.Clean(repo) {
+		return "", nil
+	}
+	return target, nil
+}
+
 // NotifySettings is the settings.json "notify" section — the durable
 // task-notify configuration. Every field mirrors one GOPI_TASK_NOTIFY_*
 // env var; ResolveNotify merges the sources per-knob (env > settings >
@@ -660,7 +812,7 @@ type NotifySettings struct {
 	// Events is the comma list of statuses/synthetic alarm events that fire
 	// (GOPI_TASK_NOTIFY_EVENTS); "all" = every status plus every synthetic
 	// alarm. Empty = the code default
-	// claimed,in_progress,completed,failed,superseded (internal/tools'
+	// every synthetic alarm plus cancelled,completed,failed,superseded (internal/tools'
 	// taskNotifyEventsDefault, which every WRITABLE status must either join
 	// or be recorded as a deliberate exclusion from — Rule 1/13).
 	Events string `json:"events,omitempty"`

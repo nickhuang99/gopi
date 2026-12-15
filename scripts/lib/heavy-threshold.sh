@@ -41,6 +41,37 @@ heavy_inventory_rel="testdata/heavy-tests.tsv"
 # scripts exclude the same set the Go gate enforces.
 heavy_gate_packages="internal/standards internal/stylegate"
 
+# heavy_e2e_package — the END-TO-END tree, which is an EXPLICITLY-REQUESTED set
+# and never part of a DERIVED default scope.
+#
+# THE MEASURED DEFECT THIS NAMES (task 01a1e602, 2026-11-17). The no-argument
+# entry point derives its scope by mapping each changed .go file to its PACKAGE
+# DIRECTORY, so a one-line fix inside the e2e tree selects the WHOLE package:
+# measured `scripts/test-budget.sh ./testsuite/` = 860s wall / 169 tests / 133
+# finished arms (ΣElapsed 843.9s), on a suite where only 3 tests are classified
+# heavy. That is ~43x the 20s a fix of a few lines should cost, and it is paid
+# by every worker whose diff happens to touch that directory.
+#
+# WHY A PACKAGE NAME AND NOT MORE heavytest.Require CALLS: the classification
+# axis is "cost per test"; the problem here is "cost per PACKAGE SELECTION".
+# Requiring all 60 files would still run them whenever the package is selected,
+# and it would drop the three already-classified tests' meaning. The selection
+# is decided in ONE place — the script's default-scope derivation — so the fix
+# belongs there, and this constant is the one spelling of "which tree".
+#
+# The value is compared against a package pattern's DIRECTORY, normalised (a
+# trailing slash and an optional `/...` suffix are the same tree), so a caller
+# who names it themselves — `scripts/test-budget.sh ./testsuite/`, or the
+# Makefile's named opt-in — is untouched by the drop.
+heavy_e2e_package="testsuite"
+
+# heavy_e2e_make_target — the ONE named way to ASK for the e2e tree. It is a
+# make target rather than an environment variable on purpose (Rule 2/21: a knob
+# needs one reader, and an inheritable env var is the shape `heavytest`'s own
+# boundary work had to fence off): naming the target is the request, and there is
+# no state a worker can inherit by accident.
+heavy_e2e_make_target="test-e2e"
+
 # heavy_derive_cmd — the ONE command the report prints so a reader can re-derive
 # the inventory instead of hand-adding a row.
 heavy_derive_cmd="scripts/heavy-derive.sh"

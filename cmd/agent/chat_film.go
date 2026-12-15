@@ -516,7 +516,14 @@ func runChatFilmOut(filmDir, replayTarget, gifPath, terminalName string, beat ch
 	// driver, which is what decides whether the delivery cap applies to it (see
 	// filmDeliveryCanvas).
 	explicit := beat.colsSet || beat.rowsSet
-	producer := chatFilmProducerArgv(exe, replayTarget, scratchDir, cols, rows)
+	// THE OPERATOR'S OWN REQUEST TRAVELS WITH THE PRODUCER (chatFilmProducerArgv's
+	// comment carries the defect this closes): the two words were accepted on this
+	// command line and never reached the process that draws the beats, so every
+	// film was turn 1 → the protocol's default however the operator asked.
+	producer := chatFilmProducerArgv(exe, replayTarget, scratchDir, cols, rows, filmProducerAsk{
+		fromTurn: beat.prefixTurns,
+		maxBeats: filmProducerMaxBeats(beat),
+	})
 	if term.SupportsSessionLog() {
 		fmt.Fprintf(os.Stderr, chatFilmNotice+"producer: %s (its output is appended to %s)\n", filmProducerInvocation(producer), producerLog)
 	}

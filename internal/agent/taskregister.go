@@ -147,7 +147,7 @@ const (
 	// claim that was actually withheld, and the sentence still opens with
 	// `LEFT OPEN` so an operator's existing grep and this run's own e2e keep
 	// meaning what they meant — the claim IS still unwritten.
-	autoTaskNotDeliveredFormat = "task ledger: %s LEFT OPEN — the delivery did not land (no `%s` claim is written), so the row lands `%s`; recover with `gopi session resume %s` or reissue it: %s"
+	autoTaskNotDeliveredFormat = "task ledger: %s LEFT OPEN — the delivery did not land (no `%s` claim is written), so the row lands `%s`; %s: %s"
 
 	// autoTaskTerminalHintFormat is the FAILED hint for a failure the taxonomy
 	// marks NOT recoverable (account-level: the provider account itself is
@@ -158,6 +158,32 @@ const (
 	// error digest appended right after (ErrorRecord.Remedy). %s is again the
 	// row's task id, which is the resume target.
 	autoTaskTerminalHintFormat = " | FAILED — NOT recoverable by resume: `gopi session resume %s` would replay into the same failure — fix the cause first, then resume for context"
+
+	// autoTaskUnrecoverableHintFormat is the FAILED hint for a row a resume
+	// CANNOT continue AT ALL — the third arm, added by row 01a23248 and the one
+	// the two above were both missing.
+	//
+	// WHY `status == failed` IS NOT ENOUGH TO PROMISE A RESUME (measured on the
+	// operator's ledger, 2026-12-01). Every arm in this file decided its pointer
+	// from the STATUS — a word somebody wrote — and never asked whether the run
+	// left anything a resume can replay. Measured on the first 40 `failed` rows:
+	// 4 carry the resume pointer and ALL FOUR name a session directory that does
+	// not exist, and `gopi session resume` refuses exactly those rows with exit
+	// 1 / verdict `never-started` ("NO RUN OF IT EVER STARTED"). The advice and
+	// the verb it named measured different facts; the ledger kept the false
+	// sentence forever because it was written at failure time.
+	//
+	// SO THE POINTER IS NOW DECIDED BY THE SAME CLASSIFIER THE REFUSAL USES
+	// (tools.TaskRowResumeState, via tools.TaskResumePointerFor — Rules 13/14).
+	// Resumable → the sentences above, BYTE FOR BYTE (the overwhelming majority
+	// of failed rows HAVE a run directory; rewording them would churn an
+	// operator's line for no measured reason). Not resumable → THIS sentence,
+	// which names the verb being ruled out, the REASON ("no run directory" vs
+	// "no checkpoint" — two different remedies that must not be merged), and the
+	// door that is actually open, asked from that verb's own gate
+	// (task clone / task submit). %s is the whole clause, rendered by
+	// tools.TaskResumePointerSentence; there is no second %s to drift.
+	autoTaskUnrecoverableHintFormat = " | FAILED — %s"
 
 	// NOTE (unclassified failures): there is deliberately NO third hint. An
 	// error nothing classified (CategoryUnknown) keeps
@@ -260,6 +286,40 @@ func normalizeTaskSummary(s string) string {
 // logAutoTaskf reports auto-registration outcomes: via the agent logger when
 // one exists, straight to stderr otherwise (tests build Agent{} literals with
 // a nil Logger).
+// autoTaskResumeHint is THE ONE decision for a failed row's recovery pointer
+// (row 01a23248), asked by all four append points in this file. It renders the
+// row's EXISTING sentence byte for byte when a resume can continue it, and the
+// shared unrecoverable clause when the runner found no run directory or no
+// checkpoint.
+//
+// WHY `status == failed` WAS NOT ENOUGH, measured, and why the check belongs
+// HERE rather than in each format string: the loader decided the pointer from
+// the status alone. On the operator's ledger, 4 of the first 40 `failed` rows
+// carry `recoverable: \`gopi session resume <id>\“ and all four name a session
+// directory that does not exist; `gopi session resume` refuses them with exit 1
+// and verdict `never-started` ("NO RUN OF IT EVER STARTED"). A promise written
+// at failure time and a refusal the verb prints today are the same question
+// answered twice — so this function asks it ONCE, through tools (Rules 13/14),
+// which is the same classifier the refusal measures with.
+func autoTaskResumeHint(taskID string) string {
+	if tools.TaskResumePossible(taskID) {
+		return fmt.Sprintf(autoTaskResumeHintFormat, taskID)
+	}
+	return fmt.Sprintf(autoTaskUnrecoverableHintFormat, tools.TaskResumePointerSentence(taskID, tools.TaskStatusFailed))
+}
+
+// autoTaskRecoveryClause is the same verdict in the shape the operator LOG line
+// needs: a bare clause, no `| FAILED — ` prefix, because that line has its own
+// opening. Both the delivery-not-landed line and the resume-zero-commit line
+// take it in slot ④, so the two arms cannot print two different verdicts about
+// one row (Rule 14).
+func autoTaskRecoveryClause(taskID string) string {
+	if tools.TaskResumePossible(taskID) {
+		return "recover with `gopi session resume " + taskID + "` or reissue it"
+	}
+	return tools.TaskResumePointerSentence(taskID, tools.TaskStatusFailed)
+}
+
 func (a *Agent) logAutoTaskf(format string, args ...any) {
 	if a.Logger != nil {
 		a.Logger.Printf(format, args...)
@@ -686,26 +746,35 @@ func (a *Agent) finishSessionTaskRecorded(exitCode, iterations, tokens int, elap
 		failure = a.collectErrorRecord(nil, iterations, tokens, elapsedSec)
 	}
 	if status == tools.TaskStatusFailed {
-		// The resume verdict follows the taxonomy: an ACCOUNT-level failure
-		// (CategoryAccount — dead credential / out of balance) must not offer
-		// "recoverable: gopi session resume", which would replay into the same dead
-		// account. Every other category keeps the original wording verbatim.
+		// TWO QUESTIONS, ASKED IN THIS ORDER — and the order is the design.
 		//
-		// An UNCLASSIFIED failure also keeps the original wording, and that is
-		// deliberate rather than left over: this change removed the false
-		// CLAIM on the other side (the digest used to print
-		// `recoverable=false` for an error nothing had classified, which
-		// contradicted this very pointer — the measured `category=unknown
-		// recoverable=false` rows). The pointer itself is generic advice that
-		// carries no verdict, and the digest beside it now says
-		// `recoverable=unknown`, so the reader sees ONE honest statement
-		// instead of two that disagree. Rewording the pointer is a ledger
-		// contract change for every failure — not this row's charter.
-		hint := autoTaskResumeHintFormat
+		// ① Is the ACCOUNT usable? (the taxonomy: CategoryAccount = dead
+		// credential / out of balance). Its verdict OUTRANKS every other one: a
+		// dead account makes every door useless, so "fix the cause first" is the
+		// sentence an operator has to read before anything else. This arm is
+		// unchanged.
+		//
+		// ② Can a resume CONTINUE this row? (row 01a23248). This is a DIFFERENT
+		// fact from "why did it fail", and it used to be assumed rather than
+		// measured: every other category got `recoverable: gopi session resume
+		// <id>` from the STATUS alone — a word somebody wrote, not evidence that
+		// the run left a context to replay. Measured on the operator's ledger
+		// 2026-12-01: 4 of the first 40 `failed` rows carry that pointer and all
+		// four name a session directory that does not exist, while
+		// `gopi session resume` refuses exactly those rows with exit 1 / verdict
+		// `never-started` ("NO RUN OF IT EVER STARTED").
+		//
+		// An UNCLASSIFIED failure takes arm ② like any other, and that is the one
+		// behaviour change worth naming: its pointer is no longer generic advice
+		// that carries no verdict — it is a MEASURED statement about this row's
+		// filesystem. The digest's own `recoverable=unknown` line still says what
+		// the taxonomy could not decide; the two no longer contradict each other,
+		// because they now answer different questions.
 		if failure != nil && failure.Category == string(deepseek.CategoryAccount) {
-			hint = autoTaskTerminalHintFormat
+			digest += fmt.Sprintf(autoTaskTerminalHintFormat, taskID)
+		} else {
+			digest += autoTaskResumeHint(taskID)
 		}
-		digest += fmt.Sprintf(hint, taskID)
 	}
 	if failure != nil {
 		digest += " — " + failure.SummaryDigest()
@@ -777,8 +846,8 @@ func (a *Agent) finishSessionTaskRecorded(exitCode, iterations, tokens int, elap
 	// column, so the WHY the open row carried is not lost.
 	if undelivered && status == tools.TaskStatusCompleted {
 		status = tools.TaskStatusFailed
-		digest += fmt.Sprintf(autoTaskResumeHintFormat, taskID)
-		a.logAutoTaskf(autoTaskNotDeliveredFormat, taskID, tools.TaskStatusCompleted, status, taskID, delivery.Reason)
+		digest += autoTaskResumeHint(taskID)
+		a.logAutoTaskf(autoTaskNotDeliveredFormat, taskID, tools.TaskStatusCompleted, status, autoTaskRecoveryClause(taskID), delivery.Reason)
 	}
 	// A RESUMED RUN THAT PRODUCED NO COMMIT DID NOT FINISH THE WORK (epic
 	// resume-zero-commit; row 01a19d78's own symptom). Every arm above reads
@@ -809,8 +878,8 @@ func (a *Agent) finishSessionTaskRecorded(exitCode, iterations, tokens int, elap
 		delivery.NothingToDeliver || delivery.InheritedDelivery)
 	if resumeNoCommit && status == tools.TaskStatusCompleted {
 		status = tools.TaskStatusFailed
-		digest += fmt.Sprintf(autoTaskResumeHintFormat, taskID)
-		a.logAutoTaskf(autoTaskNotDeliveredFormat, taskID, tools.TaskStatusCompleted, status, taskID, resumeReason)
+		digest += autoTaskResumeHint(taskID)
+		a.logAutoTaskf(autoTaskNotDeliveredFormat, taskID, tools.TaskStatusCompleted, status, autoTaskRecoveryClause(taskID), resumeReason)
 	}
 	// The reason the delivery arms below write: the channel's own sentence
 	// unless this run is the resumed-no-commit case, which is owed the sentence

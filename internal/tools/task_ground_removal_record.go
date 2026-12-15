@@ -67,5 +67,22 @@ func RecordGroundRemovalTip(arm removalaudit.Arm, repo, ground, branch, taskID, 
 	if !deliveryProofIsHexSHA(tip) {
 		tip = ""
 	}
-	removalaudit.WorktreeRemoveAt(arm, repo, ground, branch, taskID, strings.TrimSpace(tip), evidence)
+	// THE PROVENANCE, CAPTURED WHILE THE DIRECTORY STILL EXISTS (measured
+	// 2026-11-30, row 01a22db6). The recorded sha is the HEAD of the GROUND'S OWN
+	// repository, and the delivery proof judges it against the row's
+	// `deliverable.repo`. Those are the same repository for an ordinary row and
+	// DIFFERENT ones for a cross-repository row (Rule 40: a deliverable in an
+	// export repository, with the ground cloned from the dev repository) — where
+	// a sha from one commit graph says nothing about the other. Only the caller,
+	// before the removal, can say which repository the sha belongs to.
+	groundRepo := deliveryProofRepoIdentity(ground)
+	if tip != "" && groundRepo == "" {
+		// An unresolved provenance is an honest "" (never the removal's own repo,
+		// and never the row's — either would be an invented fact), and the reader
+		// refuses a record that carries none. Said out loud (Rule 15).
+		taskNotifyLog("removal audit: the ground %s records no origin, so its recorded tip %s carries no "+
+			"provenance and the delivery proof will refuse it as evidence about %s (%s)",
+			ground, branchDeleteShortHash(tip), repo, taskID)
+	}
+	removalaudit.WorktreeRemoveAtGround(arm, repo, ground, branch, taskID, strings.TrimSpace(tip), groundRepo, evidence)
 }

@@ -138,7 +138,7 @@ const (
 	// REPORTING probe root below. It is the honest lever for a deployment
 	// whose rows describe a checkout that is not this process's own (an
 	// imported tree, a peer's layout): the value was a compiled-in
-	// /home/user/work/GoPi, which made the report correct on exactly one box.
+	// /home/user/work/gopi, which made the report correct on exactly one box.
 	latentColumnProbeRootEnv = "GOPI_PROVENANCE_PROBE_ROOT"
 
 	// latentColumnProbeRoot is the repository root consulted when REPORTING

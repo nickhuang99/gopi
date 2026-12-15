@@ -193,6 +193,48 @@ type voiceChatRecorderStaged struct {
 	// reaches for a capture device this run deliberately never opened — so
 	// transcribeOptions below puts the path on every round's options.
 	audioSource string
+
+	// lastEnergy is what the window the last Round transcribed CARRIED: its PQ
+	// amplitude and its duration. It is the recorder's answer to the optional
+	// voiceChatEnergyReporter seam, and it is held HERE rather than recomputed by
+	// the loop for one reason: the PCM is in hand inside transcribe, and by the
+	// time the loop has the text the buffer belongs to a window the reader has
+	// already moved past (look-ahead). Measuring it anywhere else would mean
+	// keeping the audio alive longer than the engine needs it.
+	//
+	// A ROUND THAT FAILED LEAVES IT STALE ON PURPOSE: it is read only after a
+	// round that returned no error (see the loop), so a stale value can never be
+	// attributed to a window that had no audio.
+	energyMu   sync.Mutex
+	lastEnergy voiceChatWindowEnergy
+	haveEnergy bool
+	// liveSilenceHook / liveSilenceStop carry the SILENCE BOUND of the entry the
+	// live arm is currently running (voiceLiveSilenceBinder): the hook is called
+	// with each packet's measured loudness, and the channel is closed by the mode
+	// when the bound fires. Both are nil for a run that bound none.
+	liveSilenceHook func(rms, seconds float64)
+	liveSilenceStop <-chan struct{}
+}
+
+// LastWindowEnergy satisfies the optional voiceChatEnergyReporter seam: it
+// reports what the window of the LAST successful round carried, so the mode can
+// judge silence from the audio it already paid to capture rather than asking the
+// engine (which is the thing the bound exists to stop paying for).
+func (r *voiceChatRecorderStaged) LastWindowEnergy() (voiceChatWindowEnergy, bool) {
+	r.energyMu.Lock()
+	defer r.energyMu.Unlock()
+	return r.lastEnergy, r.haveEnergy
+}
+
+// recordWindowEnergy measures ONE window and stores it for the loop. It is
+// called by transcribe, on the SAME buffer the engine is handed, so the meter and
+// the transcript describe the same audio.
+func (r *voiceChatRecorderStaged) recordWindowEnergy(pcm []byte) {
+	rms, ok := voiceWindowPCMEnergy(pcm)
+	r.energyMu.Lock()
+	r.lastEnergy = voiceChatWindowEnergy{RMSAmplitude: rms, Seconds: voiceCaptureSecondsOfPCM(pcm)}
+	r.haveEnergy = ok
+	r.energyMu.Unlock()
 }
 
 // transcribeOptions is the ONE place the recorder's audio source is put onto the
@@ -203,6 +245,41 @@ type voiceChatRecorderStaged struct {
 // path must not start carrying a copy of its settings for a feature it is not
 // using, and a copy would be a second value that could be edited by one round and
 // read by the next.
+// bindLiveSilence satisfies the optional voiceLiveSilenceBinder seam: it stores
+// THIS entry's bound so the live arm can judge every packet it sends against it
+// (see the interface's note in chat_voice_live.go for the measurement that made
+// it necessary).
+//
+// A NIL PAIR UNBINDS, and the fields are behind the recorder's own mutex because
+// the LIVE arm reads them from the loop goroutine while the mode writes them at
+// entry — one writer, one reader, but two goroutines.
+func (r *voiceChatRecorderStaged) bindLiveSilence(onEnergy func(rms, seconds float64), reached <-chan struct{}) {
+	r.energyMu.Lock()
+	r.liveSilenceHook = onEnergy
+	r.liveSilenceStop = reached
+	r.energyMu.Unlock()
+}
+
+// liveEnergy is the hook the live arm calls per packet, read under the mutex so a
+// binding installed for THIS entry cannot be replaced mid-utterance in a way the
+// sender could observe half of.
+func (r *voiceChatRecorderStaged) liveEnergy(rms, seconds float64) {
+	r.energyMu.Lock()
+	hook := r.liveSilenceHook
+	r.energyMu.Unlock()
+	if hook != nil {
+		hook(rms, seconds)
+	}
+}
+
+// liveSilenceStopChannel hands the arm the channel to watch, or nil when this
+// entry bound no bound (a recorder used without the mode's silence VAD).
+func (r *voiceChatRecorderStaged) liveSilenceStopChannel() <-chan struct{} {
+	r.energyMu.Lock()
+	defer r.energyMu.Unlock()
+	return r.liveSilenceStop
+}
+
 func (r *voiceChatRecorderStaged) transcribeOptions(opts *voiceOptions) *voiceOptions {
 	if r == nil || strings.TrimSpace(r.audioSource) == "" || opts == nil {
 		return opts
@@ -433,6 +510,11 @@ func (r *voiceChatRecorderStaged) transcribe(win voiceStagedWindow) (string, err
 	// transcribed has not been covered (voiceStagedWindows.Mark).
 	r.schedule.Mark(win.span)
 	r.last = win.span
+	// THE ENERGY OF THIS WINDOW IS MEASURED FROM THE AUDIO THE ENGINE IS ABOUT TO
+	// BE ASKED ABOUT (see recordWindowEnergy): one buffer, one measurement, so a
+	// later window cannot overwrite the verdict for this one before the loop reads
+	// it (the reader runs a window ahead by design).
+	r.recordWindowEnergy(win.pcm)
 	path, cleanup, err := voiceStageCaptureAudio(voicePCM16ToWAV(win.pcm))
 	if err != nil {
 		return "", err

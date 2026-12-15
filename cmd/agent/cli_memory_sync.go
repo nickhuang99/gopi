@@ -47,7 +47,7 @@ import (
 // memorySyncUsage is the help page for `gopi memory sync` (Rule: every
 // subcommand documents itself, and the page and the parser are the same
 // decision — the flags below are the flags runMemorySync admits).
-const memorySyncUsage = `GoPi memory sync — MANUAL cross-node knowledge sync (unique-only).
+var memorySyncUsage = `GoPi memory sync — MANUAL cross-node knowledge sync (unique-only).
 
 Moves the distilled knowledge rows (the memory store/search assets) between
 THIS node and one declared peer, so both sides end up with the superset.
@@ -58,7 +58,7 @@ re-run after convergence imports ~0.
 
 Usage:
   gopi memory sync --peer <alias> [--db PATH] [--dry-run]
-                   [--push | --pull] [--timeout SECONDS]
+                   [--push | --pull] [--timeout SECONDS] [--max-rows N]
   gopi memory sync --serve-assets [--db PATH]
 
   --peer ALIAS  the peer (an ssh alias) to run ONE session with. It must be
@@ -82,6 +82,17 @@ Usage:
                 explain. No patch is sent and nothing is written.
   --timeout N   absolute bound on the ssh leg, in SECONDS. Default 900.
                 Also settable as ` + tools.MemorySyncTimeoutEnv + ` (the flag wins).
+  --max-rows N  how many knowledge rows THIS invocation may ship. Default
+                ` + memorySyncMaxRowsDefaultText + `; also settable as ` + config.MemorySyncMaxRowsEnv + `
+                (the flag wins) or settings.json "` + config.MemorySyncMaxRowsSettingsKey + `".
+
+                A corpus larger than one session converges by REPEATING this
+                command: a capped run says how many rows it left behind and
+                prints the command that continues, and the import side is
+                insert-only / unique-only with one COMMIT per batch, so a
+                re-run picks up exactly those rows — it never restarts, and a
+                kill mid-session keeps every batch already committed. There is
+                no "unbounded" spelling: N must be at least 1.
   --db PATH     knowledge base override (default: ~/.gopi/memory.db).
 
   Incremental transfer: before exporting, the initiator asks the peer which
@@ -123,6 +134,7 @@ const (
 	memorySyncDBFlagKey         = "db"
 	memorySyncDryRunFlagKey     = "dry-run"
 	memorySyncTimeoutFlagKey    = "timeout"
+	memorySyncMaxRowsFlagKey    = "max-rows"
 	memorySyncServeAssetsFlagKe = tools.MemorySyncServeAssetsFlag
 	// memorySyncProbeFlagKey is the PEER-SIDE identity probe (the increment's
 	// read-only leg). It prints this node's identity digest on stdout and
@@ -162,6 +174,7 @@ func runMemorySync(args []string) {
 	for _, name := range []string{
 		memorySyncPeerFlagKey, memorySyncDBFlagKey, memorySyncDryRunFlagKey,
 		memorySyncPushFlagKey, memorySyncPullFlagKey, memorySyncTimeoutFlagKey,
+		memorySyncMaxRowsFlagKey,
 		memorySyncServeAssetsFlagKe, memorySyncProbeFlagKey,
 	} {
 		fs.expect(name)
@@ -221,6 +234,9 @@ func runMemorySync(args []string) {
 	if err := applyMemorySyncTimeout(fs); err != nil {
 		memorySyncDie("%v", err)
 	}
+	if err := applyMemorySyncMaxRows(fs); err != nil {
+		memorySyncDie("%v", err)
+	}
 	if fs.has(memorySyncDryRunFlagKey) {
 		runMemoryAssetsDryRun(peer, dbPath)
 		return
@@ -231,6 +247,7 @@ func runMemorySync(args []string) {
 	// to tell a 0-row failure from a 99%-applied one).
 	if stats != nil {
 		printMemoryAssetSession(stats)
+		printMemorySyncCapped(stats, mode)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", memorySyncProg, err)
@@ -303,6 +320,72 @@ func applyMemorySyncTimeout(fs *memoryFlagSet) error {
 		return fmt.Errorf("--%s: %w", memorySyncTimeoutFlagKey, err)
 	}
 	return nil
+}
+
+// memorySyncMaxRowsDefaultText renders the cap's default for the help page —
+// derived from the constant, never typed (Rule 13: the page and the resolver
+// cannot drift).
+var memorySyncMaxRowsDefaultText = strconv.Itoa(config.MemorySyncMaxRowsDefault)
+
+// applyMemorySyncMaxRows exports --max-rows into the ONE channel the tools
+// layer reads (the --timeout precedent, Rule 2: one reader,
+// config.ResolveMemorySyncMaxRows). Absent flag → nothing is exported, so an
+// operator's own GOPI_MEMORY_SYNC_MAX_ROWS or settings key still decides.
+//
+// It parses with config.ParseMemorySyncMaxRowsFlag, the SAME predicate the env
+// channel uses, so `--max-rows 0` and `GOPI_MEMORY_SYNC_MAX_ROWS=0` are ONE
+// refusal rather than two.
+func applyMemorySyncMaxRows(fs *memoryFlagSet) error {
+	if !fs.has(memorySyncMaxRowsFlagKey) {
+		return nil
+	}
+	n, err := config.ParseMemorySyncMaxRowsFlag(fs.get(memorySyncMaxRowsFlagKey))
+	if err != nil {
+		return err
+	}
+	if err := os.Setenv(config.MemorySyncMaxRowsEnv, strconv.Itoa(n)); err != nil {
+		return fmt.Errorf("--%s: %w", memorySyncMaxRowsFlagKey, err)
+	}
+	return nil
+}
+
+// memorySyncContinueArgs renders the command that continues a CAPPED session,
+// with the SAME direction and peer it was run with. It is derived from the
+// arguments actually in force (mode + peer), so the line an operator copies
+// cannot name a different session from the one that stopped early.
+//
+// The cap itself is left OUT on purpose: the next run inherits the same
+// channel that set it this time (the flag-published env, an exported env, or
+// the settings key), so repeating the printed command continues with the same
+// budget instead of silently reverting to the default.
+func memorySyncContinueArgs(peer, mode string) string {
+	args := memorySyncProg + " " + argvFlagPrefix + memorySyncPeerFlagKey + " " + peer
+	switch mode {
+	case tools.AssetSyncModePush:
+		args += " " + memorySyncPushFlagWord
+	case tools.AssetSyncModePull:
+		args += " " + memorySyncPullFlagWord
+	}
+	return args
+}
+
+// printMemorySyncCapped prints the honest "stopped early" line: how many rows
+// this session shipped, how many eligible rows remain, and the command that
+// continues. A capped session that printed only its success would be
+// indistinguishable from a converged one — the silent-shortfall shape Rule 15
+// forbids, and the whole reason an operator could not tell 55% from 100% in
+// the measured failure.
+//
+// It goes to STDOUT (not stderr): this is the session's OUTCOME, not a
+// warning, and it is the line a wrapper script wants to read.
+func printMemorySyncCapped(s *tools.MemoryAssetSyncStats, mode string) {
+	if s == nil || !s.Capped {
+		return
+	}
+	fmt.Printf("sync %s: CAPPED at %d row(s) — this session did NOT converge; %d eligible row(s) remain\n",
+		s.Peer, s.MaxRows, s.RemainingRows)
+	fmt.Printf("sync %s: continue with `%s` (raise the budget with %s N or %s=N)\n",
+		s.Peer, memorySyncContinueArgs(s.Peer, mode), argvFlagPrefix+memorySyncMaxRowsFlagKey, config.MemorySyncMaxRowsEnv)
 }
 
 // memoryServeAssetsOrphanPollInterval is how often the peer side re-reads its
@@ -414,8 +497,13 @@ func runMemoryAssetsDryRun(peer, dbPath string) {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", memorySyncProg, err)
 		os.Exit(1)
 	}
-	full := len(patch.Rows) + skippedIdentical(exportStats)
-	fmt.Printf("dry-run %s→%s: push would carry %d row(s) of %d local row(s) (local non-node rows; anti-reflow excludes node:* imports)\n",
+	// "of N" is the ELIGIBLE total: what this session would carry plus what the
+	// cap left for the next one plus what the peer already holds. Omitting the
+	// capped remainder made the line read "8 of 24925" for a store of 28861 —
+	// a total that is not the store's and not the session's (Rule 15: a number
+	// an operator budgets against must be the number it claims to be).
+	full := len(patch.Rows) + skippedIdentical(exportStats) + remainingRows(exportStats)
+	fmt.Printf("dry-run %s→%s: push would carry %d row(s) of %d eligible row(s) (local non-node rows; anti-reflow excludes node:* imports)\n",
 		syncAssetsSelfName(), peer, len(patch.Rows), full)
 	// The increment's two facts: how many identities the peer reported, and how
 	// many rows that skipped. A degraded run prints its reason on stderr — the
@@ -425,6 +513,21 @@ func runMemoryAssetsDryRun(peer, dbPath string) {
 	if report.IncrementDegraded {
 		fmt.Fprintf(os.Stderr, "%s\n", tools.AssetIdentitiesDegradedLine(peer, errors.New(report.IncrementReason)))
 	}
+	// A dry run answers "what would THIS session carry", so a cap that would
+	// truncate it belongs in the answer — with the same continue-line the real
+	// run prints. Without this the rehearsal would keep reporting the whole
+	// eligible corpus (measured: it said 5 rows only because the cap was already
+	// wired, and said nothing about the 24699 it was leaving behind).
+	printMemorySyncCapped(report, "")
+}
+
+// remainingRows reads the cap's remainder, tolerating a nil stats (same reason
+// as skippedIdentical).
+func remainingRows(s *tools.SyncExportStats) int {
+	if s == nil {
+		return 0
+	}
+	return s.Remaining
 }
 
 // skippedIdentical reads the increment's counter, tolerating a nil stats

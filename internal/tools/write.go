@@ -186,6 +186,18 @@ func atomicWriteFile(path string, content string, followSymlink bool) error {
 		return fmt.Errorf("%s", reason)
 	}
 
+	// FOREIGN-GROUND guard, the write face (measured 2026-11-25, row 01a21040):
+	// the sibling of the shared-checkout face above, scoped to the OTHER population
+	// the shared-checkout predicate cannot see — a run's own clone ground under the
+	// declared workspace root. Run 01a21001-a3df wrote 4 files and a commit into
+	// run 01a21001-6149's ground with a plain `cd`, and its own ground never got
+	// them. The writable ground is bound to the one the runner announced, and a
+	// foreign ground is refused WITH ITS OWNING TASK ID. See
+	// foreign_ground_write_guard.go.
+	if reason := foreignGroundWriteRefusal(path, foreignGroundOpWrite); reason != "" {
+		return fmt.Errorf("%s", reason)
+	}
+
 	// Stat the path to check whether it is an existing directory.
 	info, err := os.Stat(path)
 	if err == nil {

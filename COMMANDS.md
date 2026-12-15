@@ -51,7 +51,7 @@ their spelling in a leaf package because a second package must name them
 `cliverbs.Version` (`internal/cliverbs/cliverbs.go:Version`). One
 verb — the `act` tool command, reached as
 `gopi tool act` — declares its constant beside itself
-(`cmd/agent/cli_act.go:38`).
+(`cmd/agent/cli_act.go:39`).
 
 **Which verbs exist is checked twice.** `dispatcherOfToken`
 (`cmd/agent/cli_contracts_test.go:230`) maps each dispatched first token to the
@@ -78,7 +78,7 @@ a command word is refused by name, not silently sent to the model
 
 | what | where the machine says it |
 |---|---|
-| the verb words | `cmd/agent/cli_verbs.go:46` (the `CliVerbXxx` block; `cmd/agent/cli_act.go:38` for `act`) |
+| the verb words | `cmd/agent/cli_verbs.go:46` (the `CliVerbXxx` block; `cmd/agent/cli_act.go:39` for `act`) |
 | the routing | `cmd/agent/cli_contracts_test.go:230` (`dispatcherOfToken`), predicates in the `isXxxSubcommand` functions |
 | the `-h` pages | `cmd/agent/cli_contracts_test.go:68` (`cliContractInventory`, one fingerprint per page) |
 | the top-level index | `internal/config/help.go:531` (`FormatUsage`) |
@@ -113,6 +113,7 @@ spelling dispatches — the
 | `gopi annotate` | routed only `gopi tool annotate` | `cmd/agent/cli_annotate.go:isAnnotateSubcommand` | `CliVerbAnnotate` (`cmd/agent/cli_verbs.go:CliVerbAnnotate`) |
 | `gopi archive` | routed only `gopi task archive` | `cmd/agent/cli_archive.go:isArchiveSubcommand` | `CliVerbArchive` (`cmd/agent/cli_verbs.go:CliVerbArchive`) |
 | `gopi brew` | routed only `gopi memory brew` | `cmd/agent/cli_brew.go:isBrewSubcommand` | `CliVerbBrew` (`cmd/agent/cli_verbs.go:CliVerbBrew`) |
+| `gopi canvas` | routed only `gopi tool canvas` | — | `CliVerbCanvas` (`internal/cliverbs/cliverbs.go:Canvas`) |
 | `gopi capture` | routed only `gopi tool capture` | `cmd/agent/cli_capture.go:isCaptureSubcommand` | `CliVerbCapture` (`cmd/agent/cli_verbs.go:CliVerbCapture`) |
 | `gopi chat` | argv[0] | `cmd/agent/cli_chat.go:isChatSubcommand` | `CliVerbChat` (`cmd/agent/cli_verbs.go:CliVerbChat`) |
 | `gopi checkpoint` | routed only `gopi session checkpoint` | `cmd/agent/cli_checkpoint.go:isCheckpointSubcommand` | `CliVerbCheckpoint` (`cmd/agent/cli_verbs.go:CliVerbCheckpoint`) |
@@ -133,6 +134,8 @@ spelling dispatches — the
 | `gopi resume` | routed only `gopi session resume` | `cmd/agent/cli_resume.go:isResumeSubcommand` | `CliVerbResume` (`internal/cliverbs/cliverbs.go:ResumeLeaf`) |
 | `gopi sandbox` | routed only `gopi tool sandbox` | `cmd/agent/cli_sandbox.go:isSandboxSubcommand` | `CliVerbSandbox` (`cmd/agent/cli_verbs.go:CliVerbSandbox`) |
 | `gopi scratch-gc` | routed only `gopi tool scratch-gc` | `cmd/agent/cli_scratch_gc.go:isScratchGCSubcommand` | `CliVerbScratchGC` (`internal/cliverbs/cliverbs.go:ScratchGC`) |
+| `gopi screen` | argv[0] | `cmd/agent/cli_screen.go:isScreenSubcommand` | `CliVerbScreen` (`internal/cliverbs/cliverbs.go:Screen`) |
+| `gopi screen-replay` | argv[0] | `cmd/agent/cli_screen_replay_verb.go:isScreenReplaySubcommand` | `CliVerbScreenReplay` (`internal/cliverbs/cliverbs.go:ScreenReplayVerb`) |
 | `gopi screen_capture` | routed only `gopi tool screen_capture` | `cmd/agent/cli_screencapture.go:isScreenCaptureSubcommand` | `CliVerbScreenCapture` (`cmd/agent/cli_verbs.go:CliVerbScreenCapture`) |
 | `gopi session` | argv[0] | `cmd/agent/cli_session.go:isSessionSubcommand` | `CliVerbSession` (`internal/cliverbs/cliverbs.go:Session`) |
 | `gopi setup` | routed only `gopi config setup` | `cmd/agent/cli_setup.go:isSetupSubcommand` | `CliVerbSetup` (`cmd/agent/cli_verbs.go:CliVerbSetup`) |
@@ -225,7 +228,7 @@ line, so the entries below name the address that runs.
 - **`gopi version`** — the build metadata reader
   (`internal/cliverbs/cliverbs.go:Version`).
 - **`gopi config completion`** — "generate shell tab-completion scripts for the gopi
-  CLI" (`cmd/agent/cli_completion.go:273`).
+  CLI" (`cmd/agent/cli_completion.go:48`).
 
 ### 3.3 Running the model — chat surfaces, agents, prompts
 
@@ -233,7 +236,7 @@ line, so the entries below name the address that runs.
   (`cmd/agent/cli_chat.go:runChatWithInput`); `--once` runs one turn with no terminal, and
   `--replay` / `--film` drive a recorded session.
 - **`gopi cli`** — "chat in a TEXT-mode browser"
-  (`cmd/agent/cli_term.go:107`), a second view over the same engine as
+  (`cmd/agent/cli_term.go:370`), a second view over the same engine as
   `gopi web`.
 - **`gopi ui`** — the terminal chat surface: scrolling transcript, live tool
   lines, input box (`cmd/agent/cli_ui.go:126`).
@@ -256,35 +259,42 @@ line, so the entries below name the address that runs.
 - **`gopi tool capture`** — capture the LIVE X11 desktop to a PNG
   (`cmd/agent/cli_capture.go:133`): whole screen, current window, or a rectangle.
 - **`gopi tool screen_capture`** — the tool-mirror spelling of the same engine
-  (`cmd/agent/cli_screencapture.go:50`): the whole-screen form forwarding a mode
+  (`cmd/agent/cli_screencapture.go:55`): the whole-screen form forwarding a mode
   flag, so the tool's own name stays a working command.
 - **`gopi tool shot`** — screenshot a URL or gopi's own web chat UI
-  (`cmd/agent/cli_shot.go:121`) — headless, so it never touches the real screen.
+  (`cmd/agent/cli_shot.go:27`) — headless, so it never touches the real screen.
 - **`gopi tool annotate`** — draw marks (rectangle, point, arrow, text) onto an
   EXISTING PNG, writing a NEW file (`cmd/agent/cli_annotate.go:170`).
 - **`gopi tool gif`** — turn a PNG frame sequence into ONE animated GIF with words on
   each frame (`cmd/agent/cli_gif.go:124`) — the time dimension of the picture
   surface.
 - **`gopi tool text2img`** — render a text file to PNG images
-  (`cmd/agent/cli_text2img.go:123`), pure-Go TrueType.
+  (`cmd/agent/cli_text2img.go:71`), pure-Go TrueType.
 - **`gopi tool text2img-verify`** — render the `知` fixture and print the
   font/size/pages used, writing the PNG for pixel-level (IoU) verification
   (`cmd/agent/cli_text2img_verify.go:54`).
+- **`gopi tool canvas`** — draw a character canvas from a line-oriented script
+  and print it (`cmd/agent/cli_canvas.go`): boxes, rules, lines, arrows, bars, a
+  legend, named layers — every column measured in CELLS, so a CJK label keeps the
+  border aligned. The text-side counterpart of `text2img`; its vocabulary is on
+  `gopi tool canvas -h` and lives once, in `internal/canvas/dsl.go`'s
+  `WordSpecs`. `--json` prints `{"width":…,"height":…,"lines":[…]}` — the same
+  cells, padded to the canvas width, for a program rather than a reader.
 - **`gopi tool vision_analyze`** — the vision tool as a command
   (`cmd/agent/cli_vision.go:43`): image → description/OCR.
 - **`gopi tool act`** — drive the LIVE X11 desktop: move the pointer, click, type
-  (`cmd/agent/cli_act.go:38`). The counterpart of `capture`: capture records,
+  (`cmd/agent/cli_act.go:39`). The counterpart of `capture`: capture records,
   act changes.
 - **`gopi tool voice_input`** — speech-to-text via Fun-ASR-Nano
   (`cmd/agent/cli_voice.go:21`); a CLI verb only, because transcription happens
-  before the model sees anything (`internal/toolnames/names.go:147`).
+  before the model sees anything (`internal/toolnames/names.go:170`).
 
 ### 3.5 Searching the code and the web
 
 - **`gopi tool code-search`** — the `code_search` tool as a CLI command
   (`cmd/agent/cli_code_search.go:92`).
 - **`gopi tool keyword_search`** — the `keyword_search` tool as a command
-  (`cmd/agent/cli_keyword_search.go:106`).
+  (`cmd/agent/cli_keyword_search.go:174`).
 - **`gopi web_search`** / **`gopi web_fetch`** — the tool mirrors
   (`cmd/agent/cli_websearch.go:105`, `cmd/agent/cli_webfetch.go:75`). Both flat
   spellings are RETIRED and refused by name (`gopi web_search: retired — use
@@ -298,7 +308,7 @@ line, so the entries below name the address that runs.
 ### 3.6 Housekeeping and plumbing
 
 - **`gopi tool scratch-gc`** — "sweep the suite scratch home ONCE and exit (watchdog
-  face)" (`cmd/agent/cli_scratch_gc.go:555`); the reclaimer rides ticks that
+  face)" (`cmd/agent/cli_scratch_gc.go:673`); the reclaimer rides ticks that
   already exist, and a `--dry-run` says what *would* go and why.
 - **`gopi task archive`** — "archive a branch WITH a recorded reason (the
   decided-exclusion lane)" (`cmd/agent/cli_archive.go:133`). It exists because
@@ -306,7 +316,7 @@ line, so the entries below name the address that runs.
   and no ledger row (`cmd/agent/cli_verbs.go:52`).
 - **`gopi tool ledger-window`** — two wall-clock bounds in, epoch seconds out
   (`cmd/agent/cli_ledger_window.go:77`); a separate program under `cmd/` until
-  2026-10-02 (`cmd/agent/cli_verbs.go:150`).
+  2026-10-02 (`cmd/agent/cli_verbs.go:155`).
 - **`gopi tool proxy`** — the HTTP proxy upstream: `--upstream openai|anthropic`
   (`cmd/agent/cli_proxy.go:104`).
 
@@ -329,24 +339,25 @@ line, so the entries below name the address that runs.
 | see which gopi build I have | `gopi version` | the build-metadata reader (`internal/cliverbs/cliverbs.go:Version`) |
 | chat with the model in this terminal | `gopi chat` | the REPL carrier (`cmd/agent/cli_chat.go:runChatWithInput`) |
 | chat with the model in a browser | `gopi web` | the local browser UI (`cmd/agent/cli_web.go:115`) |
-| chat in a text-mode browser | `gopi cli` | the second view over that engine (`cmd/agent/cli_term.go:107`) |
+| chat in a text-mode browser | `gopi cli` | the second view over that engine (`cmd/agent/cli_term.go:370`) |
 | read a live terminal-UI screen without a vision model | `gopi ui_state` | the cell-grid reader of the dump (`cmd/agent/cli_uistate.go:391`) |
 | run the queued tasks once | `gopi worker` | the queue runner, then exit (`cmd/agent/main.go:135`) |
 | land the branches that fast-forward | `gopi task merge <branch>...` | the git atom over the same engine (`cmd/agent/cli_tasks_merge.go:20`) |
 | clean up the scratch home | `gopi tool scratch-gc --dry-run` | the one-shot sweep, reporting first (`cmd/agent/cli_scratch_gc.go:594`) |
 | put a branch aside with a reason | `gopi task archive <branch> --reason "…"` | the recorded-reason lane (`cmd/agent/cli_archive.go:133`) |
 | see the screen | `gopi tool capture --screen` | live X11 capture (`cmd/agent/cli_capture.go:133`) |
-| click/type on the screen | `gopi tool act …` | synthetic pointer/keyboard input (`cmd/agent/cli_act.go:38`) |
-| screenshot a web page without touching the screen | `gopi tool shot --url …` | headless render (`cmd/agent/cli_shot.go:121`) |
-| turn a text file into a PNG | `gopi tool text2img <file>` | the pure-Go renderer (`cmd/agent/cli_text2img.go:123`) |
+| click/type on the screen | `gopi tool act …` | synthetic pointer/keyboard input (`cmd/agent/cli_act.go:39`) |
+| screenshot a web page without touching the screen | `gopi tool shot --url …` | headless render (`cmd/agent/cli_shot.go:27`) |
+| turn a text file into a PNG | `gopi tool text2img <file>` | the pure-Go renderer (`cmd/agent/cli_text2img.go:71`) |
+| draw a diagram/table in characters | `gopi tool canvas FILE` | the cell-grid renderer, CJK-safe (`cmd/agent/cli_canvas.go`) |
 | make a GIF from PNG frames | `gopi tool gif …` | the time dimension of the picture surface (`cmd/agent/cli_gif.go:124`) |
 | read text out of an image | `gopi tool vision_analyze <png>` | the vision tool as a command (`cmd/agent/cli_vision.go:43`) |
 | search the code by symbol | `gopi tool code-search <symbol>` | the `code_search` mirror (`cmd/agent/cli_code_search.go:92`) |
-| search code/docs by text | `gopi tool keyword_search "<regex>"` | the `keyword_search` mirror (`cmd/agent/cli_keyword_search.go:106`) |
+| search code/docs by text | `gopi tool keyword_search "<regex>"` | the `keyword_search` mirror (`cmd/agent/cli_keyword_search.go:174`) |
 | search the web | `gopi web search "<query>"` | the grouped form of the tool (`cmd/agent/cli_web.go:115`) |
 | save a lesson for later runs | `gopi memory store …` | the knowledge base family (`internal/tools/ledger_backup.go:88`) |
 | subscribe to task events | `gopi notify events` | the notify stream (`cmd/agent/cli_notify.go:notifySubVerbUsage`) |
-| set up shell tab-completion | `gopi config completion bash` | the generator (`cmd/agent/cli_completion.go:273`) |
+| set up shell tab-completion | `gopi config completion bash` | the generator (`cmd/agent/cli_completion.go:48`) |
 
 ---
 
@@ -363,7 +374,7 @@ line, so the entries below name the address that runs.
   is refused by name with the corrected spelling rather than sent to the model
   (`cmd/agent/cli_undispatched_tool_words.go:undispatchedToolWordRefusalReason`).
 - **A failed/absent verb's siblings**: the retired `gopi replay` is not a verb —
-  it is `gopi chat --replay` now (`internal/config/cli_verb_guard.go:1068`, the
+  it is `gopi chat --replay` now (`internal/config/cli_verb_guard.go:912`, the
   guard row that answers the old word with that address).
 
 ---

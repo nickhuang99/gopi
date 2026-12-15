@@ -36,8 +36,6 @@ import (
 	"os"
 	"strconv"
 	"sync"
-
-	"golang.org/x/sys/unix"
 )
 
 var (
@@ -123,7 +121,11 @@ func armSuite() error {
 	// close-on-exec cleared). Clearing it on the READ end ONLY is what makes the
 	// write end unforgeable: no descendant can hold the write end, so only this
 	// process's death closes the pipe.
-	inheritFD, err := unix.FcntlInt(readEnd.Fd(), unix.F_DUPFD, InheritFDFloor)
+	// dupAboveFloor is the per-platform primitive (fdposix_posix.go /
+	// fdposix_windows.go): a target that cannot renumber a descriptor with
+	// close-on-exec cleared refuses HERE, loudly, instead of arming a binding
+	// whose fd number the child cannot rely on.
+	inheritFD, err := dupAboveFloor(readEnd.Fd(), InheritFDFloor)
 	if err != nil {
 		_ = readEnd.Close() //stylegate:ignore best-effort close of a pipe this function is abandoning
 		_ = writeEnd.Close()

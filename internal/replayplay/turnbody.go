@@ -233,9 +233,12 @@ func appendSegmentSeparator(rows []FrameRow, i int, dims Dims) []FrameRow {
 // THE MARK IS THE BLOCK'S, NOT THE FIRST ROW'S. A call row opens at column 0 with
 // `⚙ ` (the glyph the transcript, the live status line and the operator's own
 // `grep -c` count), so an operator counting `^⚙ ` counts CALLS. Its wrap
-// continuation therefore carries `↳ ` rather than moving to column 0 — a
-// continuation is part of the same call, and a bare continuation would let a
-// count of `^⚙ ` be right while the row below it looked like a different row.
+// continuation therefore carries roundWrapIndent (two BLANK cells) rather than
+// moving to column 0 — a continuation is part of the same call, and a bare
+// continuation would let a count of `^⚙ ` be right while the row below it looked
+// like a different row. It was `↳ ` until 2026-11-27 (task 01a21a06): the glyph
+// sat inside the command's own cells, so a reader selecting a wrapped call out of
+// the replay copied U+21B3 and the paste did not run.
 // The RESULT rows lay their content out through contentLines, whose inset is the
 // same cells, so a result that itself contains `⚙ `-leading lines (a pasted chat
 // transcript, a file the call printed) cannot be counted as calls — the defect
@@ -244,7 +247,7 @@ func appendSegmentSeparator(rows []FrameRow, i int, dims Dims) []FrameRow {
 func toolRows(seg Round, dims Dims) []FrameRow {
 	var out []FrameRow
 	for _, c := range seg.Calls {
-		for _, line := range wrapPrefixed(roundToolLabel+toolCallLine(c, dims), "", roundResultLabel, dims.Cols) {
+		for _, line := range wrapPrefixed(roundToolLabel+toolCallLine(c, dims), "", roundWrapIndent, dims.Cols) {
 			out = append(out, FrameRow{Cells: fitCells(line, dims.Cols), Role: RoleToolCall})
 		}
 		if res := strings.TrimSpace(c.Result); res != "" {
@@ -310,7 +313,7 @@ func isToolRow(role RowRole) bool {
 // the same discipline toolRows keeps. A ceiling of 0 is NO CEILING
 // (Dims.rowCeiling), which is why the test is `> 0`.
 func appendWrappedRows(rows []FrameRow, role RowRole, text string, dims Dims, ceiling int) []FrameRow {
-	for _, line := range wrapPrefixed(text, "", roundResultLabel, dims.Cols) {
+	for _, line := range wrapPrefixed(text, "", roundWrapIndent, dims.Cols) {
 		if ceiling > 0 && len(rows) >= ceiling {
 			return rows
 		}

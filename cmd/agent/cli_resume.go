@@ -219,11 +219,49 @@ const (
 	// (resumeDecideWithLock is the ONE place this fold happens). It is also what
 	// the gate answer reads when a caller asks about the ledger alone.
 	resumeGateRefuseRunning
-	// resumeGateRefuseUnknown: the holder cannot be judged from this host
-	// (foreign claim stamp, stale stamp, unreadable procfs) → refuse, and
-	// tell the operator which command answers the question. UNAFFECTED by the
-	// lock: a foreign claim means the run may be live on ANOTHER HOST, whose
-	// run directory this process's flock by definition does not cover.
+	// resumeGateHolderUnverifiable: the same INPUT as resumeGateRefuseUnknown —
+	// the ledger cannot judge the row's holder from this host — and the
+	// run-scope kernel lock ARBITRATED this run directory. The kernel answers
+	// the question a resume actually has (is anything executing this directory)
+	// without reading any pid, so an unverifiable STAMP is overridden exactly as
+	// a LIVE stamp is (resumeGateHolderLive).
+	//
+	// MEASURED (operator report, 2026-12-06, row 01a248e1): the row read
+	// `verdict: unknown`, `resumable: yes`, `run_lock: free`, its STAMP pid
+	// (2905493) and its RECORDED pid (258661) both gone — and `--resume` refused
+	// with "holder cannot be verified", which drove the operator onto
+	// `--takeover`, a heavier verb asserting "the old one is dead, take over".
+	// Nothing was executing the directory; the kernel said so; the refusal was
+	// an opinion about a stamp standing in front of a measurement.
+	//
+	// The caller REPORTS the override with the stamp it could not verify
+	// (resumeReportUnverifiableHolderOverride, Rule 15), so an admitted-by-lock
+	// resume is never indistinguishable from one whose holder was simply dead.
+	resumeGateHolderUnverifiable
+	// resumeGateRefuseForeign: the claim stamp names ANOTHER HOST, so no /proc
+	// reading on this machine is a reading of the right kernel → refuse, and
+	// tell the operator where the question can be answered. UNAFFECTED by the
+	// lock: the run may be live on ANOTHER HOST, whose run directory this
+	// process's flock by definition does not cover.
+	//
+	// IT IS ITS OWN CODE since bug epic 01a248ec, and that split IS the fix.
+	// Until then `Foreign` and `Unknown` shared this refusal, which meant a
+	// LOCAL row whose every recorded process had been measured off this machine
+	// was refused with a sentence about "another host" — a reason that had
+	// never been measured on it. The two are OPPOSITE facts (Rule 15): foreign =
+	// this host may not judge; unknown-local = this host's evidence is
+	// incomplete and the run directory CAN be arbitrated.
+	resumeGateRefuseForeign
+	// resumeGateRefuseUnknown: the stamp is LOCAL and the evidence still does
+	// not settle the holder (a stamp predating the row's in_progress stretch,
+	// an unparsable pid, an unreadable procfs) and NOTHING arbitrated the run
+	// directory → refuse. This one IS arbitrable when the lock is taken: the
+	// kernel flock on the run directory answers the question a resume actually
+	// asks — "is anything executing this directory" — and a process that HOLDS
+	// it has proved that nothing is (resumeDecideWithLock), which resolves to
+	// resumeGateHolderUnverifiable above. With no lock taken the claim stands as
+	// a refusal, because "no directory to lock" is the absence of a measurement,
+	// never a positive one (Rule 15).
 	resumeGateRefuseUnknown
 	// resumeGateRefuseStatus: the holder is free, but the row's LEDGER STATUS
 	// says the work is FINISHED — refuse, and name the copy (`gopi task
@@ -263,7 +301,24 @@ func decideResumeByTaskID(taskID string) int {
 		// A CLAIM, not a verdict (epic resume-gate-is-the-lock): the caller
 		// folds it with the run-scope lock's answer (resumeDecideWithLock).
 		return resumeGateHolderLive
-	case tools.TaskProcessStateForeign, tools.TaskProcessStateUnknown:
+	case tools.TaskProcessStateForeign:
+		// The legacy VERDICT spelling of the same fact (older builds and peers
+		// wrote it as a verdict, so a reader that meets that word must reach the
+		// same refusal).
+		return resumeGateRefuseForeign
+	case tools.TaskProcessStateUnknown:
+		// TWO FACTS SHARE THIS VERDICT, and telling them apart is the fix
+		// (bug epic 01a248ec). The verdict word is the same — "not settled" —
+		// but the CLASSIFICATION rides the flag: a stamp minted on ANOTHER
+		// HOST cannot be arbitrated by any flock here, while a LOCAL one can.
+		if st.Foreign {
+			return resumeGateRefuseForeign
+		}
+		// LOCAL and still unsettled. A CLAIM, not a verdict: the RUN LOCK
+		// arbitrates it (resumeDecideWithLock) exactly as it arbitrates
+		// resumeGateHolderLive — an unjudgeable pid says nothing about whether
+		// anything is executing the directory, and the kernel's flock answers
+		// that without reading any pid.
 		return resumeGateRefuseUnknown
 	}
 	// THE SECOND GATE, on a DIFFERENT FACT (devdoc/resume-on-failed.md's
@@ -291,14 +346,27 @@ func decideResumeByTaskID(taskID string) int {
 //     ledger asked whether that pid exists; the lock answers the question a
 //     resume actually has — is anything executing this directory — and the
 //     kernel cannot be wrong about it. This is the epic's fix.
-//   - with NO lock taken, the claim stays a REFUSAL (resumeGateRefuseRunning):
-//     the override needs a measurement, and "no directory to lock" is the
-//     absence of one. Admitting there would be resolving an unknown in the
-//     admitting direction — the shape Rule 15 forbids.
-//   - everything else passes through untouched: a FOREIGN/UNKNOWN holder and a
-//     FINISHED status are facts the lock cannot measure (another host's run
-//     directory is not this process's to lock; a status says whether the WORK is
-//     over, not whether a process is running).
+//   - the UNVERIFIABLE claim (a foreign, stale or unreadable stamp) is
+//     DOWNGRADED the same way, to its OWN code (resumeGateHolderUnverifiable)
+//     so it prints its own evidence: the lock measures the directory without
+//     reading a pid at all, so a stamp it cannot judge is not a reason to
+//     refuse. This is the 2026-12-06 fix (row 01a248e1) — before it, the lock's
+//     verdict was consulted for `running` alone and `unknown` walked past it
+//     into a refusal.
+//   - the LOCAL/UNKNOWN split (bug epic 01a248ec) is the OTHER half of the same
+//     repair: a FOREIGN holder never reaches this fold at all — it is its own
+//     code (resumeGateRefuseForeign), because another host's run directory is
+//     not this process's to lock — while a LOCAL `unknown` IS arbitrable, and
+//     the kernel's verdict zeroes it for the same reason. "The ledger could not
+//     settle it" is incomplete evidence, not a fact about the run.
+//   - with NO lock taken, EVERY pid-shaped claim stays a REFUSAL
+//     (resumeGateRefuseRunning / resumeGateRefuseForeign /
+//     resumeGateRefuseUnknown): the override needs a measurement, and "no
+//     directory to lock" is the absence of one. Admitting there would be
+//     resolving an unknown in the admitting direction — the shape Rule 15
+//     forbids.
+//   - a FINISHED status passes through untouched: whether the WORK is over is
+//     not a fact the lock can measure.
 //
 // CONCURRENCY IS NOT WEAKENED BY THIS, and that is criterion ② of the epic: a
 // second process cannot reach this fold at all, because resumeTakeRunLock has
@@ -308,6 +376,19 @@ func resumeDecideWithLock(taskID string, arbitrated bool) int {
 	gate := decideResumeByTaskID(taskID)
 	if gate == resumeGateHolderLive && !arbitrated {
 		return resumeGateRefuseRunning
+	}
+	// THE SECOND CLAIM, and the reason this epic exists (bug 01a248ec): a LOCAL
+	// `unknown` is not a fact about the run — it is a statement that this host's
+	// ledger evidence did not settle it. The kernel's flock answers exactly the
+	// question a resume has ("is anything executing this directory"), and a
+	// process that HOLDS it has proved that nothing is; the kernel cannot be
+	// wrong about that. With no lock taken the answer stays a REFUSAL (Rule 15:
+	// admitting an unknown needs a measurement).
+	//
+	// A FOREIGN gate never reaches this arm — it is a different code — because
+	// another host's run directory is not this process's to lock.
+	if gate == resumeGateRefuseUnknown && arbitrated {
+		return resumeGateProceed
 	}
 	return gate
 }
@@ -344,6 +425,53 @@ func resumeReportHolderOverride(w io.Writer, prog, taskID string) {
 	}
 	fmt.Fprintf(w, "%s: task %s records a LIVE holder (pid %d) and resuming anyway — this process now holds the run-scope lock on its run directory, and the kernel grants that lock to one process, so nothing is executing it (the pid is alive but not running this run; the lock is released the instant a holder dies).\n",
 		prog, taskID, st.RecordedPid)
+}
+
+// resumeReportUnverifiableHolderOverride is the ADMISSION side of the SAME gate
+// for the OTHER pid-shaped claim (row 01a248e1, 2026-12-06): the ledger cannot
+// judge this row's holder at all — a foreign stamp, a stale stamp, or a stamp
+// whose judged pid is gone while the row's RECORDED executor is not alive either
+// — and the resume proceeds because the kernel granted this process the run
+// directory's flock.
+//
+// WHY IT PRINTS THE VERDICT AND ITS REASON rather than a pid: there is no pid
+// this host can vouch for, and inventing one would be the same ambiguity the
+// status view was fixed for (taskJudgedPidRole*). The lock is the fact; the
+// ledger's refusal to judge is what the lock overrode. Both are named, so an
+// operator who later wonders "was the gate deleted?" reads the answer here.
+func resumeReportUnverifiableHolderOverride(w io.Writer, prog, taskID string) {
+	if strings.TrimSpace(taskID) == "" {
+		return
+	}
+	st, err := tools.TaskProcessStatusFor(taskID)
+	if err != nil || st == nil {
+		return
+	}
+	if st.Verdict != tools.TaskProcessStateUnknown && st.Verdict != tools.TaskProcessStateForeign {
+		// Nothing of this shape was overridden (a LIVE claim has its own report,
+		// and a freed holder needs none). An announcement here would claim a
+		// measurement that decided nothing.
+		return
+	}
+	if strings.TrimSpace(prog) == "" {
+		prog = resumeProgName
+	}
+	why := strings.TrimSpace(st.Note)
+	if why == "" {
+		why = "the ledger states no reason"
+	}
+	fmt.Fprintf(w, "%s: task %s's holder could not be verified (verdict %s: %s) and resuming anyway — this process now holds the run-scope lock on its run directory, and the kernel grants that lock to one process, so nothing is executing it (the stamp is unjudgeable; the lock is released the instant a holder dies).\n",
+		prog, taskID, st.Verdict, why)
+	if st.Foreign {
+		// THE ONE CLAIM THE LOCK CANNOT SPEAK FOR, said rather than hidden: a
+		// stamp minted on another host names a run directory on THAT host, so
+		// this process's flock proves nothing about it. The admission still
+		// stands (the local directory is provably unexecuted, and the operator's
+		// ruling makes the lock the authority here), but the residue is named so
+		// a reader does not conclude the peer was measured.
+		fmt.Fprintf(w, "%s:   note: the claim stamp names %s, and a run directory on another host is outside this process's flock — if that peer executes this row, its guard is that peer's own lock, not this one.\n",
+			prog, st.Holder)
+	}
 }
 
 // resumeReportDeliveryAdmission prints the SECOND axis' evidence when the gate
@@ -1055,6 +1183,14 @@ func resumeSession(progName, target, continuation, taskID, prompt string) int {
 		// run directory. Printing nothing here would make this admission
 		// indistinguishable from an ordinary one (Rule 15).
 		resumeReportHolderOverride(os.Stderr, progName, taskID)
+	case resumeGateHolderUnverifiable:
+		// ADMITTED ON THE LOCK'S EVIDENCE, AND THE EVIDENCE IS SAID OUT LOUD
+		// (Rule 15): the ledger could not judge this row's holder, and the run
+		// directory this process just locked is the kernel's answer that nothing
+		// is executing it. Printing nothing here would make this admission
+		// indistinguishable from one whose holder was simply dead — and a reader
+		// who found the gate "missing" would put the refusal back.
+		resumeReportUnverifiableHolderOverride(os.Stderr, progName, taskID)
 	case resumeGateRefuseRunning:
 		// MERGE NOTE (delivery round 2/3, 2026-11-05): this sentence is the UNION
 		// of two epics that met on this exact line, and neither half is optional.
@@ -1074,9 +1210,15 @@ func resumeSession(progName, target, continuation, taskID, prompt string) int {
 		// this directory", the progress axis answers "is it doing anything".
 		resumeReportRefuseRunning(os.Stderr, progName, taskID)
 		return 1
+	case resumeGateRefuseForeign:
+		fmt.Fprintf(os.Stderr, "%s: refusing — task %s's claim stamp was minted on ANOTHER HOST, so no /proc reading here is a reading of the right kernel.\n"+
+			"  Check with: gopi task status %s\n  Resuming would risk double-running it on two machines; resume it THERE (or clear the stamp first).\n",
+			progName, taskID, taskID)
+		return 1
 	case resumeGateRefuseUnknown:
-		fmt.Fprintf(os.Stderr, "%s: refusing — task %s's holder cannot be verified on this host (foreign host or an unreadable/stale stamp).\n"+
-			"  Check with: gopi task status %s\n  Resuming would risk double-running it; resolve the stamp first.\n",
+		fmt.Fprintf(os.Stderr, "%s: refusing — task %s's holder could not be judged from THIS host's evidence, and no run-directory lock was taken to arbitrate it.\n"+
+			"  Check with: gopi task status %s   (verdict + the `run_lock:` line say which fact was missing)\n"+
+			"  Resuming would risk double-running it; a provably dead holder needs no gate — if `task status` says `holder dead` this refusal is a defect, report it.\n",
 			progName, taskID, taskID)
 		return 1
 	case resumeGateRefuseStatus:
@@ -1085,6 +1227,20 @@ func resumeSession(progName, target, continuation, taskID, prompt string) int {
 			"  Inspect first with: gopi task status %s\n",
 			progName, taskID, resumeStatusWord(taskID), taskID, taskID)
 		return 1
+	}
+	// THE LOCK'S ADMISSION OF A LOCAL-UNKNOWN HOLDER (bug epic 01a248ec) must be
+	// as loud as the refusal, for the same Rule 15 reason every other admission
+	// here is: the ledger could not judge this row's holder and the resume
+	// proceeds anyway, because the run directory this process just locked is the
+	// kernel's answer that nothing is executing it. Printing nothing would make
+	// this admission indistinguishable from one whose holder was simply dead —
+	// and a reader who found the gate "missing" would put the refusal back.
+	//
+	// It fires on the SAME reading resumeDecideWithLock used (the gate BEFORE
+	// arbitration was resumeGateRefuseUnknown, and this process holds the lock),
+	// so the sentence can never describe an override that did not happen.
+	if resumeLockArbitrated && decideResumeByTaskID(taskID) == resumeGateRefuseUnknown {
+		resumeReportUnverifiableHolderOverride(os.Stderr, progName, taskID)
 	}
 	// THE ADMISSION SIDE OF GATE ③ must be as loud as the refusal, because it
 	// is the SURPRISING answer: this row's status says its work is finished and

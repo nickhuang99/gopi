@@ -129,6 +129,11 @@ type SuitePackageLock struct {
 	Outcome string
 	// Held reports whether this process actually holds the lock.
 	Held bool
+	// Reclaimed is the reason a lock left by an ABANDONED take was broken before this
+	// one was taken ("" = nothing was reclaimed). The caller PRINTS it (Rule 15: a
+	// reclaim that says nothing is indistinguishable from a lock that was never
+	// there), and it names which of the two judgements decided it.
+	Reclaimed string
 }
 
 // SuitePackageBusyError is the refusal: the lock exists and its recorded owner is
@@ -189,12 +194,18 @@ func suitePackageLockElem(suite string) string {
 //	                                    a suite is not a sibling RUN)
 //	the holder is provably gone       → broken, and retried once (the ladder's
 //	                                    own judgement, not an age heuristic)
+//	the DRIVER is provably gone       → broken, and retried once (see
+//	                                    suite_package_lock_driver.go: the holder is
+//	                                    an orphan whose launcher died, so nothing
+//	                                    will ever release it)
 //	anything else                     → *SuitePackageBusyError, and the caller
 //	                                    refuses with its own exit code
 //
 // workDir is DIAGNOSTIC (it renders into a refusal); an empty value is recorded as
-// absent, never invented.
-func AcquireSuitePackageLock(home, suite, workDir string) (*SuitePackageLock, error) {
+// absent, never invented. driver is the identity of the process that DROVE this take
+// (0/0 = nothing declared) — see suite_package_lock_driver.go for why it can decide a
+// lock that the holder ladder calls live.
+func AcquireSuitePackageLock(home, suite, workDir string, driver SuitePackageDriver) (*SuitePackageLock, error) {
 	dir := SuitePackageLockDir(home, suite)
 	if !SuitePackageLockEnabled() {
 		// The operator asked for this. The caller ANNOUNCES it (Rule 15: a downgrade
@@ -202,10 +213,14 @@ func AcquireSuitePackageLock(home, suite, workDir string) (*SuitePackageLock, er
 		// "success".
 		return &SuitePackageLock{Dir: dir, Outcome: SuitePackageLockOff}, nil
 	}
+	// reclaimed carries the reason a broken lock was removed, ACROSS the retry: it is
+	// declared here because the retry is a `continue`, and a reason declared inside the
+	// loop would be dropped exactly on the pass that uses it.
+	var reclaimed string
 	for attempt := 0; ; attempt++ {
 		mkErr := os.Mkdir(dir, DirPerm)
 		if mkErr == nil {
-			if err := writeSuitePackageLockRecord(dir, workDir); err != nil {
+			if err := writeSuitePackageLockRecord(dir, workDir, driver); err != nil {
 				// A lock nobody can attribute is not usable for the diagnosis it
 				// exists for, so the take is released rather than half-done — with
 				// the removal error reported alongside (Rule 15).
@@ -214,7 +229,7 @@ func AcquireSuitePackageLock(home, suite, workDir string) (*SuitePackageLock, er
 				}
 				return nil, fmt.Errorf("scratch: package lock %q: %w", dir, err)
 			}
-			return &SuitePackageLock{Dir: dir, Outcome: SuitePackageLockAcquired, Held: true}, nil
+			return &SuitePackageLock{Dir: dir, Outcome: SuitePackageLockAcquired, Held: true, Reclaimed: reclaimed}, nil
 		}
 		if !os.IsExist(mkErr) {
 			// Not "somebody else holds it": the home cannot be written. That is a
@@ -226,13 +241,16 @@ func AcquireSuitePackageLock(home, suite, workDir string) (*SuitePackageLock, er
 		if verdict.Registered && suitePackageHolderIsAncestor(verdict) {
 			return &SuitePackageLock{Dir: dir, Outcome: SuitePackageLockNested}, nil
 		}
-		if verdict.Collectable {
-			// GONE or RECYCLED: the recorded owner is not the process that holds
-			// this lock, so it is abandoned. Break it and retry once.
+		driverVerdict := suitePackageDriverVerdict(dir, suitePackageHolderPid(verdict))
+		if reason := suitePackageLockBreakingReason(verdict, driverVerdict); reason != "" {
+			// Abandoned: either by the HOLDER (gone/recycled — the ladder's own
+			// judgement) or by its DRIVER (the launcher that died while a
+			// setsid-detached holder survived it). Break it and retry once.
 			if attempt < suitePackageLockBreakingRetries {
 				if rmErr := os.RemoveAll(dir); rmErr != nil {
 					return nil, fmt.Errorf("scratch: abandoned package lock %q could not be broken: %w", dir, rmErr)
 				}
+				reclaimed = reason
 				continue
 			}
 		}
@@ -243,10 +261,29 @@ func AcquireSuitePackageLock(home, suite, workDir string) (*SuitePackageLock, er
 		return nil, &SuitePackageBusyError{
 			Dir:       dir,
 			Outcome:   outcome,
-			Evidence:  suitePackageHolderEvidence(dir, verdict),
+			Evidence:  suitePackageHolderEvidence(dir, verdict) + driverVerdict.Evidence(),
 			HolderPid: suitePackageHolderPid(verdict),
 		}
 	}
+}
+
+// suitePackageLockBreakingReason answers whether an existing lock directory may be
+// removed, and WHY — the ONE place the two abandonment judgements are combined, so a
+// reclaim is never silent (Rule 15: a reclaim that does not say what it measured is
+// indistinguishable from a lock that was never there).
+//
+// "" = the lock is not abandoned; the caller refuses. The two inputs are ordered by
+// what the ladder already decided: a holder that is gone or recycled is collectable by
+// the SWEEP's own rule and needs no second opinion, while a LIVE holder is exactly the
+// case the driver identity exists for.
+func suitePackageLockBreakingReason(holder OwnerVerdict, driver SuitePackageDriverVerdict) string {
+	if holder.Collectable {
+		return "the recorded holder is gone: " + holder.Reason
+	}
+	if driver.Stale {
+		return "the recorded holder is still live but its DRIVER is not — " + driver.Reason
+	}
+	return ""
 }
 
 // suitePackageHolderPid is the recorded holder's pid (0 when the record does not
@@ -347,11 +384,15 @@ func SuitePackageLockRecordFields(dir string) map[string]string {
 // writeSuitePackageLockRecord writes the holder registration: the identity fields
 // from the ONE writer (OwnerRecordText — pid, kernel start ticks, command line) plus
 // this lock's diagnostic working directory.
-func writeSuitePackageLockRecord(dir, workDir string) error {
+func writeSuitePackageLockRecord(dir, workDir string, driver SuitePackageDriver) error {
 	body, err := OwnerRecordText(os.Getpid())
 	if err != nil {
 		return fmt.Errorf("ownership record: %w", err)
 	}
+	// The DRIVER line rides the same record: who launched the process that is holding
+	// this lock (scripts/test-budget.sh's own shell), so a later take can tell "the
+	// run is in flight" from "the launcher died and left this holder orphaned".
+	body += driverFieldLine(driver)
 	body += fmt.Sprintf("%s=%s\n", SuitePackageLockAcquiredAtKey, time.Now().UTC().Format(time.RFC3339))
 	if workDir = strings.TrimSpace(workDir); workDir != "" {
 		body += fmt.Sprintf("%s=%s\n", SuitePackageLockWorkDirKey, strings.NewReplacer("\n", " ", "\r", " ").Replace(workDir))

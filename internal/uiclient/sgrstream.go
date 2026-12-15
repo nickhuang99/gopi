@@ -42,7 +42,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -272,7 +271,7 @@ func OpenSgrStream(cfg SgrStreamConfig) (*SgrStream, error) {
 	if err != nil {
 		return nil, fmt.Errorf("uiclient: cannot open the SGR stream %s: %w", cfg.Path, err)
 	}
-	if lerr := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); lerr != nil {
+	if lerr := lockStreamFile(f); lerr != nil {
 		_ = f.Close() //stylegate:ignore this open is being refused; its fd carries no lock to release
 		return nil, fmt.Errorf("uiclient: the SGR stream %s is already being written by another live recorder (a second writer would truncate a recording in progress: %w)", cfg.Path, lerr)
 	}

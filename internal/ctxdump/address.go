@@ -265,19 +265,42 @@ func TurnAddressFor(sessionPath string, turn int) (Address, error) {
 // model was handed at the end of that turn's work — and a round-scoped address
 // renders exactly the round it names. Both end in the same round resolver, so
 // the export has one decoder, one refusal vocabulary and one cost model.
-func RequestAtTurn(rawLogPath string, a Address) (*deepseek.ClaudeRequest, error) {
+//
+// THE TURN AXIS NEEDS THE SESSION RECORD, AND THE ROUND AXIS DOES NOT. A turn's
+// `Round` is one of the SESSION's round ordinals — the position of a `request`
+// row — while the raw walk counts the LOG's request records, and those two
+// sequences are NOT the same length (measured 2026-12-11: session a596a78e
+// records 162 `request` rows against 98 raw records; 6b01dd46 records 211
+// against 136). So the session ordinal is RESOLVED through gopilog's own pairing
+// (SessionRoundRawOrdinals) before it reaches the walk. Handing it over unfixed
+// is the defect this signature removes: on session 9f02e537 the two counts
+// happened to agree, which is precisely why the bug survived one fix cycle and
+// came back on the next session with a different gap.
+//
+// sessionPath is ignored on the round axis (a round number IS a raw-log record
+// number there); a turn address with no session record is refused by name rather
+// than resolved by position.
+func RequestAtTurn(rawLogPath, sessionPath string, a Address) (*deepseek.ClaudeRequest, error) {
 	if err := a.Validate(); err != nil {
 		return nil, err
 	}
-	req, round, err := FromRawLog(rawLogPath, a.Round)
+	target := a.Round
+	if a.Axis == AxisTurn {
+		raw, err := rawRoundForSessionRound(sessionPath, rawLogPath, a.Round)
+		if err != nil {
+			return nil, err
+		}
+		target = raw
+	}
+	req, round, err := FromRawLog(rawLogPath, target)
 	if err != nil {
 		return nil, err
 	}
-	if round != a.Round {
+	if round != target {
 		// FromRawLog answers the round it selected; a disagreement means the
 		// request is not where the address says it is, and writing it under that
 		// address would be the mislabelled artifact this epic removes.
-		return nil, fmt.Errorf("ctxdump: requested round %d but the log answered round %d — refusing to write a mislabelled artifact", a.Round, round)
+		return nil, fmt.Errorf(RoundDisagreementFormat, target, round)
 	}
 	return req, nil
 }

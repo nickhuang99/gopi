@@ -64,7 +64,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/nickhuang99/gopi/internal/procname"
 )
@@ -138,11 +137,7 @@ func bashPipeInodeOf(f interface{ Fd() uintptr }) uint64 {
 	if f == nil {
 		return 0
 	}
-	var st syscall.Stat_t
-	if err := syscall.Fstat(int(f.Fd()), &st); err != nil {
-		return 0
-	}
-	return st.Ino
+	return fdInode(f)
 }
 
 // bashEscapedPipeHolders scans the process table for every live process holding

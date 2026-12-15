@@ -444,6 +444,18 @@ type RawRoundOrdinal struct {
 // (b) reports the same output tokens. That survives the extra raw rounds
 // (meta calls, retries) wherever they sit, because it never assumes an offset.
 //
+// THE MATCH IS MONOTONE IN FILE ORDER, AND THAT IS NOT A TIDY-UP — it is the
+// correctness condition this function was missing until 2026-12-11. A token
+// count is only a CANDIDATE: the same count recurs (measured on a596a78e: 140
+// distinct completion counts for 162 session rounds, so a count alone identifies
+// nothing), and a "scan from the last match, else fall back to a full scan"
+// rule let a later session round pair to an EARLIER raw record. Measured on that
+// session: 88 of 162 pairs went backwards (`round 5 → raw 46` after `round 4 →
+// raw 87`), so any caller resolving "which raw round holds round N?" through this
+// table got a neighbour's bytes. An exchange is RECORDED IN ORDER on both sides,
+// so the pairing is an order-preserving assignment; a candidate that would move
+// backwards in the file is not a weaker match, it is not a match.
+//
 // FALLBACK rule (when the session's log carries no usage — a degenerate or
 // truncated run, or a provider that reported none): pair the i-th session round
 // with the i-th raw round in order, marked Exact=false so the caller can say
@@ -456,66 +468,136 @@ func pairRawRounds(s *Session, rounds []HTTPRound) []RawRoundOrdinal {
 	if len(rounds) == 0 {
 		return out
 	}
-	taken := make([]bool, len(rounds))
-	anyUsage := false
-	for _, it := range s.Iterations {
-		if it.CompletionTokens > 0 {
-			anyUsage = true
-			break
+	if matched := monotoneTokenPairs(s, rounds); len(matched) > 0 {
+		for i, j := range matched {
+			out[i] = RawRoundOrdinal{Raw: rounds[j].Number, Index: j, Exact: true}
 		}
 	}
-	if anyUsage {
-		searchFrom := 0
-		for i, it := range s.Iterations {
-			want := it.CompletionTokens
-			if want <= 0 {
-				continue
-			}
-			for j := 0; j < len(rounds); j++ {
-				// Order-preserving search: a round cannot precede the
-				// previous one in the file, and a used round is never reused.
-				if taken[j] || rounds[j].Response.OutputTokens != want {
-					continue
-				}
-				// Prefer the round at or after the previous match; fall back to
-				// a full scan so an out-of-order timestamp cannot lose the pair.
-				if j < searchFrom {
-					continue
-				}
-				taken[j] = true
-				out[i] = RawRoundOrdinal{Raw: rounds[j].Number, Index: j, Exact: true}
-				searchFrom = j + 1
-				break
-			}
-			if out[i].Index < 0 {
-				for j := 0; j < len(rounds); j++ {
-					if taken[j] || rounds[j].Response.OutputTokens != want {
-						continue
-					}
-					taken[j] = true
-					out[i] = RawRoundOrdinal{Raw: rounds[j].Number, Index: j, Exact: true}
-					break
-				}
-			}
+	fillUnpairedPositionally(out, rounds)
+	return out
+}
+
+// monotoneTokenPairs is the PRIMARY pairing: a LONGEST INCREASING (in file order)
+// assignment of session rounds to raw rounds whose completion-token counts agree.
+//
+// Why not "scan forward from the last match": that rule answers each round
+// greedy, and greedy is not optimal here — a round whose count matches an earlier
+// record steals it from a later round that had no other candidate. Measured on
+// a596a78e (162 session rounds, 98 raw records): greedy placed 42 pairs, this
+// places 96 of the 98 records, i.e. nearly every record the log still holds.
+//
+// Why not a DP table: an O(N·M) table on the largest session on this host
+// (5343 × 5347) is ~28.6M cells. The candidate pairs are far fewer — a token
+// count appears in a handful of rounds — so Hunt–Szymanski (longest increasing
+// subsequence over the candidate positions, one group per session round, each
+// group scanned DESCENDING so a round cannot match twice) is O(k log k).
+//
+// A token count is a CANDIDATE, never an identity: on a596a78e 162 session
+// rounds share 140 distinct counts, so "the same count" alone identifies
+// nothing — the ORDER is what makes the assignment well-defined, and an exchange
+// is recorded in order on both sides.
+func monotoneTokenPairs(s *Session, rounds []HTTPRound) map[int]int {
+	byTokens := make(map[int][]int, len(rounds))
+	for j := range rounds {
+		if tok := rounds[j].Response.OutputTokens; tok > 0 {
+			byTokens[tok] = append(byTokens[tok], j)
 		}
 	}
-	// Positional fallback for whatever the token match could not confirm.
-	next := 0
-	for i := range out {
-		if out[i].Index >= 0 {
+	type candidate struct{ round, raw int }
+	var cands []candidate
+	for i := range s.Iterations {
+		tok := s.Iterations[i].CompletionTokens
+		if tok <= 0 {
 			continue
 		}
-		for next < len(rounds) && taken[next] {
-			next++
+		js := byTokens[tok]
+		// DESCENDING within a round: the LIS below is strictly increasing, so
+		// this ordering makes "at most one raw record per session round" a
+		// consequence of the algorithm rather than a second check.
+		for k := len(js) - 1; k >= 0; k-- {
+			cands = append(cands, candidate{round: i, raw: js[k]})
 		}
-		if next >= len(rounds) {
-			break
-		}
-		taken[next] = true
-		out[i] = RawRoundOrdinal{Raw: rounds[next].Number, Index: next}
-		next++
 	}
-	return out
+	if len(cands) == 0 {
+		return nil
+	}
+	// tails[l] is the smallest raw index that can END an increasing run of the
+	// candidates seen so far in l+1 matches; tailAt[l] names the candidate that
+	// put it there, and parent chains the run for reconstruction.
+	tails := make([]int, 0, len(cands))
+	tailAt := make([]int, 0, len(cands))
+	parent := make([]int, len(cands))
+	for idx, c := range cands {
+		parent[idx] = -1
+		lo, hi := 0, len(tails)
+		for lo < hi {
+			mid := (lo + hi) / 2
+			if tails[mid] < c.raw {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo > 0 {
+			parent[idx] = tailAt[lo-1]
+		}
+		if lo == len(tails) {
+			tails = append(tails, c.raw)
+			tailAt = append(tailAt, idx)
+			continue
+		}
+		tails[lo] = c.raw
+		tailAt[lo] = idx
+	}
+	if len(tailAt) == 0 {
+		return nil
+	}
+	matched := make(map[int]int, len(tailAt))
+	for idx := tailAt[len(tailAt)-1]; idx >= 0; idx = parent[idx] {
+		matched[cands[idx].round] = cands[idx].raw
+	}
+	return matched
+}
+
+// fillUnpairedPositionally gives every round the token match could not place a
+// slot of its own, in file order, taken from the gap between the two surrounding
+// CONFIRMED matches. It never moves backwards — an unplaced round past the last
+// confirmed one stays UNPAIRED (Index -1, Raw 0) — because a positional guess
+// that runs backwards is a wrong answer where a gap is an honest "unknown".
+func fillUnpairedPositionally(out []RawRoundOrdinal, rounds []HTTPRound) {
+	taken := make([]bool, len(rounds))
+	for i := range out {
+		if out[i].Index >= 0 {
+			taken[out[i].Index] = true
+		}
+	}
+	prev := -1
+	for i := range out {
+		if out[i].Index >= 0 {
+			prev = out[i].Index
+			continue
+		}
+		limit := len(rounds)
+		for j := i + 1; j < len(out); j++ {
+			if out[j].Index >= 0 {
+				limit = out[j].Index
+				break
+			}
+		}
+		slot := -1
+		for c := prev + 1; c < limit; c++ {
+			if !taken[c] {
+				slot = c
+				break
+			}
+		}
+		if slot < 0 {
+			continue
+		}
+		taken[slot] = true
+		out[i] = RawRoundOrdinal{Raw: rounds[slot].Number, Index: slot}
+		prev = slot
+	}
 }
 
 // SessionRoundRawOrdinals is pairRawRounds' exported entry point: the raw
@@ -719,7 +801,7 @@ func AttachRawTraffic(s *Session, rounds []HTTPRound, st *SessionStats) {
 		}
 		r := &rounds[o.Index]
 		rs := &st.RoundStats[i]
-		rs.ReqBytes = len(r.RequestRaw)
+		rs.ReqBytes = r.RequestBodyBytes
 		rs.RespBytes = r.Response.Bytes
 		rs.RespKind = r.Response.Kind
 		if rs.RespKind == "" {
@@ -727,9 +809,10 @@ func AttachRawTraffic(s *Session, rounds []HTTPRound, st *SessionStats) {
 		}
 		rs.TextChars = r.Response.TextChars
 		rs.ThinkingChars = r.Response.ThinkingChars
-		if r.Request != nil {
-			rs.Messages = len(r.Request.Messages)
-		}
+		// MessageCount, not a parsed Request: the pairing and the traffic attachment
+		// run over DIGEST rounds (a `stats` sweep must not materialise bodies), and the
+		// count is carried at every detail level for exactly this reader.
+		rs.Messages = r.MessageCount
 	}
 }
 

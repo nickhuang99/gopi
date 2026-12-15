@@ -28,7 +28,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 // claimed_by/claimed_at are written by the CLAIM ladder (pending→claimed CAS,
@@ -71,7 +70,7 @@ const (
 	// WHY IT EXISTS (measured 2026-10-27, row 01a17aba): `gopi task status
 	// --worktree <ground>` printed
 	//
-	//	holder:      the host:1698361 (claim stamp is fresh for this run)
+	//	holder:      this host:1698361 (claim stamp is fresh for this run)
 	//
 	// while /proc/1698361 did not exist, and the very next two lines said
 	// `verdict: dead` / `live: pid 1698361 alive=no`. The suffix was rendered
@@ -190,11 +189,11 @@ func claimStampHolderLive(pid int) bool {
 	if pid <= 0 {
 		return true // nothing to measure — absence is not a death claim
 	}
-	pgid, err := syscall.Getpgid(pid)
+	pgid, err := processGroupID(pid)
 	if err != nil || pgid <= 0 {
 		return false // ① ESRCH: the kernel knows no process by this pid
 	}
-	again, err := syscall.Getpgid(pid)
+	again, err := processGroupID(pid)
 	if err != nil || again != pgid {
 		// ② the number moved between two readings: recycled (or a race) — the
 		// reading cannot be attributed, and an unattributable reading may only

@@ -225,13 +225,19 @@ engine that needs nothing.
                      $GOPI_AUDIO_TOKEN over it) — the SAME two settings the
                      {engineStream} block uses for the same vendor pair, and the
                      reason a gopi deployment no longer depends on the vendor's
-                     own directory. A key FILE named on an explicit channel
+                     own directory. That sentence holds on the SETTINGS channel
+                     too, not only on the env one: when this block states NEITHER
+                     half, the pair configured in that block is used, and the
+                     run says so (naming both paths) before any audio moves.
+                     A key FILE named on an explicit channel
                      (--doubao-key-file / $GOPI_AUDIO_KEY_FILE / settings
                      "audio_engine_param.recording.key_file") still OUTRANKS the
                      inline pair, and the legacy file ~/.doubao/v2_voice.env is
                      the fallback — a run that ends on it says so, naming the path
                      and the settings that supersede it. Half a pair is REFUSED by
-                     name before any audio moves. No credential VALUE is ever
+                     name before any audio moves, and the refusal spells the
+                     one-step fix: copy that block's two lines into this block.
+                     No credential VALUE is ever
                      printed: messages carry the origin (a path, a settings key or
                      an env name), and 'gopi config show' renders the pair as a
                      '<set: N chars>' shape.

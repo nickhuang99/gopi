@@ -57,11 +57,54 @@ import (
 // enumerates every briefing-clause label constant under internal/tools, and each
 // one must appear either here or in reframeDroppedClauseLabels below with a
 // STATED reason. An unlisted label reddens it.
+//
+// ADDING AN ENTRY HERE IS A ONE-FILE CHANGE, and that is deliberate. The
+// acceptance test's sample briefing (`rgcFixtureBriefing`) is GENERATED from
+// this list — one section per entry, each asserted verbatim after the swap — so
+// a new preserved clause needs no edit in the test file. It used to be written
+// by hand, which made PRESERVE cost two files while DROP cost one; an
+// acceptance template phrased "only one file touched" then paid for the WRONG
+// verdict, and a run-level fact could be classified DROP for the wrong reason
+// (bug row 01a24855-1f2e-74b3-982b-7d1f1e8a9ad3). This list is now the ONLY
+// place a PRESERVE decision is recorded.
 var reframePreservedClauseLabels = []string{
 	tools.TaskGroundAnnouncementLabel,
 	tools.TaskBriefingPublishLabel,
 	tools.TaskBriefingAuthorityLabel,
 	tools.TaskGroundEvidenceLabel,
+	// The deliverable HALF of the evidence clause: PRESERVE, by this file's own
+	// test — it is a fact about THIS RUN, not about the epic.
+	//
+	// (a) WHO/WHERE/HOW IT IS MEASURED. It names the one directory this row's
+	// real output must land in (tools.TaskGroundArtifactDeliverableClause,
+	// internal/tools/task_run_ground.go — resolved through the SAME
+	// taskArtifactsDirForTask the close-out measures), and it states the
+	// measurement the run has to satisfy: the non-empty, non-dot, non-directory
+	// files whose mtime is not earlier than this row's execution start, less
+	// the arm's clock skew (taskArtifactsMeasure — measured by reading its body;
+	// everything older lands in Stale and is counted out loud, and zero Present
+	// is the measured zero), and a REFUSED success claim when Present is empty
+	// (deliveryProofArtifacts → deliveryProofProducedNothing →
+	// task_delivery_proof.go's refusal arm, which the operator's recorded
+	// --force waiver can release, recorded on the row's trail). Answering "what
+	// is this row's deliverable, where does it go, and how will it be judged"
+	// is the definition of run-scoped; a summary of the epic never carries it.
+	//
+	// (b) WITHOUT IT THE RE-ATTACHED SET CONTRADICTS ITSELF. It exists as the
+	// stated EXCEPTION to the clause immediately above, which ends "nothing in
+	// [the evidence directory] is a deliverable" — false for a row that declared
+	// the artifact shape. Preserve the evidence clause and drop this one and the
+	// reframed body asserts, as its last word on the subject, that the very
+	// files the close-out is counting are not deliverables. That is a measured
+	// text contradiction between two constants, not a prediction about model
+	// behaviour.
+	//
+	// (c) ROW-SCOPED, NOT A GENERAL LICENCE. It renders "" for every row that did
+	// not declare the shape (taskRowDeliverableKind gate), so preserving it costs
+	// an ordinary row nothing, and it is appended right after (b)'s clause at
+	// arming time (cmd/agent/cli_tasks.go) — hence next to it here, so the
+	// re-attached order stays the briefing's own.
+	tools.TaskGroundArtifactDeliverableLabel,
 	tools.GroundCutPointLabel,
 }
 

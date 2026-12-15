@@ -145,6 +145,122 @@ stream_test_result_marker="--- FAIL: "
 # and the report NAMES a cause that is false (Rule 15 — the failure is reported,
 # its attribution is wrong).
 stream_kind_signaled="signaled"
+# The kind emitted for a package whose exit code was set AFTER its last test
+# finished — by the SUITE's own close-out guards, not by a test and not by a
+# crash. The fourth shape a package-level `Action=="fail"` can have.
+#
+# WHY IT EXISTS (measured 2026-12-02, bug row 01a232b6). A `cmd/agent` budget run
+# (stream run-1796146098-2660532) ended with `failing tests: 0` and one
+# package-level verdict, and the report said "a package-level verdict — a panic
+# or a TestMain exit; no test to name". NEITHER was true. The package's own nine
+# package-scoped output rows carried no panic stack and no `exit status N` line;
+# what they carried was the suite's close-out:
+#
+#	PASS
+#	SUITE CALLER-HEAD GUARD: HEAD moved 27a89088… → 2958c1c5e… — a case in this
+#	  package moved the checkout this suite runs in, …
+#	SUITE FRESHNESS ABSTENTIONS: 17 e2e guard(s) abstained (the checkout moved
+#	  under this run) — those e2e paths are UNVERIFIED in this run, not passing
+#	suite child sweep: live child processes: 0 …
+#	suite goroutine sweep: parked repository goroutines: 0
+#	FAIL	github.com/nickhuang99/gopi/cmd/agent	599.950s
+#
+# `cmd/agent/testmain_test.go`'s TestMain sets `code = 1` from three such guards
+# after `m.Run()` (`:139` caller-head moved, `:163` leaked children, `:206`
+# parked goroutines), and `go test -json` records the result as a Test-less
+# `Action=="fail"` with no other trace — so it arrives as `package`, the one kind
+# whose sentence names a crash. The classifier guessed from the KIND; this kind
+# is the one that makes it read the package's OWN output instead.
+stream_kind_closeout="closeout"
+# The two markers that separate a CRASH from a close-out. Both are read from the
+# package's PACKAGE-SCOPED output rows only (`kind_pout`), and that restriction
+# is the load-bearing part:
+#
+#   - `panic: ` is Go's own panic header. A panic INSIDE a test never reaches this
+#     classification at all (the runner gives that test an `Action=="fail"` with a
+#     Test field, so the package is not nameless); what lands here is a panic
+#     OUTSIDE any test — `panic: test timed out after 10m0s`, a TestMain panic —
+#     and the runner emits those package-scoped.
+#   - `exit status N` is os/exec's rendering of a TestMain that called
+#     `os.Exit(N)`. Package-scoped, same reason.
+#
+# A TEST-scoped row is deliberately NOT read here, because a TEST's log routinely
+# contains both strings as DATA: this repository's own CLI tests run subprocesses
+# and print `exit status 3` while passing, and a gate fixture prints `panic:
+# deliberate`. Reading them would classify a close-out as a crash on evidence
+# belonging to somebody else — the exact defect `devdoc/test-budget-package-
+# attribution.md` records one level up.
+stream_panic_prefix="panic: "
+stream_exit_status_prefix="exit status "
+# The close-out guards' cause names, in the order gopi_stream_closeout_guard_rows
+# reports them. Each is a CLASS the report turns into a sentence; the guard's own
+# verbatim line is quoted beside it, so the sentence never has to be trusted on
+# its own (Rule 15).
+stream_closeout_cause_checkout_moved="checkout-moved"
+stream_closeout_cause_checkout_dirty="checkout-dirty"
+stream_closeout_cause_leaked_child="leaked-child"
+stream_closeout_cause_parked_goroutines="parked-goroutines"
+stream_closeout_cause_unverified_e2e="unverified-e2e"
+# THE SIXTH CAUSE, and the first one that is NOT a close-out guard at all (bug
+# row 01a268bf). A package-lock collision — the suite the run asked for is already
+# in flight elsewhere on this host — exits from TestMain BEFORE `m.Run()`, with
+# testutil.SuiteBusyExitCode (internal/testutil/suitepackage.go, 99). Measured
+# twice on this host (2026-12-12, streams run-1797050568-808381 and
+# run-1797055346-2732536): `executed: 0`, one Test-less verdict, and NOT ONE of
+# the five guards above anywhere in the stream — so the reader fell through to
+# "the stream carries no close-out guard line", which was false: the cause was
+# twelve lines long and sitting in the same package's output.
+#
+# It lands under this family because it is the same QUESTION (a package-scoped
+# non-zero exit with no test to name), but its two facts are the opposite of a
+# close-out's — zero tests ran, and nothing set a code after `m.Run()` — which is
+# why `scripts/test-budget.sh` splits its verdict sentence on `executed:` and this
+# class carries its own.
+stream_closeout_cause_suite_busy="suite-package-busy"
+# The SAME cause's evidence rows: the `  lock:` / `  holder:` / `  ownership:` /
+# `  FIX:` lines the refusal printed under its own FATAL line. A separate row name
+# because the report renders them VERBATIM (they are the evidence) while the line
+# above it is the CLAIM (Rule 15: never one without the other).
+stream_closeout_cause_suite_busy_detail="suite-package-busy-evidence"
+# The guards' own sentence prefixes, taken from the Go files that print them —
+# `cmd/agent/suite_caller_head_guard_test.go` (suiteCallerHeadMovedSentence /
+# suiteCallerHeadSwitchSentence / suiteCallerHeadDirtSentence),
+# `cmd/agent/suite_stall_watchdog_test.go` (`suite child sweep: leaked child …`,
+# `suite goroutine sweep: parked repository goroutines: N`) and
+# `cmd/agent/gopibin_freshness_tree_move_test.go` (treeMoveCountedLine). A shell
+# literal beside a Go literal drifts silently; the gate test in
+# internal/testutil pins the two spellings together (Rule 13/14).
+stream_closeout_mark_caller_head="SUITE CALLER-HEAD GUARD:"
+stream_closeout_mark_caller_moved="SUITE CALLER-HEAD GUARD: HEAD moved"
+stream_closeout_mark_caller_switch="SUITE CALLER-HEAD GUARD: SWITCH"
+stream_closeout_mark_caller_dirty="SUITE CALLER-HEAD GUARD: the caller's checkout was clean before this package ran, and is now dirty"
+stream_closeout_mark_leaked_child="suite child sweep: leaked child"
+stream_closeout_mark_parked_goroutines="suite goroutine sweep: parked repository goroutines:"
+stream_closeout_mark_freshness="SUITE FRESHNESS ABSTENTIONS:"
+# The one word the freshness line carries when it counts abstentions (`%d e2e
+# guard(s) abstained`), and the one it carries when there were none (`none (the
+# checkout held still …)`). Matching the COUNT is not possible on the shell side
+# without re-parsing `%d`, and the two shapes differ by this word, so this is the
+# discriminator.
+stream_closeout_mark_abstained="abstained"
+# THE BUSY REFUSAL'S OWN SENTENCE (bug row 01a268bf), and the three evidence
+# segments it prints under itself. The verbiage is internal/testutil's
+# suitePackageBusyMessage (suitepackage.go), composed from
+# internal/scratch/suite_package_lock.go's two outcome words — so the shell reads
+# the GO constants' spelling, and a gate pins the pair (Rule 13/14).
+stream_closeout_mark_suite_fatal="FATAL: suite "
+stream_closeout_mark_busy_live="another run of this package is in flight"
+stream_closeout_mark_busy_unmeasured="the package lock exists and its recorded holder could not be measured"
+stream_closeout_mark_busy_lock="lock:"
+stream_closeout_mark_busy_holder="holder:"
+stream_closeout_mark_busy_ownership="ownership:"
+stream_closeout_mark_busy_fix="FIX:"
+# How far a line must be indented to count as a CONTINUATION of one of the four
+# labelled lines above. The refusal prints its labels at 2 spaces and their
+# continuations deeper; its explanatory paragraph starts at column 0, which is
+# exactly what this separates (quoting the paragraph would bury the lock, the
+# holder and the fix).
+stream_closeout_mark_busy_cont_indent=4
 # The row `go test` prints when the test binary was killed by a signal. The
 # value is os/exec's `"signal: " + Signal()`, so it is matched on the PREFIX and
 # the signal name is taken from the rest: the report names WHICH signal, because
@@ -419,10 +535,18 @@ gopi_stream_failed_packages() {
 }
 
 # gopi_stream_package_failures STREAM — the failures that have NO test to name:
-# a build error, a panic that took the package down, a TestMain that exited
-# non-zero. One line per package, `package<TAB>kind`, kind being `build` (never
-# compiled) or `package` (a package-level verdict). BOTH kinds printed NOTHING
-# in the old block (Rule 15).
+# a build error, a package-level verdict, a killed run, or a suite close-out.
+# One line per package, `package<TAB>kind`, kind being `build` (never compiled),
+# `signaled` (the binary was killed), `closeout` (the exit code was set AFTER the
+# last test finished) or `package` (a panic or a TestMain exit — the only kind for
+# which that sentence is true). All four kinds printed NOTHING in the old block
+# (Rule 15).
+#
+# THE `package`/`closeout` SPLIT IS MEASURED, NOT ASSUMED, and it is decided by
+# the package's OWN package-scoped output: the kind is `package` only when that
+# output carries Go's panic header or os/exec's `exit status N` line. When it
+# carries NEITHER, the sentence "a panic or a TestMain exit" is not merely
+# unhelpful — it is FALSE, and the package is a `closeout` (bug row 01a232b6).
 gopi_stream_package_failures() {
     local stream="${1:?gopi_stream_package_failures needs a stream path}"
     local signalled
@@ -430,7 +554,9 @@ gopi_stream_package_failures() {
     gopi_stream_failure_events "$stream" |
         awk -F"$stream_col_sep" \
             -v kind_build="$stream_kind_build" -v kind_pkg="$stream_kind_package" \
-            -v kind_test="$stream_kind_test" -v kind_sig="$stream_kind_signaled" -v signalled="$signalled" '
+            -v kind_test="$stream_kind_test" -v kind_sig="$stream_kind_signaled" -v signalled="$signalled" \
+            -v kind_pout="$stream_kind_package_output" -v kind_close="$stream_kind_closeout" \
+            -v panicpfx="$stream_panic_prefix" -v exitpfx="$stream_exit_status_prefix" '
             FNR == NR {
                 # The signalled set arrives as the first input (see the caller);
                 # a package whose run died by a signal is classified by that fact
@@ -441,6 +567,14 @@ gopi_stream_package_failures() {
             $1 == kind_build && $2 != "" { build[$2] = 1; next }
             $1 == kind_test && $2 != "" { hastest[$2] = 1; next }
             $1 == kind_pkg && $2 != "" { nameless[$2] = 1; next }
+            # THE CRASH MARKERS, read from the package-scoped rows ONLY: a test
+            # log may legitimately print both strings as data (this repo'"'"'s own
+            # tests do), and a crash verdict is about the PROCESS, never about a
+            # line some passing test wrote.
+            $1 == kind_pout && $2 != "" {
+                if (index($3, panicpfx) == 1 || index($3, exitpfx) == 1) crash[$2] = 1
+                next
+            }
             END {
                 # `build` first, and a `package` row only when the package has
                 # NOTHING else naming it: every package that failed also emits a
@@ -454,7 +588,14 @@ gopi_stream_package_failures() {
                 # real shape — `hastest` is set by the very events that prove the
                 # interruption), which is the defect this kind removes.
                 for (p in siged) print p "\t" kind_sig
-                for (p in nameless) if (!(p in build) && !(p in siged) && !(p in hastest)) print p "\t" "package"
+                for (p in nameless) {
+                    if ((p in build) || (p in siged) || (p in hastest)) continue
+                    # The sentence "a panic or a TestMain exit" is printed for
+                    # the `package` kind and for nothing else, so the KIND is
+                    # what decides whether it is allowed to be true.
+                    if (p in crash) print p "\t" "package"
+                    else print p "\t" kind_close
+                }
             }
         ' <(printf '%s\n' "$signalled") <(gopi_stream_failure_events "$stream") | sort
 }
@@ -538,6 +679,132 @@ gopi_stream_build_output_for() {
 gopi_stream_package_output_for() {
     gopi_stream_rows_for_kind "${1:?gopi_stream_package_output_for needs a stream path}" \
         "$stream_kind_package_output" "${2-}"
+}
+
+# gopi_stream_closeout_guard_rows STREAM PACKAGE — the CLOSE-OUT GUARD lines of ONE
+# package, as `cause<TAB>verbatim line`, in the order the guards print them.
+#
+# WHAT IT IS FOR (bug row 01a232b6). A `closeout` verdict's cause is not a crash
+# and cannot be read off the exit code: the suite sets `code = 1` itself, after
+# `m.Run()` returned, from one of the guards in `cmd/agent/testmain_test.go`
+# (`:139` caller-head, `:163` leaked children, `:206` parked goroutines). The
+# ONLY evidence of which one fired is what that TestMain wrote to the same
+# package-scoped output the verdict is about — so this reader names the cause AND
+# returns the guard's own line, letting the report quote it instead of asserting
+# it (Rule 15).
+#
+# ONE ROW PER CAUSE, and a package can have several (`HEAD moved` beside 17
+# abstentions is the measured pair). The line is returned VERBATIM because a
+# paraphrase would not let a reader grep the stream.
+#
+# THE MAKERS ARE MATCHED ON THE PACKAGE-SCOPED ROWS ONLY, for the same reason the
+# crash markers are: a TEST's log is somebody else's evidence. Measured shape of
+# that false positive one level up: this repo's own gates print fixture lines
+# under `--- PASS:`.
+gopi_stream_closeout_guard_rows() {
+    local stream="${1:?gopi_stream_closeout_guard_rows needs a stream path}"
+    local pkg="${2:?gopi_stream_closeout_guard_rows needs a package}"
+    gopi_stream_rows_for_kind "$stream" "$stream_kind_package_output" "$pkg" |
+        awk \
+            -v sep="$stream_col_sep" \
+            -v c_move="$stream_closeout_cause_checkout_moved" \
+            -v c_dirty="$stream_closeout_cause_checkout_dirty" \
+            -v c_child="$stream_closeout_cause_leaked_child" \
+            -v c_parked="$stream_closeout_cause_parked_goroutines" \
+            -v c_e2e="$stream_closeout_cause_unverified_e2e" \
+            -v m_head="$stream_closeout_mark_caller_head" \
+            -v m_moved="$stream_closeout_mark_caller_moved" \
+            -v m_switch="$stream_closeout_mark_caller_switch" \
+            -v m_dirty="$stream_closeout_mark_caller_dirty" \
+            -v m_child="$stream_closeout_mark_leaked_child" \
+            -v m_parked="$stream_closeout_mark_parked_goroutines" \
+            -v m_fresh="$stream_closeout_mark_freshness" \
+            -v m_abst="$stream_closeout_mark_abstained" \
+            -v c_busy="$stream_closeout_cause_suite_busy" \
+            -v c_busy_detail="$stream_closeout_cause_suite_busy_detail" \
+            -v m_fatal="$stream_closeout_mark_suite_fatal" \
+            -v m_busy_live="$stream_closeout_mark_busy_live" \
+            -v m_busy_unmeasured="$stream_closeout_mark_busy_unmeasured" \
+            -v m_lock="$stream_closeout_mark_busy_lock" \
+            -v m_holder="$stream_closeout_mark_busy_holder" \
+            -v m_ownership="$stream_closeout_mark_busy_ownership" \
+            -v m_fix="$stream_closeout_mark_busy_fix" \
+            -v busy_evidence_min_indent="$stream_closeout_mark_busy_cont_indent" '
+            # THE BUSY REFUSAL (bug row 01a268bf), matched BEFORE the five guard
+            # prefixes because it is not a guard: the suite never reached
+            # `m.Run()`, so no guard line can exist and the old reader fell
+            # through to "the cause is not in this stream" — a false claim made
+            # about a stream that carries the cause in twelve lines.
+            #
+            # The REFUSAL LINE is one row (`FATAL: suite "<name>": <outcome>.`),
+            # and the evidence the refusal printed UNDER it is returned as
+            # `c_busy_detail` rows: they belong to the cause and carry no sentence
+            # of their own, so the report prints them verbatim beneath it. Only
+            # the four prefixes the refusal itself labels are taken, plus their
+            # deep continuations — the paragraph between `ownership:` and `FIX:`
+            # is prose, and quoting it would bury the three facts a reader needs
+            # (the lock, the holder, the fix).
+            function busy_evidence(s,   t, lead) {
+                t = s
+                lead = 0
+                while (substr(t, 1, 1) == " ") { t = substr(t, 2); lead++ }
+                if (t == "") return 0
+                if (index(t, m_lock) == 1) return 1
+                if (index(t, m_holder) == 1) return 1
+                if (index(t, m_ownership) == 1) return 1
+                if (index(t, m_fix) == 1) return 1
+                # A CONTINUATION of one of the above (`directory: …`, `the pid above
+                # is a RECYCLABLE NUMBER: …`). It is indented deeper than the
+                # top paragraph of the refusal, which starts at column 0 — that is
+                # the discriminator, and it is why the prose between `ownership:`
+                # and `FIX:` is not quoted (it would bury the three facts).
+                if (lead >= busy_evidence_min_indent) return 1
+                return 0
+            }
+            {
+                if (index($0, m_fatal) == 1 &&
+                    (index($0, m_busy_live) > 0 || index($0, m_busy_unmeasured) > 0)) {
+                    print c_busy sep $0
+                    busy = 1
+                    next
+                }
+                if (busy && busy_evidence($0)) { print c_busy_detail sep $0; next }
+                # The evidence block ENDS at the verdict row go test prints —
+                # `FAIL`, `ok` or `PASS` at column 0 — and nowhere else. The refusal prints
+                # its explanatory paragraph BETWEEN `ownership:` and `FIX:`, at
+                # column 0, so treating "an unlabelled line" as the end would drop
+                # the FIX line: the one thing an operator can act on (measured —
+                # the first cut of this reader quoted the lock and the holder and
+                # stopped exactly there). The paragraph is skipped by
+                # busy_evidence, not by ending the block.
+                if (index($0, "FAIL") == 1 || index($0, "ok  ") == 1 || index($0, "PASS") == 1) busy = 0
+                # The caller-head guard prints one of three sentences per
+                # moved/dirty PROPERTY; `held still` is the HEALTHY line and is
+                # not a cause, which is why only the three names below match.
+                if (index($0, m_moved) == 1 || index($0, m_switch) == 1) {
+                    print c_move sep $0; next
+                }
+                if (index($0, m_dirty) == 1) { print c_dirty sep $0; next }
+                if (index($0, m_child) == 1) { print c_child sep $0; next }
+                if (index($0, m_parked) == 1) {
+                    # `… parking 0` is the guard DECLINING to change the code, so
+                    # the count is read rather than the prefix: only a non-zero
+                    # number is a cause, and the healthy line is not reported.
+                    n = substr($0, length(m_parked) + 1)
+                    gsub(/[^0-9]/, "", n)
+                    if (n != "" && n + 0 > 0) print c_parked sep $0
+                    next
+                }
+                if (index($0, m_fresh) == 1 && index($0, m_abst) > 0) {
+                    # An ABSTENTION is not a code verdict and the guard says so
+                    # ("deliberately does NOT change the exit code"), so it is a
+                    # cause only of the reader'"'"'s question "were these paths
+                    # verified?" — reported beside the ones that did move the
+                    # code, never as if it had.
+                    print c_e2e sep $0; next
+                }
+            }
+        '
 }
 
 # gopi_stream_failure_bodies STREAM PACKAGE TEST — the failing TEST's own log,

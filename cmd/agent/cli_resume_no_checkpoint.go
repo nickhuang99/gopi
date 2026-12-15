@@ -119,10 +119,27 @@ const (
 // which is all an unstarted row has to offer.
 //
 // (`task clone` ALSO mints a fresh uuid now, since the same ruling reached its
-// mint — taskCloneMintID, 2026-11-05. It is not named here because clone
-// REFUSES an unstarted row by design: "it has not run yet, so its ground is not
-// suspect — it is UNUSED", so pointing an unstarted row at it would be a door
-// that answers with a refusal.)
+// mint — taskCloneMintID, 2026-11-05.)
+//
+// THIS COMMENT USED TO SAY `task clone` "REFUSES an unstarted row by design",
+// and that was FALSE about the verb it named (corrected 2026-12-01, row
+// 01a23223). `taskCloneStatusAdmits` (internal/tools/task_clone.go) keys on the
+// row's STATUS, not on whether a run ever started: it admits {completed, failed,
+// verified} unconditionally and refuses with "it has not run yet" only for
+// pending / in_progress / claimed. Measured:
+//
+//	$ gopi task clone 01a22f5a-9ce9-71a4-b645-e9f1f7b6eb34 --dry-run   # a
+//	  # NEVER-STARTED `failed` row
+//	→ exit 0 ("new task id: … status=pending, parent=01a22f5a…")
+//	$ gopi task clone 01a2322d-… --dry-run                             # a
+//	  # never-started `pending` row
+//	→ exit 1 "refused — task … is pending: it has not run yet …"
+//
+// So the sentence is true of a PENDING row and false of a FAILED one, which is
+// exactly the pair the two surfaces got wrong in opposite directions. The wrong
+// claim was propagated by copy-paste into three files' comments; this is the
+// third, and it is corrected rather than deleted because the DISTINCTION is what
+// a future reader needs.
 const resumeNoCheckpointNeverStartedFmt = "resume target %q is task %s, and NO RUN OF IT EVER STARTED — verdict %s: its run directory (%s) %s, and it holds neither a session log (*.jsonl) nor a *.raw.log. " +
 	"A run opens its session log before it sends anything, so an empty run directory means this row has no run to continue: it is not interrupted, it is UNSTARTED, and " +
 	"\"resume\" is the wrong verb for it (resume continues a run's OWN recorded context; there is none here). " +

@@ -81,7 +81,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/nickhuang99/gopi/internal/taskreport"
 )
@@ -119,16 +118,15 @@ func reportDestinationUsable(path string) error {
 	if !fi.IsDir() {
 		return fmt.Errorf("its parent %s is not a directory (mode %s)", parent, fi.Mode())
 	}
-	if err := syscall.Access(parent, accessWrite); err != nil {
+	if err := pathWritable(parent); err != nil {
 		return fmt.Errorf("its parent directory %s is not writable by this process: %w", parent, err)
 	}
 	return nil
 }
 
-// accessWrite is the access(2) MAY_WRITE bit. The stdlib syscall package
-// exposes Access() but names no W_OK constant, so the mode word is named here
-// (Rule 1/13): it is a permission bit of the C library's ABI, not a tunable.
-const accessWrite = 2
+// accessWrite moved to sysport_posix.go with the access(2) call it belongs to:
+// the constant and the syscall are one fact and are named in the file that the
+// Windows build does not compile.
 
 // SanitizeReportContract enforces the report destination's TWO preconditions —
 // OWNERSHIP and USABILITY — for a session whose artifacts live in sessionDir:

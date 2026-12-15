@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/nickhuang99/gopi/internal/agentspawnaudit"
 	"github.com/nickhuang99/gopi/internal/config"
 	"github.com/nickhuang99/gopi/internal/tokenizer"
+	"github.com/nickhuang99/gopi/internal/tools"
 )
 
 // agent_spawn_guard.go — the two CMD-AGENT call sites of the agent-spawn guard
@@ -55,17 +57,98 @@ import (
 // agent session, and prints a one-line warning when an explicit override (or
 // the wholesale guard-off env) let it through — an override must never be
 // silent.
-func guardVerbOrExit(verb string) {
-	d := config.GuardAgentSpawn(verb, config.AgentSpawnSignatureNow())
+func guardVerbOrExit(verb string) config.AgentSpawnDecision {
+	policy := loadAgentSpawnPolicyOrWarn()
+	d := config.GuardAgentSpawnWithPolicy(verb, config.AgentSpawnSignatureNow(), policy)
 	if !d.Allowed {
 		config.RefuseAgentSpawn(verb, d)
-		return // RefuseAgentSpawn exits; kept for the reader's sake.
+		return d // RefuseAgentSpawn exits; kept for the reader's sake.
 	}
-	if d.Override {
+	switch {
+	case d.Authorized:
+		// THE AUTHORITY IS NEVER SILENT (task 01a24854, Rule 15). One line, at the
+		// one moment the policy is found to be in force, naming the document, the
+		// ceiling and the cgroup requirement — the two facts that make the
+		// authority safe to use. Printed here rather than at the spawn seam because
+		// this is where the DECISION happened.
+		fmt.Fprintf(os.Stderr, "[gopi] %s: %s\n", verb, config.PaSpawnAuthorityLine(d.Policy))
+	case d.Override:
 		fmt.Fprintf(os.Stderr,
 			"[gopi] %s: agent-spawn guard bypassed (%s or %s is set) — the operator ruling of 2026-09-12 forbids this from an agent\n",
 			verb, config.AgentSpawnGuardOverrideEnv, config.AgentSpawnGuardOffEnv)
 	}
+	// THE FORGEABLE CLAIM IS NEVER SILENT (bug row 01a24850). The decision
+	// honours `GOPI_HUMAN_TERMINAL=1` even beside agent evidence — the
+	// operator's own terminal inside hermes carries that evidence too — so the
+	// ONE thing separating his launch from an agent that exported the variable
+	// before exec is this line. A warning, not a refusal: the ruling's remedy is
+	// the operator's terminal, and refusing it would refuse him.
+	if d.Warning != "" {
+		fmt.Fprintf(os.Stderr, "[gopi] %s\n", d.Warning)
+	}
+	return d
+}
+
+// loadAgentSpawnPolicyOrWarn resolves the operator's `agent_spawn` policy ONCE
+// per verb start, and REPORTS a document it could not read.
+//
+// WHY THE REPORT AND NOT A SILENT EMPTY POLICY: "the policy could not be read"
+// and "the policy says no" produce the same guard verdict and are different
+// facts — the first is the operator's typo or a permissions problem, and an
+// operator who wrote `pa_may_spawn: true` and then read a refusal deserves to
+// know which of the two happened (Rule 15).
+func loadAgentSpawnPolicyOrWarn() config.AgentSpawnPolicy {
+	policy, err := config.LoadAgentSpawnPolicy()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[gopi] %v — no PA spawn authority is in force\n", err)
+		return policy
+	}
+	return policy
+}
+
+// paSpawnCeilingRefusal decides whether a PA-authorised start may proceed under
+// the policy's CEILING on concurrent PA-launched workers, and returns the refusal
+// when it may not.
+//
+// WHAT IT COUNTS, and why that is the honest predicate: the live PA-LAUNCHED
+// workers this profile has, read from the audit trail (every authorised start is
+// recorded there, and a record's pid is checked for liveness before it counts).
+// A count of "all workers" would be the wrong number — the ceiling exists for the
+// 04:12 BATCH shape (six workers started together and dying together), and the
+// operator's own manual worker must not consume a PA's allowance.
+//
+// AN UNREADABLE TRAIL IS NOT A ZERO. When the audit sink cannot be read the
+// ceiling is UNENFORCEABLE, and the refusal says exactly that: silently assuming
+// "0 workers so far" would let the batch through precisely when the accounting is
+// broken (Rule 15).
+func paSpawnCeilingRefusal(policy config.AgentSpawnPolicy) error {
+	if policy.Empty() || policy.PaMaxWorkers <= 0 {
+		return nil
+	}
+	path, err := agentspawnaudit.SinkPath()
+	if err != nil {
+		return fmt.Errorf("cannot resolve the spawn-audit trail, so the %d-worker ceiling (%s) is unenforceable: %w",
+			policy.PaMaxWorkers, config.AgentSpawnPaMaxWorkersSubkey, err)
+	}
+	recs, err := agentspawnaudit.Records(path)
+	if err != nil {
+		return fmt.Errorf("cannot read the spawn-audit trail %s, so the %d-worker ceiling (%s) is unenforceable: %w",
+			path, policy.PaMaxWorkers, config.AgentSpawnPaMaxWorkersSubkey, err)
+	}
+	live := 0
+	for _, r := range recs {
+		if r.Outcome != agentspawnaudit.OutcomeStarted || r.PID <= 0 {
+			continue
+		}
+		if tools.PidAlive(r.PID) {
+			live++
+		}
+	}
+	if live >= policy.PaMaxWorkers {
+		return fmt.Errorf("%d PA-launched worker(s) are live and %s=%d is the ceiling — refusing to start another (raise it in %s, or stop one: gopi worker --stop)",
+			live, config.AgentSpawnPaMaxWorkersSubkey, policy.PaMaxWorkers, policy.Source)
+	}
+	return nil
 }
 
 // guardBarePromptOrExit is this file's THIRD guarded surface: the bare-prompt
@@ -105,7 +188,16 @@ func guardBarePromptOrExit(word string) {
 // (printLogPaths, next to the TaskExecutorSessionEnv export), so no other path
 // can half-establish the marker.
 func exportAgentSessionAnchor() {
-	if err := os.Setenv(config.AgentSessionAncestorEnv, fmt.Sprint(os.Getpid())); err != nil {
+	value, err := config.AgentSessionAnchor()
+	if err != nil {
+		// A failed measurement is REPORTED, never replaced by a bare pid: the
+		// reader treats a bare pid as "inherited", so an invented fallback would
+		// make this agent refuse its own prompt. Nothing is set, and the
+		// operator sees why.
+		fmt.Fprintf(os.Stderr, "[gopi] agent session anchor export: %v — %s is not set\n", err, config.AgentSessionAncestorEnv)
+		return
+	}
+	if err := os.Setenv(config.AgentSessionAncestorEnv, value); err != nil {
 		fmt.Fprintf(os.Stderr, "[gopi] agent session anchor export: %v\n", err)
 	}
 }

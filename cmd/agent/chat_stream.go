@@ -1460,6 +1460,12 @@ type statusOps struct {
 	// and compressionsKnown whether the count is available. Hermes shows it only
 	// when non-zero; so does this row, which is also why it has no column of its
 	// own (see the degradation order).
+	//
+	// IT DOES NOT OUTRANK THE CLOCK (task 01a24832). The two share the live block
+	// and the block cannot hold both at full precision, so the ranking has to be
+	// stated somewhere; statusLiveFieldVoice states it (the age wins, this count
+	// yields whole) and the field above it is the one that used to be dropped
+	// permanently after the first compaction.
 	compressions      int
 	compressionsKnown bool
 }
@@ -2245,15 +2251,27 @@ func statusColumnsForWidth(cols int, full []lineedit.StatusColumn) []lineedit.St
 // MERGE NOTE (rework run 01a0dbe2, the metrics group x master): master's order was
 // cost, tool, ctx — FOUR steps, because ctx and cost were separate top-level
 // columns. The union's row carries ONE operational column, so the ladder drops it
-// as ONE step, and the three steps below are the whole order: the group (ctx,
-// cache and money together), then tool, then the identity columns. Inside the
-// group the documented ORDER survives as the group's own left-to-right policy —
-// a tail cut takes cache first, then cost, and keeps the context read-out longest
-// (statusMetricsField) — which is the same priority master's ladder expressed at
-// top level, now expressed one level down.
+// as ONE step. Inside the group the documented ORDER survives as the group's own
+// left-to-right policy — a tail cut takes cache first and keeps the context
+// read-out longest (statusMetricsField) — which is the same priority master's
+// ladder expressed at top level, now expressed one level down.
+//
+// THE MIDDLE STEP IS TOOL, NOT THE GROUP (task 01a26003, measured on the
+// operator's own 99-column terminal). The group and the tool column are
+// DIFFERENT widths today — 33 cells against 19 — so "keep the context read-out,
+// shed the tool digest" is a form a terminal can really select, and it is the form
+// the documented priority has always argued for. Before this step existed the row
+// fell from the 100-cell pin straight to a 63-cell form: any terminal between 63
+// and 99 (the operator's 99x22 among them) lost the context pair AND the cache
+// economics while a form carrying BOTH fit with 22 cells to spare. The old
+// equality that made this step dead — a ctx-keeping form measuring exactly the
+// tool-keeping form's 69 cells — was a property of the pre-re-partition geometry
+// (a 12-cell ctx column, and a metrics group the same width as the tool column),
+// not of the priority. The re-partition separated the two widths; the step became
+// reachable, and its absence became visible loss.
 var statusDegradationOrder = [][]statusColumn{
 	{statusColModel, statusColTurn, statusColTool, statusColMetrics},
-	{statusColModel, statusColTurn, statusColTool},
+	{statusColModel, statusColTurn, statusColMetrics},
 	{statusColModel, statusColTurn},
 }
 
@@ -2269,13 +2287,23 @@ var statusDegradationOrder = [][]statusColumn{
 // document a cache column it never carried — prose cannot fail a build.
 // MERGE NOTE (rework run 01a0dbe2, the metrics group x master): the shed order is
 // ONE operational step, not three. The names still have to resolve — that is the
-// guard's whole point — and the operational read-outs now leave TOGETHER, because
+// guard's whole point — and the operational read-outs leave TOGETHER, because
 // they are one column: naming ctx and cost as separate steps would be the same
 // class of claim master retired the cache column for, a ladder step with no
 // geometry behind it that a bare `continue` would skip in silence.
+//
+// ...AND THE TOOL DIGEST GOES BEFORE THAT COLUMN (task 01a26003). The order is
+// tool → metrics → identity, which is the priority the doc comment above states:
+// the answer band already carries the tool's output, while the context pair is
+// the number that predicts a compaction. This list said metrics → tool for one
+// reason only — the two widths were EQUAL (69 cells each), so the tool-keeping
+// form was the only reachable step and stating the priority the other way round
+// would have named a step no terminal could select. The re-partition made the
+// group 33 cells and the tool column 19, the step became reachable, and the order
+// written here is now the order the row really sheds.
 var statusShedOrder = []string{
-	statusColumnNameMetrics,
 	statusColumnNameTool,
+	statusColumnNameMetrics,
 }
 
 // statusColumn names one column of the status row: the key that lets the
@@ -3727,25 +3755,66 @@ func statusLiveFieldVoice(hint, queued string, ops statusOps, voice voiceChatLiv
 	// statusLiveCol is left OFF — never truncated — because a reserved column
 	// that its content can widen is the "columns move while the agent works"
 	// defect wearing a different hat.
-	// MERGE NOTE (rework run 01a0dbe2, the metrics group x master): the body below
-	// is master's — every suffix is weighed against the reserved block
-	// (statusLiveCol) and left OFF rather than truncated when it does not fit,
-	// which is what keeps the row inside its band and the ladder reachable. ONE
-	// addition rides it, and it is this branch's: the counter that prefixes the
-	// state word is chosen by PRIORITY rather than always being the clock. A
-	// session that has COMPACTED shows its compaction count — the event that
-	// changed what the model still remembers outranks the duration, which is a
-	// comfort number — and only a session with no compaction shows the elapsed
-	// time. It is a strict extension: with no compaction (which is what master's
-	// own ladder fixture composes) the choice falls through to the elapsed label
-	// and this field behaves exactly as master's does.
+	// THE PREFIX CARRIES TWO FACTS, AND IT USED TO PICK ONE. The composer chose a
+	// single prefix by priority — the compaction count when the session had ever
+	// compacted, the elapsed label otherwise — so the FIRST compaction removed the
+	// clock for the rest of the session. The session long enough to need "how long
+	// has this been running?" is exactly the session that has compacted, so the
+	// operator's report (task 01a24832) was not an edge case: it was the normal
+	// state of every grown session.
+	//
+	// THE BLOCK CANNOT HOLD BOTH, and that is arithmetic rather than a preference.
+	// statusLiveCol reserves 13 cells; the tightest the pair can ever be is
+	// elapsed("6s", 2) + StatusSep(3) + "⧉2"(2) + StatusSep(3) + the shortest state
+	// word ("resp", 4) = 14, i.e. one cell over — and a long session's full label
+	// ("1h02m", 5) makes it 17. There is no air to take: every cell of the 100-cell
+	// pin is claimed and DRAWN (TestStatusReservationsAreFullyDrawn measures each
+	// column at its reservation; statusPinSlackCells is 0), and statusLayoutBudgetCols
+	// is a compile-time ceiling on the whole geometry.
+	//
+	// SO THE RANK DECIDES, and the operator's ranking is the one implemented: THE
+	// AGE WINS. The compaction count yields WHOLE — never cut, because a cut count
+	// is a wrong number and this row does not print wrong numbers — and it is not
+	// lost by yielding: every compaction is announced as it happens
+	// (agent.CompactionAnnouncement, quoted in `gopi chat -h`), so the event is in
+	// the run's own output and in `gopi session log <id>`. The clock has no such
+	// second home: nothing else on the row records when the session began, and a
+	// reader cannot reconstruct it afterwards.
+	//
+	// (An earlier draft of this note said `gopi session stats` states the compaction
+	// total. MEASURED and false: that verb prints no compaction figure at all —
+	// `gopi session stats <id> | grep -ci compact` is 0. Do not route a reader
+	// there; the announcement line is the record.)
+	//
+	// THE LADDER (statusLivePrefixForms) spends the block in this order: both facts
+	// at full precision; the age at full precision; both at the age's COARSE
+	// precision ("1h" instead of "1h42m"); the age coarse; the count alone (only
+	// reachable with no clock); the state word alone. MEASURED: the two "both" rungs
+	// never fire at today's reservation — 0 of 280 composed blocks carry the counter
+	// while a clock exists, and 39 of 40 clockless ones do
+	// (TestStatusLiveBlockReachabilityCensus) — so the
+	// honest statement of the rank is "WITH A CLOCK, THE COUNT IS NOT ON THE ROW",
+	// and the count's reader-visible home is the compaction announcement plus the
+	// session-stats verb rather than the row. The coarse rung is what keeps
+	// an age on the row where the old composer silently dropped it — "30h00m ·
+	// ready" is 16 cells and did not fit at all, so a session left open overnight
+	// showed no age whatsoever.
+	//
+	// THE RESERVATION IS MEASURED, NOT TRUSTED: every form is checked in cells
+	// against statusLiveCol before it is emitted (a reserved column whose content
+	// can widen it is the "columns move while the agent works" defect, task
+	// 01a0dbc7), and TestStatusLivePrefixLadderIsMeasuredAgainstTheReservation pins
+	// both halves — that the both-facts form really does NOT fit today, and that the
+	// ladder's order is the ranking stated here.
 	out := hint
-	counter := ""
-	switch {
-	case ops.compressionsKnown && ops.compressions > 0:
-		counter = statusCompactionLabel(ops.compressions)
-	case ops.elapsedKnown && ops.elapsed > 0:
-		counter = statusElapsedLabel(ops.elapsed)
+	elapsed, elapsedShort := "", ""
+	if ops.elapsedKnown && ops.elapsed > 0 {
+		elapsed = statusElapsedLabel(ops.elapsed)
+		elapsedShort = statusElapsedShortLabel(ops.elapsed)
+	}
+	compaction := ""
+	if ops.compressionsKnown && ops.compressions > 0 {
+		compaction = statusCompactionLabel(ops.compressions)
 	}
 	// THE VOICE FIELD IS WEIGHED FIRST (task 01a116b0), and it is weighed as a
 	// WHOLE field: either the block holds it and the state word, or the field is
@@ -3768,36 +3837,39 @@ func statusLiveFieldVoice(hint, queued string, ops statusOps, voice voiceChatLiv
 	voiced := false
 	if prefix != "" {
 		if form, ok := statusLiveVoiceForm(prefix, hint); ok {
-			out, voiced = form, true
+			out = form
+			voiced = true
 		}
 	}
-	// THE LEGACY LADDER, unchanged and unreached while the field is on: a block that
-	// carries the field has already been composed above, and a block that does not
-	// (idle, or a surface with no voice seam) must behave exactly as it did before
-	// this field existed — which is what keeps the field's arrival auditable.
-	if !voiced && counter != "" {
-		// THE COUNTER OUTRANKS THE STATE WORD'S LENGTH (the operator's own priority,
-		// filed as the "⧉N hidden by responding" defect): a compaction changes what the
-		// model still remembers, the state word only says which wait the turn is in, so
-		// the block tries the state in BOTH its spellings before it gives up the
-		// counter — and the counter is the thing that is dropped, never the state.
-		//
-		// MEASURED WHY THE SHORT SPELLING IS THE LEVER RATHER THAN A WIDER BLOCK: every
-		// cell of the 100-cell pin is claimed and DRAWN (TestStatusReservationsAreFullyDrawn
-		// — ctx 12/12, cache 19/19, group 33/33, tool 19/19, live 13/13), so no reserve
-		// exists to widen statusLiveCol, and the word the defect names is the one thing
-		// in the block whose information survives being said shorter. "⧉30 · resp" is 10
-		// cells against the 13 the block reserves; "⧉30 · responding" is 15.
-		//
-		// THE SAME ARITHMETIC PAYS FOR THE /VOICE FIELD (task 01a116b0): the room the
-		// counter yields when the mode is on is the room the field takes, which is why
-		// the field could be added WITHOUT widening the block — and why its word had to
-		// be three cells (chat_voice.go's vocabulary note derives the bound).
-		for _, word := range statusLiveStateWords(hint) {
-			if withCounter := counter + lineedit.StatusSep + word; statusFieldCells(withCounter) <= statusLiveCol {
-				out = withCounter
-				break
-			}
+	// THE LEGACY LADDER, unchanged in SHAPE and reached exactly as before — a block
+	// that carries the voice field has already been composed above, and a block that
+	// does not (idle, or a surface with no voice seam) walks this one: the prefix
+	// COMBINATIONS from most informative to least, and for each the state word's
+	// declared spellings, with the first form inside the reservation winning.
+	//
+	// WHAT THE LADDER IS ALLOWED TO SHED is the whole of this change: the compaction
+	// COUNT gives way first, then the clock's REFINEMENT column, and the clock's
+	// MAGNITUDE is the last thing to go — so a long session always answers "how long
+	// has this been running?", which is the operator's complaint (task 01a24832)
+	// stated as a rule rather than as a preference.
+	//
+	// AND THE BLOCK WAS NOT WIDENED TO BUY IT — that option does not exist here. Every
+	// cell of the 100-cell pin is claimed and DRAWN (TestStatusReservationsAreFullyDrawn
+	// measures each column at its reservation, statusPinSlackCells is 0) and
+	// statusLayoutBudgetCols is a compile-time ceiling on the geometry, so the only
+	// lever is WHICH FACT the block spends its 13 cells on. Earlier notes on this
+	// field claimed the two facts "can now share the block at their full forms"; the
+	// arithmetic says otherwise (the tightest pair is 14 cells, one over) and
+	// TestStatusLivePrefixLadderIsMeasuredAgainstTheReservation now fails if that
+	// claim ever becomes true, so the ladder's first rung is a live measurement rather
+	// than a hope.
+	for _, form := range statusLivePrefixForms(elapsed, elapsedShort, compaction) {
+		if voiced {
+			break
+		}
+		if fit, ok := statusLivePrefixForm(form, hint); ok {
+			out = fit
+			break
 		}
 	}
 	if queued != "" {
@@ -3807,6 +3879,99 @@ func statusLiveFieldVoice(hint, queued string, ops statusOps, voice voiceChatLiv
 		}
 	}
 	return out
+}
+
+// statusLivePrefixForms lists the prefix COMBINATIONS the live block may carry,
+// in the order the ladder walks them — most informative first, and the AGE before
+// the compaction COUNT at every rung (see statusLiveFieldVoice for why that
+// ranking is forced rather than chosen):
+//
+//	both, full       clock and compaction count at full precision — UNREACHABLE at
+//	                 today's reservation, and kept as data rather than deleted so a
+//	                 future refund of the block brings it back by itself;
+//	clock, full      the age alone at full precision — the ordinary long-session
+//	                 reading, e.g. "1h42m · ready";
+//	both, coarse     the age at its coarsest precision AND the count — ALSO
+//	                 unreachable today;
+//	clock, coarse    the coarsest age alone ("1h", "7d") — the rung that keeps an
+//	                 age on the row for a session whose full label does not fit
+//	                 beside any state word ("30h00m · ready" is 16 cells, and before
+//	                 this rung the whole prefix was dropped and the row showed NO
+//	                 age at all);
+//	compaction        the count alone — the ONLY rung that draws it, reachable only
+//	                 when the source has no clock;
+//	""                neither — the block is the state word alone, the honest form
+//	                 for a session with neither fact measured.
+//
+// THE MEASURED FACT BEHIND "UNREACHABLE", so nobody re-derives it: over every
+// composed block at 7 ages (3s..200h) x 5 counts x 4 state words x 2 animation
+// frames, with a clock always present, the compaction glyph appears in ZERO —
+// there is no width at which the two share the block
+// (TestStatusLiveBlockReachabilityCensus prints that census). That is the price of
+// the rank, stated plainly: on a row that has a clock the count is NOT on the row,
+// and it is read from the compaction announcement in the run's output (and in
+// `gopi session log <id>`) — the session-stats verb prints no such figure.
+//
+// The order is data rather than a switch so a future field joins ONE list (Rule
+// 13/14). A combination whose parts are empty is never emitted, so "no clock" and
+// "no compactions" cannot produce a stray separator, and a coarse label equal to
+// the full one (everything below a minute) is emitted once rather than twice.
+func statusLivePrefixForms(elapsed, elapsedShort, compaction string) []string {
+	forms := make([]string, 0, 5)
+	// RUNG 1-2: the clock at its FULL precision, with the count and then without it.
+	// The PRECISION outranks the count, and that ranking is a measurement rather
+	// than a taste: an hour label that has lost its minutes ("1h") leaves a reader
+	// unable to tell 1h05m from 1h55m — a 50-minute ambiguity — while the count it
+	// displaced is stated in a log line the session has already printed. So the
+	// count is the thing given up first, and the
+	// clock only sheds precision after that.
+	if elapsed != "" && compaction != "" {
+		forms = append(forms, elapsed+lineedit.StatusSep+compaction)
+	}
+	if elapsed != "" {
+		forms = append(forms, elapsed)
+	}
+	// RUNG 3-4: the clock at its COARSEST precision (statusElapsedShortLabel) —
+	// reached on a grown session whose full label cannot share the block with a
+	// state word, and it is what keeps the age on the row in the one case the old
+	// composer dropped it entirely ("30h00m · ready" is 16 cells against 13, so the
+	// whole prefix used to vanish and the operator saw a row with no age at all).
+	if elapsedShort != "" && elapsedShort != elapsed {
+		if compaction != "" {
+			forms = append(forms, elapsedShort+lineedit.StatusSep+compaction)
+		}
+		forms = append(forms, elapsedShort)
+	}
+	// RUNG 5: the count alone — reachable ONLY when the source has no clock, so it
+	// is never a way to lose the age (the defect task 01a24832 fixes).
+	if compaction != "" && elapsed == "" {
+		forms = append(forms, compaction)
+	}
+	// RUNG 6: the state word alone — the honest form with neither fact measured.
+	forms = append(forms, "")
+	return forms
+}
+
+// statusLivePrefixForm composes one prefix form beside the state word, trying the
+// word's DECLARED spellings (statusLiveStateWords: full first, the short one
+// second) in order, and answers ok=false when no spelling fits the reserved block
+// with this prefix. A prefix that fits with no word at all still needs a word — the
+// state is the block's reason to exist — so the fallback is not "the prefix alone".
+func statusLivePrefixForm(prefix, hint string) (string, bool) {
+	if prefix == "" {
+		// The state alone: the full spelling is the preference, and a word too wide
+		// for the block on its own would be a defect in the reservation (every word
+		// is measured against it by TestStatusLiveWordsFitTheirColumn), so the
+		// caller's untouched hint is the answer.
+		return hint, true
+	}
+	for _, word := range statusLiveStateWords(hint) {
+		withPrefix := prefix + lineedit.StatusSep + word
+		if statusFieldCells(withPrefix) <= statusLiveCol {
+			return withPrefix, true
+		}
+	}
+	return "", false
 }
 
 // statusLiveVoiceForm composes the live block while the `/voice` mode is on: the
@@ -4141,6 +4306,43 @@ func statusElapsedLabel(d time.Duration) string {
 		return fmt.Sprintf("0.%ds", tenths)
 	}
 }
+
+// statusElapsedShortLabel renders the session's age at its COARSEST useful
+// precision: "6d" past a day, "30h" past an hour, "4m" past a minute — one unit
+// and no refinement column. It exists for exactly one reason, and the reason is
+// arithmetic: the live block reserves statusLiveCol cells, and a full label
+// ("1h42m") plus a separator plus a state word with its animation cells does not
+// always fit there. Shedding a UNIT would lose information the reader cannot
+// recover (which of three coarser units the number is in); shedding the
+// REFINEMENT keeps the magnitude, which is what "how long has this been
+// running?" asks.
+//
+// It rounds DOWN, like the full label, so it never claims more time than passed,
+// and it answers "" for a non-positive duration — the caller treats that as "no
+// clock" and composes the block without one, exactly as the full label's caller
+// does. TestStatusElapsedLadderHasAnAgeAtEveryWidth pins that EVERY rung of this
+// ladder exists, so a future duration cannot reach the block undefined.
+func statusElapsedShortLabel(d time.Duration) string {
+	switch {
+	case d <= 0:
+		return ""
+	case d >= statusElapsedDay:
+		return fmt.Sprintf("%dd", int(d/statusElapsedDay))
+	case d >= time.Hour:
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	case d >= time.Minute:
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	}
+	// Below a minute the full label is already one unit ("45s", "0.4s"), so the
+	// short form is the full one — stated rather than duplicated.
+	return statusElapsedLabel(d)
+}
+
+// statusElapsedDay is the short label's coarsest rung. A session can outlive a
+// day (a `gopi chat` left open, a resumed conversation), and the hours rung would
+// then print five digits ("170h"); the day keeps it at three. Named because it is
+// a threshold, not a formatting detail (Rule 1).
+const statusElapsedDay = 24 * time.Hour
 
 // statusElapsedMin is the smallest positive duration the sub-second rung can
 // state: a measurement that rounds below a tenth is still a measurement, and it

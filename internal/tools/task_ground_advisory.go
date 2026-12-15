@@ -51,7 +51,7 @@ import (
 // measured defect raised from the other side: the row's PAYLOAD can name the
 // repo's MAIN checkout as its only absolute path — measured on live row
 // 01a0dabe-3fa1-7cc8-b601-66f1456b8ffd, whose payload says "Repo:
-// /home/user/work/GoPi (branch master at 4c802614). Re-verify every line number
+// /home/user/work/gopi (branch master at 4c802614). Re-verify every line number
 // before relying on it." — and a run given one absolute path writes to it.
 //
 // The briefing is the model's only instruction, so the correction can only live
@@ -255,7 +255,7 @@ func taskShowGroundAdvisory(t *Task) string {
 		// A RECORDED ground: the advisory's value is the LIVE verification —
 		// is this still where the run works? Rendered from the row's own
 		// record, through the same sentence and the same verifier.
-		r := taskGroundSessionReading{repo: recRepo, worktree: recWT, branch: recBranch}
+		r := taskGroundSessionReading{taskID: t.TaskID, status: t.Status, repo: recRepo, worktree: recWT, branch: recBranch}
 		var state devworkspace.GroundState
 		var ref taskGroundBranchRef
 		if recWT != "" {
@@ -290,6 +290,17 @@ func taskShowGroundAdvisory(t *Task) string {
 	// `branch=(none)` for a row whose ground is standing on disk holding a live
 	// refs/heads/task/<id> — measured on 8 rows, 2026-10-28.
 	r := taskGroundSessionReadingForShow(t.TaskID, sessionID, recRepo, taskGroundResolveList)
+	// The reading must name its own ROW: the advice classifies it (what a
+	// resume can act on) and a reading without an id would silently classify as
+	// never-started, recommending a verb the row cannot use — the exact defect
+	// this change closes, one layer down. Set here, at the ONE construction
+	// site that builds a reading from a row's session.
+	r.taskID = t.TaskID
+	// AND ITS OWN STATUS, for the same reason: the advice asks the clone verb's
+	// gate, which keys on the status — a reading without one would fall to the
+	// conservative `submit` bucket and re-create, in the opposite direction, the
+	// misinformation this change removes.
+	r.status = t.Status
 	return TaskShowGroundLabel + " " + taskGroundText(r) + "\n" + taskShowGroundResumeAdvice(r)
 }
 
@@ -298,30 +309,151 @@ func taskShowGroundAdvisory(t *Task) string {
 // which resume face applies to IT (Rule 15: the wrong pick leaks a worktree and
 // nothing says so).
 //
-// WHICH FACE APPLIES is decided by whether the row's ground is THERE — the
-// exact difference between the two faces:
+// WHICH FACE APPLIES is decided by THREE facts, in THIS order — and getting the
+// order wrong is what this line did before.
 //
-//	ground verified live → `gopi worker --resume <task-id>`: takes the ground
-//	                       over, runs the close-out chain, RELEASES the worktree.
-//	no ground            → `gopi session resume <id>`: holds nothing back
-//	                       either — nothing to hold.
+//  1. THE GROUND. `gopi worker --resume <task-id>`'s own help says what it
+//     needs: "finish THAT row's own ground (a CLONE when dev_repo is declared)
+//     and PUBLISH it in the close-out". It keys on a GROUND, not on a
+//     checkpoint, and it is the only face that runs the close-out chain which
+//     RELEASES the worktree — the reason `gopi session resume -h` names it for
+//     a task row.
 //
-// A row that RECORDS a ground whose directory is gone is reported as the second
-// case, because the first face would refuse it; the advice follows the live
-// reading, never the row's own record.
+//  2. THE CHECKPOINT, only when there is no live ground. `gopi session resume
+//     -h` names ONE exception, verbatim: "or for a row's raw log when no ground
+//     is involved". That is admissible because nothing is held, so nothing can
+//     be leaked.
+//
+//  3. THE CLONE'S OWN STATUS GATE, for a row with neither. `taskCloneStatusAdmits`
+//     (task_clone.go) admits {completed, failed, verified} and refuses by STATUS
+//     (pending / in_progress / claimed) — so the answer is asked of that one
+//     predicate and never inferred here from "did this row ever run".
+//
+// MEASURED (2026-12-01, row 01a23108), on the 233 `failed-needs-reissue` rows:
+// 4 hold a checkpoint, 71 ran and lost theirs, 158 never started. This line used
+// to fall through to the session face for EVERY row without a live ground,
+// annotated "(no live ground here, so nothing has to be released)" — so it
+// recommended a verb that could act on 1.7% of the rows it was printed on.
+// `gopi session resume` refuses the other 98.3% with never-started /
+// ran-no-checkpoint, and (measured, exit read without a pipe) exits 1.
+//
+// AND ITS SUCCESSOR WAS WRONG ONE BUCKET FURTHER (2026-12-01, row 01a23223).
+// The fix that landed here sent a never-started row to `gopi task submit` with
+// the printed reason "clone refuses an unstarted row". Measured, that sentence
+// is false about the verb it names: a never-started `failed` row is ADMITTED by
+// `gopi task clone` (5 of 5 sampled, `--dry-run` exit 0), because the gate keys
+// on the STATUS and every row this line counts is `failed`. Only a
+// pending/in_progress/claimed row is refused. So the third and fourth buckets
+// are now the gate's answer, not this file's guess.
+//
+// So the advice asks task_row_resume_state.go's resolver — the SAME one the
+// `gopi task list` reissue note renders from, so the two surfaces cannot
+// recommend different things about one row — and words its answer:
+//
+//	live ground                                  → `gopi worker --resume <task-id>`
+//	no ground, checkpoint on disk                → `gopi session resume <task-id>`
+//	neither, and the clone's gate ADMITS the row → `gopi task clone <task-id>`
+//	neither, and the gate REFUSES the status     → `gopi task submit "<the work,
+//	                                                re-briefed>"`
+//
+// A row that RECORDS a ground whose directory is gone is reported honestly (the
+// ground is not live) and then classified like any other groundless row — the
+// two facts are independent, and the dead ground alone no longer decides the
+// verb.
 func taskShowGroundResumeAdvice(r taskGroundSessionReading) string {
-	if strings.TrimSpace(r.worktree) != "" && r.worktreeOK {
-		return cliverbs.ResumeGroundLineLabel + " " + resumeAdviceQuote + cliverbs.ResumeTaskRowAddress +
-			resumeAdviceQuote + " — takes this ground over, then releases it\n"
+	label := cliverbs.ResumeGroundLineLabel
+	// THE READING'S OWN VERDICT IS THE RESOLVER'S FIRST INPUT — do not measure
+	// the directory a second time here. `worktreeOK` was already answered by the
+	// ONE ground judge when this reading was built: devworkspace.ResolveGroundState
+	// for a RECORDED ground (the same function `gopi worker --resume`'s refusal
+	// calls), or the claim-time registration resolver for a session-resolved one.
+	// `task list` has no reading to borrow and asks TaskRowGroundLive, which is
+	// that same judge applied to the row's recorded path — one judge, two
+	// entry points, never two verdicts about one directory.
+	//
+	// A RECORDED-BUT-GONE ground is still classified like any groundless row:
+	// the two facts are independent, and a dead ground alone does not decide
+	// the verb.
+	groundLive := strings.TrimSpace(r.worktree) != "" && r.worktreeOK
+	if strings.TrimSpace(r.taskID) == "" {
+		// NO ROW TO CLASSIFY. TaskRowResumeState("") answers never-started
+		// (every resolver it consults returns "" for an empty id), which would
+		// print "NO RUN OF THIS ROW EVER STARTED" about a row the reading never
+		// named — an assertion with nothing behind it (Rule 15). Say only what
+		// is known: there is no live ground, and a checkpoint was not read.
+		return label + " " + resumeAdviceQuote + cliverbs.ResumeSessionAddress +
+			resumeAdviceQuote + " (no live ground here, so nothing has to be released; " +
+			"whether a checkpoint survives was not read)\n"
 	}
-	return cliverbs.ResumeGroundLineLabel + " " + resumeAdviceQuote + cliverbs.ResumeSessionAddress +
-		resumeAdviceQuote + " (no live ground here, so nothing has to be released)\n"
+	// THE VERB IS THE RESOLVER'S. This function rendered a switch of its own
+	// over (groundLive, state) and the `task list` note rendered a DIFFERENT one
+	// over the state alone, so one row could be told two next steps —
+	// measured on 54 of 233 rows (row 01a23136). Both now call
+	// TaskRowNextVerb and only WORD the answer, which is what keeps the two
+	// surfaces from drifting again (Rules 1b/13/14).
+	//
+	// AND THE STATUS GOES WITH IT (row 01a23223). The third and fourth buckets
+	// are the CLONE VERB'S OWN GATE — `taskCloneStatusAdmits` asks the row's
+	// STATUS, not whether a run ever started — so the reading carries the status
+	// and this function never re-decides it. The earlier wording here claimed
+	// "clone refuses an unstarted row"; measured, a never-started `failed` row is
+	// admitted (`clone --dry-run` exit 0) and a `pending` row is refused by name.
+	state := TaskRowResumeState(r.taskID)
+	switch TaskRowNextVerb(state, groundLive, r.status) {
+	case TaskRowNextVerbResumeRow:
+		// A LIVE ground is what that face takes over, and it works whether or
+		// not a checkpoint survives, so the classifier's state is not even
+		// mentioned here — asking it would be the over-narrow reading this
+		// change exists to correct.
+		return label + " " + resumeAdviceQuote + cliverbs.ResumeTaskRowAddress +
+			resumeAdviceQuote + " — takes this ground over, then releases it\n"
+	case TaskRowNextVerbResumeSession:
+		return label + " " + resumeAdviceQuote + cliverbs.ResumeSessionAddress +
+			resumeAdviceQuote + " (no live ground here, so nothing has to be released — " +
+			"a checkpoint is on disk, which is exactly what this face continues)\n"
+	case TaskRowNextVerbClone:
+		// NO CLAIM ABOUT WHETHER THE ROW RAN. What makes this verb admissible is
+		// the row's STATUS and nothing else: the same predicate the verb itself
+		// runs (taskCloneStatusAdmits) admitted it here, so the advice and the
+		// command cannot disagree. Saying "it ran but kept no checkpoint" —
+		// which this line used to say — was FALSE for the 158 never-started
+		// rows it was printed on.
+		return label + " " + resumeAdviceQuote + taskShowCloneAddress +
+			resumeAdviceQuote + " — nothing here can be resumed and " + taskShowCloneAddress +
+			" admits a " + resumeAdviceStatus(r.status) + " row; a clone is a clean room that runs\n"
+	default:
+		return label + " " + resumeAdviceQuote + taskShowSubmitAddress +
+			resumeAdviceQuote + " — nothing here can be resumed, and " + taskShowCloneAddress +
+			" refuses a " + resumeAdviceStatus(r.status) + " row; re-brief the work\n"
+	}
+}
+
+// resumeAdviceStatus names the status the advice is keyed on, and an EMPTY
+// status is stated as unknown rather than rendered as a blank slot ("admits a
+//
+//	row"): the gate answers false for an unnamed status, and the sentence has to
+//
+// say which fact it read (Rule 15).
+func resumeAdviceStatus(status string) string {
+	if s := strings.TrimSpace(status); s != "" {
+		return s
+	}
+	return "status this reading did not name"
 }
 
 // resumeAdviceQuote is the backtick the advice line wraps a command in. It is a
 // constant because a raw string literal cannot contain one (the reason two
 // pages assemble their cross-guidance the same way).
 const resumeAdviceQuote = "`"
+
+// The two ADDRESSES this line can recommend for a row that CANNOT be resumed
+// through a ground. Spelled from the vocabulary owners (Rule 14) and shared with
+// the `task list` reissue note (taskreissue.go), so the two surfaces — which
+// recommended the same wrong verb from two different files — cannot drift again.
+var (
+	taskShowCloneAddress  = failedReissueCloneAddress
+	taskShowSubmitAddress = failedReissueSubmitAddress
+)
 
 // taskShowGroundRecordedWhy states which part of a RECORDED ground is not
 // confirmed live — the honest qualifier on a reading that came from the row

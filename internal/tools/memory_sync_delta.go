@@ -351,7 +351,7 @@ func syncTagTokenPattern(token string) string {
 // the dangerous one — a wrong-case from-<peer> tag ESCAPED the anti-reflow
 // exclusion and reflowed the peer's row back at it. The persisted ledger
 // agrees with the readers: the only mixed-case tokens in ~/.gopi/memory.db
-// are real node NAMES (from-nick-HP-Laptop, worker:nick-HP-Laptop) — the
+// are real node NAMES (from-this host, worker:this host) — the
 // hostname of the machine, not a keyword — so folding case would silently
 // rewrite a row's provenance (from-hp ≠ from-HP: different nodes).
 //
@@ -859,6 +859,17 @@ func syncDeltaInsertRow(ctx context.Context, db *sql.DB, r SyncTaskRow, fromTag 
 	// this channel does not transport (neither does the local submit path put
 	// it here).
 	runSession := strings.TrimSpace(r.SessionID)
+	// THE RUN-ARTIFACT RECORD IS DELIBERATELY NOT TRANSPORTED (epic 01a20b01).
+	// It answers "WHICH binary executed this row on the machine that claimed it",
+	// and that claim happened on the PEER, against the peer's repo and the peer's
+	// master tip. Copying the blob here would put another host's artifact identity
+	// on a local row and make `task show` attribute this node's execution to a
+	// binary this node never ran — a measurement about a different machine
+	// presented as a measurement about this one. A synced row therefore lands with
+	// run_artifact='' , which reads exactly as it is: NO MEASUREMENT TAKEN HERE
+	// (the same value a legacy row carries), never a zero that would read as
+	// "follows the tip". If the fact is ever wanted across the wire, it needs its
+	// own field NAMED for whose artifact it is — not this column reused.
 	_, err := db.ExecContext(ctx,
 		`INSERT INTO tasks (task_id, summary, status, session_id, model,
 		    parent_task_id, `+taskParentIDsColumnName+`, tags, payload, source, claimed_by, claimed_at,

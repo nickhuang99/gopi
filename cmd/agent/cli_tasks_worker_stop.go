@@ -98,7 +98,7 @@ import (
 // an unregistered SIGHUP is a silent DROP — the mode owns its handler) but takes
 // the DRAIN shape: the in-flight round is allowed to FINISH and the worker claims
 // nothing new afterwards. Nothing is ever forwarded to the child on a hangup.
-var workerStopSignals = []os.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGINT, syscall.SIGUSR1}
+var workerStopSignals = workerStopSignalList()
 
 // workerHangupSignal reports whether sig is the TERMINAL TEARDOWN spelling — the
 // one graceful signal whose meaning is "my window is gone", not "stop". It is a
@@ -789,7 +789,7 @@ func signalRunChild(pid int, sig syscall.Signal) bool {
 	if pid <= 0 {
 		return false
 	}
-	if pgid, err := syscall.Getpgid(pid); err == nil && pgid == pid && !runChildSignalGroupIsTheCallers(pgid) {
+	if pgid, err := processGroupID(pid); err == nil && pgid == pid && !runChildSignalGroupIsTheCallers(pgid) {
 		return runChildGroupSignal(pgid, sig)
 	}
 	// The descendants are enumerated BEFORE the child is signalled: killing the
@@ -797,9 +797,9 @@ func signalRunChild(pid int, sig syscall.Signal) bool {
 	// afterwards would no longer find them (measured in
 	// TestWorkerStopReachesGrandchildren: the grandchild outlived the stop).
 	descendants := descendantPIDs(pid)
-	delivered := syscall.Kill(pid, sig) == nil
+	delivered := killPID(pid, sig) == nil
 	for _, d := range descendants {
-		if syscall.Kill(d, sig) == nil {
+		if killPID(d, sig) == nil {
 			delivered = true
 		}
 	}
@@ -820,12 +820,12 @@ func signalRunChild(pid int, sig syscall.Signal) bool {
 // group was addressed can. Neither seam changes what production does.
 var (
 	// runChildSignalGroupOf reads the process group this process is in.
-	runChildSignalGroupOf = syscall.Getpgrp
+	runChildSignalGroupOf = callerProcessGroupID
 	// runChildGroupSignal delivers sig to a whole process group, reporting
 	// whether anything was addressed (false on ESRCH: the group is already gone,
 	// which is the state the caller wants).
 	runChildGroupSignal = func(pgid int, sig syscall.Signal) bool {
-		return syscall.Kill(-pgid, sig) == nil
+		return killGroupBool(pgid, sig)
 	}
 )
 

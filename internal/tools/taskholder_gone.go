@@ -229,6 +229,32 @@ func taskHolderLiveClaimPid(t *Task) (int, bool) {
 	return pid, true
 }
 
+// taskHolderProofState translates the proof into the LEDGER VERDICT vocabulary,
+// so the `holder:` marker's measurement and the `verdict:` line can only ever
+// say the same thing (bug epic 01a248ec).
+//
+// WHY IT IS NEEDED AT ALL. The two surfaces measured the same row through the
+// same ladder and still disagreed: taskHolderGoneProof renders "holder dead (pid
+// N gone)" from the identity rung, while the holder verdict answered `unknown`
+// for the shape where the stamp's pid and the recorded pid DIFFER — so a row
+// whose every recorded process was measured off the machine carried "dead" and
+// "unknown" at once, and the resume gate refused on the second word. One proof,
+// one word (Rule 14).
+//
+// The mapping keeps the vocabulary honest about WHICH measurement was made:
+// `gone` is a pid that names nothing, `recycled` is a number that survived as a
+// different incarnation. Neither is promoted to `dead` when it is not, because
+// `dead` is what the operator reads as "the run is over".
+func taskHolderProofState(proof string) string {
+	switch proof {
+	case taskHolderProofGone:
+		return TaskProcessStateDead
+	case taskHolderProofRecycled:
+		return TaskProcessStateRecycled
+	}
+	return TaskProcessStateUnknown
+}
+
 // The two measured shapes, named once (Rule 1) and consumed by
 // taskHolderGoneRender's switch.
 const (

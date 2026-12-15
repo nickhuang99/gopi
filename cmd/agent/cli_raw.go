@@ -110,6 +110,12 @@ const (
 const (
 	rawPartRequest  = "request"
 	rawPartResponse = "response"
+
+	// rawLineSpanOpenEnd is what parseRawLineSpan records for the `--lines A-` shape:
+	// the span has no upper bound and runs to the log's last line (-1 is OUTSIDE the
+	// 1-based line range, so no real span can collide with it, and the parser's own
+	// test pins the value).
+	rawLineSpanOpenEnd = -1
 )
 
 // rawFlagMember reports whether a flag name is valid for the raw verb.
@@ -579,7 +585,11 @@ func runRawLast(n int) {
 
 // printRawRoundsIndex prints the round index table (round# → line span → bytes).
 func printRawRoundsIndex(rawLog string) {
-	rounds, err := gopilog.ParseHTTPRounds(rawLog)
+	// DIGEST detail: the index prints each round's ordinal, span, size and kind, all of
+	// which a digest round carries. Materialising the bodies would make an index of a
+	// multi-GB log cost a multiple of the file (measured: 11.47 GB RSS, OOM-killed on a
+	// 4.78 GiB log) to print a table whose numbers never need a body.
+	rounds, err := gopilog.RoundSummaries(rawLog)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error parsing raw log %s: %v\n", rawLog, err)
 		os.Exit(1)
@@ -611,22 +621,35 @@ func printRawUserprompt(rawLog string) {
 }
 
 // printRawLines prints a verbatim raw-log line span (--lines A-B).
-func printRawLines(rawLog string, opts *rawOptions) {
-	last := opts.lineLast
-	if last == -1 {
-		// A- means to the end of the log: bound it with the file's line count.
-		rounds, err := gopilog.ParseHTTPRounds(rawLog)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error parsing raw log %s: %v\n", rawLog, err)
-			os.Exit(1)
-		}
-		if n := len(rounds); n > 0 {
-			last = rounds[n-1].LineEnd
-		} else {
-			last = opts.lineFirst
-		}
+func printRawSpanTo(rawLog string, first int) {
+	if first < 1 {
+		fmt.Fprintf(os.Stderr, "gopi session raw: --%s needs a 1-based line number, got %d\n", rawFlagLines, first)
+		os.Exit(1)
 	}
-	printRawSpan(rawLog, opts.lineFirst, last)
+	lines, truncated, err := gopilog.RawLogLineSpanTo(rawLog, first)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error reading raw log %s: %v\n", rawLog, err)
+		os.Exit(1)
+	}
+	for _, l := range lines {
+		fmt.Println(l)
+	}
+	if truncated {
+		fmt.Fprintf(os.Stderr, "[gopi session raw: output truncated at the %d MiB cap — full span %d..EOF in %s]\n",
+			rawCapMiB, first, filepath.Base(rawLog))
+	}
+}
+
+func printRawLines(rawLog string, opts *rawOptions) {
+	if opts.lineLast == rawLineSpanOpenEnd {
+		// A- means to the end of the log. The END is the reader's own EOF, not a number
+		// this function had to learn first: the old shape parsed the whole log to read
+		// the last round's LineEnd and then re-read the span, i.e. it paid a full
+		// payload-detail scan to compute a bound the line reader already walks to.
+		printRawSpanTo(rawLog, opts.lineFirst)
+		return
+	}
+	printRawSpan(rawLog, opts.lineFirst, opts.lineLast)
 }
 
 // rawRoundPosition resolves the positional <round> selector against the parsed
@@ -662,33 +685,31 @@ func printRawRound(rawLog string, opts *rawOptions) {
 // which session and how many rounds it has); "" is allowed when the caller has
 // no id to offer.
 func printRawRoundAt(rawLog, sessionID string, sel gopilog.HTTPRoundSelector, part string) {
-	rounds, err := gopilog.ParseHTTPRounds(rawLog)
+	r, total, ok, err := gopilog.ParseHTTPRoundAt(rawLog, sel)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error parsing raw log %s: %v\n", rawLog, err)
 		os.Exit(1)
 	}
-	if len(rounds) == 0 {
+	if total == 0 {
 		fmt.Fprintf(os.Stderr, "No request rounds found in raw log %s\n", rawLog)
 		os.Exit(1)
 	}
-	idx, ok := rawRoundPosition(rounds, sel)
 	if !ok {
 		fmt.Fprintf(os.Stderr, "gopi session raw: round %d does not exist — the raw log has %d rounds (round numbering is 1-based and includes guard probes; see gopi session raw %s --%s)\n",
-			sel.Round, len(rounds), sessionID, rawFlagRounds)
+			sel.Round, total, sessionID, rawFlagRounds)
 		os.Exit(1)
 	}
-	r := &rounds[idx]
 
 	switch part {
 	case rawPartRequest:
-		body, ok := gopilog.RawRoundRequest(r)
+		body, ok := gopilog.RawRoundRequest(&r)
 		if !ok {
 			fmt.Fprintf(os.Stderr, "gopi session raw: round %d logged no request body\n", r.Number)
 			os.Exit(1)
 		}
 		fmt.Println(body)
 	case rawPartResponse:
-		respFirst, respLast, ok := gopilog.RawRoundResponseSpan(r)
+		respFirst, respLast, ok := gopilog.RawRoundResponseSpan(&r)
 		if !ok {
 			fmt.Fprintf(os.Stderr, "gopi session raw: round %d logged no response markers\n", r.Number)
 			os.Exit(1)

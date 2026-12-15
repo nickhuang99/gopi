@@ -45,6 +45,7 @@ package tools
 // object and reports it (Rule 15 — it is named, never silently dropped).
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -55,7 +56,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/nickhuang99/gopi/internal/inputsource"
@@ -93,9 +93,17 @@ const (
 	// sessionInboxReadCap bounds how much of the inbox the READER looks at.
 	// The window is the TAIL: the newest records are the interesting ones, and
 	// a bounded read keeps a pathological file from being read into memory at
-	// a round boundary. A tail read starts mid-record, which the stream decoder
-	// absorbs (the first object it cannot decode is skipped, not fatal).
+	// a round boundary. A tail read starts mid-record: the reader moves the
+	// window onto a record boundary first (sessionInboxDropPartialHead), which
+	// is the ONLY way a stream decoder can be handed those bytes.
 	sessionInboxReadCap = 1 << 20 // 1 MiB
+	// sessionInboxRecordTerminator is the byte that ends every record. It is
+	// named once because TWO faces read it: the writer appends it
+	// (sessionInboxAppend, the file's one producer) and the reader treats it as
+	// the record boundary that a tail window opening mid-file must be advanced
+	// past (sessionInboxDropPartialHead). Two spellings of one framing byte
+	// would let the two faces disagree about where a record starts.
+	sessionInboxRecordTerminator byte = '\n'
 	// sessionInboxRefuseBytes is where the WRITER refuses to append any more.
 	// Nothing prunes the inbox automatically (see the file header): a bound
 	// that fails LOUDLY and names the fix is the honest alternative to silent
@@ -193,7 +201,7 @@ func sessionInboxLock(dir string, create bool) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("session inbox: cannot open %s: %w", sessionInboxPath(dir), err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := lockFileExclusive(f); err != nil {
 		f.Close() //stylegate:ignore the lock could not be taken, so nothing is serialised through this descriptor; the caller gets the error
 		return nil, fmt.Errorf("session inbox: cannot lock %s: %w", sessionInboxPath(dir), err)
 	}
@@ -204,8 +212,8 @@ func sessionInboxLock(dir string, create bool) (*os.File, error) {
 // on every path (deferred at the call site), so a refusal never leaves the
 // inbox locked for the next caller.
 func sessionInboxUnlock(f *os.File) {
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) //stylegate:ignore close() below releases the lock regardless; this is the tidy path
-	_ = f.Close()                                   //stylegate:ignore the descriptor is done with; a close failure cannot be acted on here
+	_ = unlockFile(f) //stylegate:ignore close() below releases the lock regardless; this is the tidy path
+	_ = f.Close()     //stylegate:ignore the descriptor is done with; a close failure cannot be acted on here
 }
 
 // sessionInboxAppend writes one record at the end of the file, under the lock
@@ -220,7 +228,7 @@ func sessionInboxAppend(f *os.File, rec sessionMessageRecord) error {
 	if _, err := f.Seek(0, io.SeekEnd); err != nil {
 		return fmt.Errorf("session inbox: cannot seek to end: %w", err)
 	}
-	if _, err := f.Write(append(line, '\n')); err != nil {
+	if _, err := f.Write(append(line, sessionInboxRecordTerminator)); err != nil {
 		return fmt.Errorf("session inbox: cannot append: %w", err)
 	}
 	if err := f.Sync(); err != nil {
@@ -235,8 +243,20 @@ func sessionInboxAppend(f *os.File, rec sessionMessageRecord) error {
 // instead of silently counting a corrupt tail as "no messages" (Rule 15).
 //
 // A truncated HEAD (the tail window starting mid-record) is expected and is
-// skipped silently: it is a window artefact, not damage — the difference is
+// dropped silently: it is a window artefact, not damage — the difference is
 // that the reader knows it started mid-file because it did not read from 0.
+//
+// WHY THE FRAGMENT IS DROPPED BY FINDING THE NEXT RECORD BOUNDARY, and not by
+// retrying the decoder at the same offset (the defect this replaces). A
+// json.Decoder that meets a syntax error does NOT advance the reader: the same
+// bytes are handed back, so a second Decode fails with the very same error. The
+// old `continue` therefore retried an offset that could never succeed, and its
+// second failure fell into the damage branch — for every inbox larger than the
+// read cap whose window opened mid-record, the reader reported
+// `unreadable record after 0 good one(s)` and delivered NOTHING, permanently,
+// while naming a file whose records were all perfectly good. The window start
+// is now moved onto a RECORD BOUNDARY before any decoding happens, which is the
+// only way to make the fragment's bytes representable to a stream decoder.
 func sessionInboxRecords(f *os.File) (recs []sessionMessageRecord, damaged error) {
 	fi, err := f.Stat()
 	if err != nil {
@@ -244,16 +264,30 @@ func sessionInboxRecords(f *os.File) (recs []sessionMessageRecord, damaged error
 	}
 	size := fi.Size()
 	start := int64(0)
-	partialHead := false
 	if size > sessionInboxReadCap {
 		start = size - sessionInboxReadCap
-		partialHead = true
 	}
-	if _, err := f.Seek(start, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("session inbox: cannot seek: %w", err)
+	window := make([]byte, size-start)
+	// ReadAt rather than Seek+Read: it leaves the descriptor's offset alone, so
+	// this function reads and never moves the file's position under a caller
+	// that will append to it in the same locked section. The count is honoured
+	// (a concurrent appender can only ADD bytes past the window, but a file
+	// that is shorter than the stat said must be decoded as what was actually
+	// read, never as a buffer with unwritten zeroes at its end).
+	n, err := f.ReadAt(window, start)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("session inbox: cannot read the window at offset %d: %w", start, err)
 	}
-	dec := json.NewDecoder(io.LimitReader(f, int64(sessionInboxReadCap)))
-	first := true
+	window = window[:n]
+	if start > 0 {
+		window, err = sessionInboxDropPartialHead(f, window, start)
+		if err != nil {
+			return nil, err
+		}
+	}
+	// The window is bytes and not the file: nothing can re-position a reader
+	// behind the decoder's back, and the cap is already applied to the slice.
+	dec := json.NewDecoder(bytes.NewReader(window))
 	for {
 		var rec sessionMessageRecord
 		err := dec.Decode(&rec)
@@ -261,17 +295,43 @@ func sessionInboxRecords(f *os.File) (recs []sessionMessageRecord, damaged error
 			return recs, nil
 		}
 		if err != nil {
-			if first && partialHead {
-				// The window opened inside a record: drop this fragment and
-				// carry on from the next decodable object.
-				first = false
-				continue
-			}
 			return recs, fmt.Errorf("session inbox: unreadable record after %d good one(s): %w", len(recs), err)
 		}
-		first = false
 		recs = append(recs, rec)
 	}
+}
+
+// sessionInboxDropPartialHead advances a tail WINDOW to the first record
+// boundary at or after its start, so the bytes handed to the stream decoder
+// begin at a record.
+//
+// The boundary test is the WRITER's own shape, not a guess: sessionInboxAppend
+// is the ONE writer of this file and always terminates a record with the record
+// terminator, so the byte immediately BEFORE the window's start decides it —
+// a terminator there means the window already opens at a record, and NOTHING is
+// dropped (dropping in that case would silently lose a good record, the
+// opposite failure from the one being fixed).
+func sessionInboxDropPartialHead(f *os.File, window []byte, start int64) ([]byte, error) {
+	var before [1]byte
+	if _, err := f.ReadAt(before[:], start-1); err != nil {
+		return nil, fmt.Errorf("session inbox: cannot read the byte before the window at offset %d: %w", start-1, err)
+	}
+	if before[0] == sessionInboxRecordTerminator {
+		return window, nil
+	}
+	// The window opened inside a record: the fragment ends at the first
+	// terminator, and the NEXT record begins right after it.
+	i := bytes.IndexByte(window, sessionInboxRecordTerminator)
+	if i < 0 {
+		// No boundary anywhere in the window means one record is longer than
+		// the whole read cap. That is not "damage" and it is not "no messages"
+		// either — it is a record the reader cannot see, so it is NAMED with
+		// the fix (Rule 15).
+		return nil, fmt.Errorf(
+			"session inbox: no record boundary in the last %d bytes — a single record is larger than the reader's %d-byte window; the newest record cannot be read until it is consumed or removed",
+			len(window), sessionInboxReadCap)
+	}
+	return window[i+1:], nil
 }
 
 // sessionInboxPending folds the records into "which messages have NOT reached

@@ -91,6 +91,22 @@ const (
 	//
 	// ENGINE-FORCED (Truncated) for the same reason as its sibling.
 	DeadlineExceeded Reason = "deadline-exceeded"
+
+	// RecordUnwritable is the DAMAGE-CONTROL end (record_stop.go): the session
+	// record stopped accepting writes — a full disk, a read-only mount, a
+	// descriptor that will never take another byte — so the run stopped instead
+	// of reasoning without the evidence that makes its output readable
+	// afterwards. The operator's ruling (2026-12-06) is that a broken record is
+	// a STOP, not a degradation: everything produced after it is unverifiable,
+	// and continuing only burns tokens nobody can account for (measured: a
+	// seven-hour run whose session.jsonl and raw.log both froze, five hours of
+	// conversation lost).
+	//
+	// ENGINE-FORCED (Truncated), and the ONLY member of that set whose cause is
+	// the RECORD rather than the loop's own progress: what already landed on disk
+	// ends at a complete record, so `gopi chat --resume <session>` continues from
+	// exactly there.
+	RecordUnwritable Reason = "record-unwritable"
 )
 
 // TruncationMarker is the word an operator reads on a truncated row, in both
@@ -125,6 +141,10 @@ var engineReasons = map[Reason]bool{
 	// model reporting its work finished.
 	RunContextCancelled: true,
 	DeadlineExceeded:    true,
+	// The damage-control stop is engine-forced for the same reason, one step
+	// further: the loop did not stop because the work was done, it stopped
+	// because the RECORD of it was gone (record_stop.go).
+	RecordUnwritable: true,
 }
 
 // Truncated reports whether r is an ENGINE-FORCED end — the run was stopped
@@ -176,14 +196,14 @@ func (r Reason) Or(other Reason) Reason {
 	return r
 }
 
-// RecoveryHint is appended to a truncated run's digest: the row is the
-// canonical resume candidate (the run directory holds the checkpoint), and
-// saying so is the difference between an operator who can recover the work
-// and one who re-runs it from scratch. It never promises a retry happened —
-// nothing auto-resumes (the operator decides).
-func RecoveryHint(taskID string) string {
-	return " | engine-stopped before completion — recoverable: `gopi session resume " + taskID + "` continues this run's context"
-}
+// RecoveryHint USED TO LIVE HERE and MOVED to internal/tools
+// (tools.RunEndRecoveryHint). The pointer it printed named `gopi session
+// resume <id>` for every truncated run without asking whether a resume could
+// continue it, and this package cannot ask: it is a LEAF by design (it imports
+// "strings" and nothing else — internal/tools imports it, so reaching back for
+// TaskRowResumeState would be a cycle). The vocabulary it was built from
+// (Reason.Detail, TruncationMarker, TokenIn) stays here; see
+// task_resume_pointer.go for the measurement and the two branches.
 
 // TokenIn extracts the truncation token from a task_events detail written by
 // Detail/TruncationMarker ("TRUNCATED run (wallclock-cap) — elapsed=…" →

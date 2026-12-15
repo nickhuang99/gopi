@@ -40,10 +40,16 @@ import (
 // sub-verbs. Declared here (the family file) per cli_verbs.go's namespace note:
 // a GROUP's sub-verbs live in their family file, not in the top-level cliVerbs
 // block. Referenced by cli_completion.go so `gopi config <TAB>` offers them.
-var configSubcommandNames = []string{configShowVerb, configEnvVerb, CliVerbSetup, CliVerbCompletion}
+var configSubcommandNames = []string{configShowVerb, configEnvVerb, CliVerbSetup, CliVerbCompletion, configProfileVerb}
 
 // configShowVerb is the `gopi config show` sub-verb.
 const configShowVerb = "show"
+
+// configProfileVerb is the `gopi config profile` sub-verb — the settings
+// PROFILE switch. The word is a noun for the thing it manages (a named settings
+// document), not a verb for the act: `gopi config profile demo` reads as "the
+// config dimension's profile is demo", which is what it makes true.
+const configProfileVerb = "profile"
 
 // configUsage is the `gopi config -h` text — every command answers its own -h.
 const configUsage = "gopi config — inspect the configuration actually in force.\n" +
@@ -56,12 +62,20 @@ Usage:
       Measure THIS host and render its environment description: hostname, OS,
       interface addresses, default gateway, and the ssh alias table as written.
   gopi config setup [flags]
-      Provision a FRESH host to a run-ready state (idempotent).
+      Provision a FRESH host (idempotent), then report whether it is
+      RUN-READY — two facts, printed as two lines.
   gopi config completion <shell>
       Emit a shell tab-completion script. <shell> is one of bash, zsh or fish
       — a bare word the command word accepts, never a bash|zsh|fish
       shorthand (that spelling is a syntax summary, not an invocation: the
       shell is a single POSITIONAL, so exactly one of the three is typed).
+  gopi config profile [<name>]
+      With no argument: report the settings PROFILE in force — its name, the
+      link that carries it, and the channel that decided the path read here.
+      With a name: make that profile the one in force, by atomically
+      re-pointing the default settings path at profiles/<name>.json.
+      Idempotent (re-selecting the active profile writes nothing) and it
+      refuses to replace a regular settings file.
   gopi config -h
       This text.
 
@@ -127,6 +141,8 @@ func runConfigSubcommand(args []string) {
 		runSetupSubcommand(args[1:])
 	case CliVerbCompletion:
 		runCompletionSubcommand(args[1:])
+	case configProfileVerb:
+		runConfigProfile(args[1:])
 	default:
 		fmt.Fprintf(os.Stderr, "gopi config: unknown subcommand %q (want: %s)\n\n%s",
 			args[0], strings.Join(configSubcommandNames, ", "), configUsage)
@@ -180,6 +196,7 @@ func runConfigShow(flagSettingsPath string) {
 	fmt.Printf("  %-22s %s\n", "home", reportValue(configGopiHome()))
 	fmt.Printf("  %-22s %s\n", "gopi dir", reportValue(configGopiDir()))
 	fmt.Printf("  %-22s %s%s\n", "settings file", settingsPath, configFileNote(settingsPath))
+	configProfileReportLine(settingsPath)
 	fmt.Printf("  %-22s %s\n", "memory db / ledger", reportValue(configMemoryDBPath()))
 	fmt.Printf("  %-22s %s\n", "temp workspace", configTmpDirReport())
 	fmt.Printf("  %-22s %s\n", "temp root headroom", configTmpDirHeadroomReport())
@@ -241,6 +258,28 @@ func resolveConfigShowSettingsPath(flagPath string) string {
 		return p
 	}
 	return config.ResolveSettingsPath()
+}
+
+// configProfileReportLine prints the settings PROFILE in force — the name, and
+// the source that makes it true (a symlink into the profiles directory, a plain
+// file, or an absent path with defaults in force). It is part of `config show`
+// because the profile IS a configuration fact: which document a host is running
+// decides which repos table, tmpdir and provider keys are in force.
+//
+// It delegates both the measurement and the rendering to the ONE reader
+// (config.ReadProfileStatus) and the ONE renderer (profileReportLine) rather
+// than re-deriving either: a second spelling of "which profile is this" is
+// exactly how `config show` and `config profile` would start disagreeing.
+func configProfileReportLine(settingsPath string) {
+	st, err := config.ReadProfileStatus(settingsPath, config.SettingsPathChannelDefault)
+	if err != nil {
+		fmt.Printf("  %-22s (%v)\n", "profile", err)
+		return
+	}
+	fmt.Printf("  %-22s %s%s\n", "profile", profileNameOrNone(st), profileSourceSuffix(st))
+	if len(st.Available) > 0 {
+		fmt.Printf("  %-22s %s\n", "profiles", strings.Join(st.Available, ", "))
+	}
 }
 
 // configFileNote renders the existence marker for a settings path — an absent
@@ -415,6 +454,14 @@ func configRetiredKeyName(retired config.RetiredSettingsKey) string {
 // reporting every leaf as a typo would bury the real answer in noise.
 func configSettingsKeyIsUnmodelled(key string) bool {
 	if strings.Contains(key, ".") {
+		return false
+	}
+	if config.IsSettingsCommentKey(key) {
+		// A COMMENT KEY is not a knob at all — it is the document explaining
+		// itself (JSON has no comment syntax, so `gopi config setup` seeds its
+		// template's teaching as `_comment`). Reporting gopi's OWN seeded
+		// annotation as "(unrecognized key — … IGNORED)" would teach the
+		// operator that the shipped document is a typo (2026-11-24).
 		return false
 	}
 	if _, isRetired := config.RetiredSettingsKeyInfo(key); isRetired {
@@ -613,11 +660,46 @@ func showRepoTable(settingsPath string) {
 				}
 			}
 		}
+		// THE SECOND BUILD ENTRY POINT, reported for the same reason every other
+		// row here is: a knob the operator cannot see is a knob they change by
+		// guesswork. `make build` elsewhere in this table and a bare `go build`
+		// here produce DIFFERENT artifacts from the same tree at exit 0 (measured
+		// 2026-12-01, row 01a22fb2: v0.5.0 / 1171 embedded build-host paths vs
+		// v0.5.0-224-g85698685d / 0), and that difference is invisible without a
+		// surface that says it out loud. config.CheckRepoBuild is the ONE
+		// judgment (internal/config/repo_build_makefile.go); this line prints it.
+		if build != "" {
+			if check := config.CheckRepoBuild(p, build); check.Verdict != config.RepoBuildNothing {
+				mark := "  "
+				if check.Bypasses() {
+					mark = "!!"
+				}
+				fmt.Printf("      build gate: %s %s — %s\n", mark, check.Verdict, check.Detail)
+			}
+		}
 		root, rerr := config.ResolveRepoWorktreeRoot(p)
 		if rerr == nil {
 			fmt.Printf("      worktree_root: %s (%s)\n", root.Path, root.Source)
 		} else {
 			fmt.Printf("      worktree_root: (unresolved: %v)\n", rerr)
+		}
+		// THE DELIVERY POINT, reported for the same reason every other row here
+		// is: a knob the operator cannot see in `gopi config show` is a knob they
+		// will not know exists until a push is refused (epic 01a20a61).
+		//
+		// ABSENT IS NORMAL AND SAYS SO: the delivery point is then the repository
+		// the row's ground is cloned from, which is already the row's own repo.
+		// Saying "declares none" instead of printing a path is deliberate — a path
+		// printed here would be the operator's own repo only by coincidence in the
+		// cases that matter.
+		if delivery, source, derr := config.DeliveryTargetFor(p); derr != nil {
+			fmt.Printf("      delivery: (unreadable: %v)\n", derr)
+		} else if delivery != "" {
+			fmt.Printf("      delivery: %s (%s)\n", delivery, source)
+		} else {
+			fmt.Printf("      delivery: (none declared — this repo delivers into itself, which accepts the "+
+				"integration branch when it has a git server and receives the run's own task branch when it "+
+				"does not: %s)\n", config.RepoDeliveryKey)
 		}
 	}
 	fmt.Println()

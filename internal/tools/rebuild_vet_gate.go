@@ -518,7 +518,7 @@ func vetGateExecute(repo string, spec vetGateSpec) vetGateOutcome {
 	// gates measured — a hung compile is killed with its children at the
 	// deadline, and a GRANDCHILD holding the pipes cannot make Wait outlive the
 	// budget (mergeBuildGateWaitDelay's root cause).
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = childGroupSysProcAttr()
 	cmd.WaitDelay = mergeBuildGateWaitDelay
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

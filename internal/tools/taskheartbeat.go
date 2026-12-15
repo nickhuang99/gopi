@@ -250,7 +250,7 @@ func taskHolderConfirmedDead(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	err := syscall.Kill(pid, 0)
+	err := probeProcess(pid)
 	if err == nil {
 		return pidIsZombie(pid) // exists; only an unreaped corpse counts as dead
 	}

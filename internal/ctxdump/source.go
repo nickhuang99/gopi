@@ -37,6 +37,24 @@ import (
 	"github.com/nickhuang99/gopi/internal/rawlogfmt"
 )
 
+// isRoundRequestTag reports whether a raw-log record tag opens a ROUND: a real
+// request (`R`) or a probe request (`P`). It is the SAME sequence
+// internal/gopilog numbers its rounds by (gopilog.isRequestTag) and the same one
+// the session's `request` rows count — one definition per axis, never two.
+//
+// The earlier rule here was `R` ONLY, adopted to stop a probe shifting a TURN's
+// ordinal. That is a real symptom of a different defect (a turn addresses a
+// ROUND, and a session round reaches the log through the pairing table
+// gopilog.SessionRoundRawOrdinals, never by index); counting `R` alone "fixed"
+// it by moving this walk onto an axis nothing else shares, which is strictly
+// worse: every round after the first probe is off by one, silently, in both
+// directions. Measured on session 9f02e537: 2198 `R` against 2201 `R+P` rounds,
+// 2201 session `request` rows, and 3 probe records at R+P ordinals 1164, 1170
+// and 1182.
+func isRoundRequestTag(tag string) bool {
+	return tag == rawlogfmt.TagRequest || tag == rawlogfmt.TagProbeRequest
+}
+
 // ErrNoRequests is returned when the log carries no request record at all.
 // It is a distinct fact from "there is no ROUND N" and gets its own sentence.
 var ErrNoRequests = errors.New("the raw log carries no request record")
@@ -133,10 +151,23 @@ func countRequestsExact(path string) (int, error) {
 			}
 			return 0, herr
 		}
-		// TagRequest ONLY, so the total this returns and the walk in `requestAt`
-		// index the SAME sequence — otherwise "holds N request(s)" names a range
-		// the addressing cannot reach.
-		if h.Tag == rawlogfmt.TagRequest {
+		// A ROUND is a REQUEST-SHAPED record — `R` or `P` — because that is the
+		// sequence this FILE's own round numbering walks: gopilog.isRequestTag,
+		// which `gopi session raw <id> N` and `gopi session stats --rounds` both
+		// number by. Counting `R` alone put this walk on a THIRD axis (measured
+		// on session 9f02e537: 2198 `R`, 2201 `R+P`, 2201 session `request`
+		// rows, 3 probe records).
+		//
+		// THE COUNT IS THE LOG'S, NOT THE SESSION'S, and the two are NOT the same
+		// number: a `request` row and a probe record are written by different
+		// sides and a session can hold more rounds than its log has records
+		// (measured 2026-12-11: session a596a78e records 162 `request` rows
+		// against 98 raw request records; 6b01dd46 records 211 against 136). The
+		// equality that happened to hold on 9f02e537 was a coincidence of that
+		// one file, and nothing here may depend on it — a session ordinal
+		// reaches this walk only after RequestForAddress has resolved it through
+		// gopilog's pairing.
+		if isRoundRequestTag(h.Tag) {
 			count++
 		}
 		if serr := r.Skip(); serr != nil {
@@ -175,16 +206,20 @@ func requestAt(path string, round int) (*deepseek.ClaudeRequest, int, error) {
 			}
 			return nil, 0, fmt.Errorf("ctxdump: %s: %w", path, rerr)
 		}
-		// TagRequest ONLY — the ordinal handed to this walk is a SESSION ordinal
-		// (a turn's RequestOrdinal, which numbers the session.jsonl `request`
-		// rows, one per real provider call). A probe record IS a real send but it
-		// writes no `request` row, so counting it here shifted every later
-		// ordinal by one and the export rendered another turn's body — measured
-		// on session 6b01dd46: record 1 is a `P`, so session ordinal 1 resolved
-		// to raw record 2 and `--turn 1` died parsing a multipart probe body.
-		// Pairing against gopilog.SessionRoundRawOrdinals confirms the identity:
-		// session ordinals 1..8 pair to TagRequest-only ordinals 1..8, exact.
-		if rec.Tag != rawlogfmt.TagRequest {
+		// REQUEST-SHAPED RECORDS — `R` and `P` — because that is the sequence this
+		// log's own round numbering walks (gopilog.isRequestTag), the sequence
+		// `gopi session raw <id> N` resolves against, and therefore the sequence
+		// an ordinal from THIS axis means.
+		//
+		// The ordinal reaching this walk is a RAW-LOG round ordinal and nothing
+		// else. It is NOT a session round ordinal: a session numbers its
+		// `request` rows and the log numbers its records, and the two sequences
+		// are different lengths (measured 2026-12-11: session a596a78e holds 162
+		// request rows against 98 raw request records). A session ordinal is
+		// resolved to a raw one by RequestForAddress through gopilog's pairing,
+		// BEFORE it arrives here; a refusal that quotes this walk's count to a
+		// caller who asked for a TURN is the wrong axis's answer.
+		if !isRoundRequestTag(rec.Tag) {
 			continue
 		}
 		seen++
@@ -202,7 +237,7 @@ func requestAt(path string, round int) (*deepseek.ClaudeRequest, int, error) {
 	if seen == 0 {
 		return nil, 0, fmt.Errorf("ctxdump: %s: %w", path, ErrNoRequests)
 	}
-	return nil, 0, fmt.Errorf("ctxdump: %s holds %d request(s), so there is no ROUND %d (a round is one HTTP request/response — NOT a turn; for a turn, drop --round)", path, seen, round)
+	return nil, 0, fmt.Errorf("ctxdump: %s holds %d request record(s), so there is no RAW round %d (the raw log's record sequence is not a session's round sequence: a session can hold more rounds than its log has records — resolve a session round through gopilog's pairing, never by index)", path, seen, round)
 }
 
 // CountRequests is the number of request records a log holds, from

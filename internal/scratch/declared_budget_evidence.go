@@ -2,7 +2,7 @@
 // tree: the per-run JSON STREAMS (`run-<epoch>-<pid>.json`), bounded by their
 // OWN mtime under a long retention window plus a newest-N floor.
 //
-// THE DEFECT THIS CLOSES (measured 2026-11-22, the host, task 01a200e6). The
+// THE DEFECT THIS CLOSES (measured 2026-11-22, this host, task 01a200e6). The
 // `budget-runs` row (declared_budget_runs.go) is EntryKindDir: its candidates are
 // the `run-<tag>-tested-bin/` DIRECTORIES. Everything FLAT under the same root is
 // kept by construction — and the flat half is where the bytes are. Measured at

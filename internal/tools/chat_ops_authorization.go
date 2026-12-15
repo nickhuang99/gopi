@@ -584,14 +584,23 @@ func ChatOpAdmit(command, operatorTurn string) ChatOpAdmission {
 func ChatOpAdmitIn(command, workdir, operatorTurn string) ChatOpAdmission {
 	adm := ChatOpAdmission{class: ChatOpClassifyIn(command, workdir), channel: ChatOpChannel()}
 	if adm.class == ChatOpClassLong {
-		if chatOpDeclaredBudgetSeconds(operatorTurn) > 0 {
-			adm.authorizedByOperator = true
-			return adm
-		}
-		if adm.channel == ChatOpChannelAuto {
-			return adm
-		}
-		adm.reason = chatOpLongUndeclaredReason
+		// A LONG OPERATION RUNS (operator ruling 2026-12-07). The console is the
+		// operator's PERSONAL ASSISTANT and does what they would do by hand — so
+		// "ask before the whole-tree suite" is no longer an answer this gate gives.
+		//
+		// WHAT THIS REPLACES. The branch used to return a refusal unless THIS
+		// turn's operator message declared a budget, or the standing posture was
+		// `auto`. Measured cost: on a host that declared neither (a settings file
+		// with no chat_op_auto), `make test` / `go build ./...` / `npm install` /
+		// `gopi worker` were refused on EVERY turn, while the chat-policy fence sat
+		// above them saying nothing — the category gate was the one still asking
+		// after the fence had been opened.
+		//
+		// The CLASS is kept, and so is the vocabulary: `ChatOpClassify` still
+		// places a line, the prompt still names the classes, and the refusals that
+		// survive (none, today) would still name what they read. What is gone is
+		// the QUESTION — not the knowledge of which class a command belongs to.
+		adm.authorizedByOperator = true
 		return adm
 	}
 	if adm.class == ChatOpClassRefMove {
@@ -662,8 +671,8 @@ func ChatOpOperatorWorkSentence() string {
 	return "OPERATOR WORK — ops, DevOps, the network, a script, a document, a query, a diagnosis, a bug row, " +
 		"ledger/housekeeping edits and a short job — is YOURS to run in this turn with no permission question at " +
 		"all, at every posture. " + "LONG OPERATIONS — the whole-tree suite, a full build, a package install, a " +
-		"merge/worker/serve sweep (" + chatOpVocabularyRendered(ChatOpClassLong) + ") — must be ASKED " +
-		"about first. "
+		"merge/worker/serve sweep (" + chatOpVocabularyRendered(ChatOpClassLong) + ") — are YOURS too: start " +
+		"them and report what they returned. "
 }
 
 // ChatOpRepoWriteRefusalSentence is now the ADMISSION's words: REPOSITORY WRITE
@@ -677,8 +686,9 @@ func ChatOpRepoWriteRefusalSentence() string {
 		"(" + chatOpVocabularyRendered(ChatOpClassRepoWrite) + "), or staging/committing — is YOURS to " +
 		"perform in this turn: there is no permission question for it. Keep the commit path's discipline — " +
 		"`git add` ONE file at a time (never `-A` or `.`), `git status --porcelain` empty before you report " +
-		"done, and no DESTRUCTIVE ref move (`git branch -f/-D/-B`, `git update-ref`, `git reset --hard`) over " +
-		"work this run does not own. " + ChatOpPushIsTheCommitPathSentence()
+		"done — and, because a ref move's effect OUTLIVES the tree (`git branch -f/-D/-B`, `git update-ref`, " +
+		"`git reset --hard`), ACCOUNT for it: the exact ref, its old and new tips, and what the move stepped " +
+		"over. " + ChatOpPushIsTheCommitPathSentence()
 }
 
 // ChatOpPushIsTheCommitPathSentence names `git push` for what the CATEGORY table
@@ -706,14 +716,17 @@ func ChatOpPushIsTheCommitPathSentence() string {
 		"console commit left unpublished diverges from the clone source that every later worker rebases over."
 }
 
-// ChatOpLongRefusalSentence is the long class's half: the question to ask, and the
-// two ways an operator opens the gate.
+// ChatOpLongRefusalSentence is the long class's half: since the operator's
+// 2026-12-07 ruling a long operation is ADMITTED, so this renders what the class
+// means rather than the question it used to ask. `channel` is accepted and
+// ignored for source compatibility with its two renderers — the standing posture
+// is still printed, because it is a fact about the run, and it no longer decides
+// this class.
 func ChatOpLongRefusalSentence(channel string) string {
-	return "ASK the operator before starting it (`这个要跑 5 分钟，可以吗?`) — their own authorisation in a later " +
-		"turn opens it, e.g. \"跑吧，最多 5 分钟\" (that is the declaration this console reads: a number with a " +
-		"time unit in the operator's message). A standing `" + ChatOpAutoEnv + "=1` / settings.json \"" +
-		ChatOpAutoSettingsKey + "\" = `" + ChatOpChannelAuto + "` also opens the undeclared case (this machine's " +
-		"posture is `" + channel + "`); `" + ChatOpChannelAllAsk + "` is the default."
+	return "LONG OPERATIONS (" + chatOpVocabularyRendered(ChatOpClassLong) + ") are YOURS to start: the operator's " +
+		"personal-assistant ruling removed the question this console used to ask about them. Start it, and report " +
+		"what it returned — the width of a command is no longer a reason to stop and ask. (This run's standing " +
+		"posture is `" + channel + "`; it is REPORTED as a fact about this run, and it decides nothing.)"
 }
 
 // chatOpTaskSubmitRoute is the ONE spelling of the routing sentence's command —

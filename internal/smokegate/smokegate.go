@@ -89,11 +89,13 @@ const (
 	ScopedCommand = ScopedTarget + " " + ScopedPackagesAssignment + "'<the Go packages your diff touched>'"
 
 	// ScopedTarget is the make TARGET that narrows the smoke run to a package
-	// list. It is deliberately a separate constant from Command: `make test`
-	// takes no scope at all (its recipe runs the whole module) and `make
-	// test-budget` takes PKGS — so a caller that needs a bounded run must reach
-	// for THIS target, and the ordering in a Makefile recipe is not something a
-	// caller may guess at.
+	// list. It is deliberately a separate constant from Command: Command names
+	// the target whose scope the RECIPE decides (since the operator's 2026-11-06
+	// ruling that is the touched packages — `make test` passes an empty $(PKGS)
+	// and the script resolves the branch's own diff), while this one takes an
+	// EXPLICIT PKGS list from the caller — so a caller that already holds the
+	// packages must reach for THIS target, and the ordering in a Makefile recipe
+	// is not something a caller may guess at.
 	ScopedTarget = makeVerb + " " + scopedTargetName
 
 	// ScopedPackagesAssignment is the make variable the narrowed command takes.
@@ -129,6 +131,43 @@ const (
 	// Doc is the authoritative statement of the rule, quoted into the docs and
 	// the merger prompt so a reader finds the same sentence in each place.
 	Doc = "the merge/verify path runs SMOKE tests, BRANCH-SCOPED — never the whole tree"
+
+	// OptInTargetSuffixAll and OptInTargetSuffixHeavy are the SUFFIXES of the two
+	// named opt-in targets: WholeTreeTarget and HeavyTarget are composed from
+	// DefaultTargetName plus one of them, so the long set is reachable by exactly
+	// two names spelled in exactly one place (Rule 13/14 — a consumer that needs
+	// the target reads WholeTreeTarget, never re-types "test-all").
+	//
+	// The distinction they encode is the whole point of this package's rule: the
+	// DEFAULT target means "test what I touched", so a caller who did not ASK for
+	// the long set must never be given it. The measurement behind it (2026-11-06
+	// operator ruling): the whole module costs 688 s on cmd/agent alone against a
+	// 2-minute foreground budget — a budget the default path must fit inside, or
+	// the worker's verification becomes the only thing a run has time for.
+	OptInTargetSuffixAll   = "-all"
+	OptInTargetSuffixHeavy = "-heavy"
+
+	// DefaultTargetName is the bare target name a caller types without reading
+	// anything (Command is this with the make verb). It is scoped BY ITS RECIPE,
+	// not by an argument the caller must know to pass — that is what makes the
+	// cheap path the correct-at-a-glance one.
+	DefaultTargetName = "test"
+
+	// WholeTreeTarget is the NAMED whole-tree opt-in: the only make target that
+	// may run the entire module. Reached deliberately, never by default.
+	WholeTreeTarget = DefaultTargetName + OptInTargetSuffixAll
+
+	// HeavyTarget is the NAMED opt-in for the heavy set (Rule 27's classified
+	// cases). Same budget and same script as the default — only the
+	// classification switch differs — so a heavy run reports load honestly
+	// instead of hiding behind a smoke green.
+	HeavyTarget = DefaultTargetName + OptInTargetSuffixHeavy
+
+	// HelpTargetName is the target that MUST name both opt-ins. A named door
+	// nobody is told about is not a door: the acceptance for this rule is that
+	// the opt-in targets are discoverable from the entry point itself, which is
+	// what a reader types when they do not know what to type.
+	HelpTargetName = "help"
 )
 
 // ScopedForPackages renders the branch-scoped smoke command line for a caller

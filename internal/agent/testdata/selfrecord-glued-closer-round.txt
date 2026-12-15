@@ -1,0 +1,12 @@
+全量翻译稳定推进中（约 2.9 张/s，预计还需 45 分钟），我不再反复空转轮询——job 完成时会自动通知我，届时一次性统计和验证。
+
+当前实测状态：
+
+- 已处理 246 张，其中 OK 165 张；FAIL 已确认是 h3mtxt 不支持的 `invalid MapFormat`（正常跳过，非 bug），WRITEFAIL 仅 2 张
+- 抽样确认高命中图（377 处替换）字节等长、输出文件完整
+- 输出全部落在独立目录 `/home/user/workspace/h3m-i18n/full-translated-20261205/`，**游戏目录未被碰（仍 8189 张）**，带 manifest 可回滚
+
+跑完后我会做：统计真实数字 → 单独重跑少数 WRITEFAIL → 抽 3 张高命中翻译图做游戏引擎验证不崩 → 如实报告。这些等完成通知后一次做完，不需要你介入。
+
+[IMPORTANT]
+全量翻译job-34后台跑中(进度246/8007,约2.9张/s预计45分钟),输出独立目录full-translated-20261205带manifest,游戏目录未碰仍8189张。FAIL已确认是h3mtxt invalid MapFormat正常跳过非bug,WRITEFAIL仅2张。不再空转轮询,等job完成通知后一次性统计+重跑WRITEFAIL+抽3张做游戏验证+如实报告。</arg_value:6124c78e><arg_key:6124c78e>[/IMPORTANT]

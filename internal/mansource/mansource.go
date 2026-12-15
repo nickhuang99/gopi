@@ -175,6 +175,31 @@ func rowFlags(help string, pick func(string) string) []string {
 // longFlag matches a long flag spelling, `--voice-audio` included.
 var longFlag = regexp.MustCompile(`--[a-z][a-z0-9-]*`)
 
+// FlagSpellings returns the long flag spellings ONE line carries, in the order
+// it spells them, deduplicated.
+//
+// It exists because the readers above answer "what flags does this PAGE list",
+// and a caller that must read flags out of a line which is not a flag ROW has no
+// answer to borrow: a SYNOPSIS invocation (`gopi notify events [--sink PATH]
+// …`) spells its flags inline, in a shape the row-head reader deliberately does
+// not measure. That caller would otherwise compile its own pattern, and two
+// patterns for "a flag spelling" is exactly the drift Rule 13/14 forbids — the
+// day the CLI grows a flag this one rejects, the two surfaces disagree and only
+// one of them is being read by anyone. So the pattern stays private here and
+// this is the exported door onto it.
+func FlagSpellings(line string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, tok := range longFlag.FindAllString(line, -1) {
+		if seen[tok] {
+			continue
+		}
+		seen[tok] = true
+		out = append(out, tok)
+	}
+	return out
+}
+
 // startsFlagRow reports whether a line's head begins a flag row: a trimmed
 // leading `--flag`, or a short/long pair (`-v, --verbose`).
 func startsFlagRow(line string) bool {
@@ -334,6 +359,24 @@ func containsString(list []string, want string) bool {
 
 // unmeasuredNoticeFmt is the Rule 15 trace, one definition (Rule 1/13).
 const unmeasuredNoticeFmt = "mansource: %q begins a flag row but is neither a definition row nor a documented flag spelling — not measured\n"
+
+// ManFlagTokensQuiet returns exactly what ManFlagTokens returns, WITHOUT
+// writing the Rule 15 trace.
+//
+// WHY A SECOND DOOR ON ONE SCANNER. The trace exists for a MAINTAINER reading a
+// gate's output: "this line begins like a flag row and I declined to measure it"
+// is information a person deciding whether the reader is too narrow. A
+// PRODUCTION caller has no such reader — its stderr is the operator's console —
+// so the same sentence arrives as noise, seven lines at a time, every time the
+// thing it feeds is built (measured: rendering the agent's synopsis block, which
+// reads 14 pages, wrote nine `mansource:` lines to stderr). Silencing the trace
+// globally would take it away from the gate that needs it; this door keeps the
+// SCANNER single (both callers run scanFlagRows, so the measured set cannot
+// diverge) and moves only the notice.
+func ManFlagTokensQuiet(md string) []string {
+	tokens, _ := scanFlagRows(md)
+	return tokens
+}
 
 // scanFlagRows is the ONE scanner behind ManFlagTokens and ManFlagReport: it
 // records the flag rows it measures and the flag-smelling lines it declines.

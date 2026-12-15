@@ -23,7 +23,6 @@ import (
 	"github.com/nickhuang99/gopi/internal/devworkspace"
 	"github.com/nickhuang99/gopi/internal/pushfence"
 	"github.com/nickhuang99/gopi/internal/runcmd"
-	"github.com/nickhuang99/gopi/internal/runend"
 	"github.com/nickhuang99/gopi/internal/sessionevent"
 	"github.com/nickhuang99/gopi/internal/sessionlayout"
 	"github.com/nickhuang99/gopi/internal/signalrec"
@@ -371,7 +370,19 @@ immutable, and a briefing revision is itself an audit record.
       canonical hash / trigram-similar); --live narrows to claimable rows.
       Report-only; exits 2 when twins are found.
 
-` + taskPublishedUsageBlock + `
+  gopi task published --ref R --path P [--remote NAME] [--branch B]
+                   [--repo DIR] [--json]
+      Does the PUBLIC branch actually serve this local ref's content? It asks
+      the public side (git ls-remote) for the tip, then compares the git OBJECT
+      ID of P on both sides byte for byte — the only witness that cannot be
+      green while the content is not live. Exit: 0 published, 1 not-published
+      (both sides measured, the ids differ), 3 unverified (a side could not be
+      read — nothing is claimed), 2 usage.
+      READ-ONLY: it moves no ref and pushes nothing; it may FETCH the public tip
+      into this object store (bounded, reported) when it is absent locally.
+      The flag spellings, defaults and the JSON shape are on the verb's own
+      page: a usage error prints the same synopsis from the same constants the
+      parser reads.
 
   gopi task improvements
       Agency pass, REPORT-ONLY: mine this ledger for recurring patterns past the
@@ -385,7 +396,7 @@ immutable, and a briefing revision is itself an audit record.
                    [--source agent|human|worker|merger|server] [--task-id X]
                    [--session-id ID] [--db PATH]
                    [--repo REPO_PATH] [--model NAME] [--priority N]
-                   [--fixture]
+                   [--fixture] [--kind artifacts]
                    [--attachment ABS_PATH ...]
       Enqueue a PENDING task (the human/software entry point; the LLM uses the
       task_submit tool). --payload is the briefing the executing instance runs
@@ -403,6 +414,17 @@ immutable, and a briefing revision is itself an audit record.
       the task's session dir. --fixture marks the row QUEUE DECORATION: its
       reserved "fixture" tag is refused by the shared claimability predicate, so
       the row shows as [queue-skip] and no dispatcher spends a run on it.
+      --kind DECLARES the row's DELIVERABLE SHAPE. Omitted = a git commit on the
+      row's branch, measured against its recorded repository (unchanged for
+      every row that predates this flag). "artifacts" = the files the run writes
+      under <gopi-home>/.gopi/sessions/<task-id>/artifacts, measured on the DISK:
+      the close-out counts the non-empty files there whose mtime falls inside the
+      row's own execution window, and a row that produced none is REFUSED
+      exactly as a zero-commit git row is (--force still waives it, and the
+      waiver is recorded). It exists because not every deliverable belongs in a
+      repository — big files, loose files, installed data have no business in a
+      commit. A declared shape names NO repository, so it is not given the cwd
+      --repo default. Any other value is REFUSED by name.
       --parent-task-id is REPEATABLE: the row depends on EVERY parent named
       (Rule 33's gate becomes an AND over the set), and the typed order is kept
       — the FIRST parent is stored in parent_task_id, the rest in
@@ -419,10 +441,20 @@ immutable, and a briefing revision is itself an audit record.
 
   gopi task update <task_id> [--status X [--result DIGEST]] [--payload TEXT|@FILE]
                    [--reason WHY] [--repo PATH] [--clear-ground]
+                   [--kind SHAPE] [--artifacts-dir DIR]
                    [--parent-task-id ID] [--clear-parent] [--force] [--db PATH]
       Move a status, revise the briefing, re-point the repo or the dependency
-      edge (at least one arm; they run in a fixed order). --parent-task-id is
-      REPEATABLE and REPLACES the row's whole parent set in the typed order;
+      edge (at least one arm; they run in a fixed order). --kind / --artifacts-dir
+      DECLARE the row's deliverable SHAPE after submission: "artifacts" is the
+      files in a directory, and --artifacts-dir names WHICH one (absolute;
+      omitted = <gopi-home>/.gopi/sessions/<task-id>/artifacts). The close-out
+      then counts the non-empty files there whose mtime falls inside the row's
+      own execution window — none ⇒ produced-nothing ⇒ the completed writeback
+      is REFUSED (--force waives and records it), an unreadable clock ⇒
+      unverified, which never refuses. Only an OPEN row can declare. Contract:
+      man gopi-task.
+      --parent-task-id is REPEATABLE and REPLACES the row's whole parent set in
+      the typed order;
       --clear-parent removes EVERY parent (the list, not only the first). --force is the
       operator's DELIVERY-PROOF escape (the CLI face of
       GOPI_TASK_DELIVERY_PROOF_ALLOW): it does NOT skip the measurement — when
@@ -574,6 +606,18 @@ type tasksOptions struct {
 	// this bit the flag was SILENTLY DROPPED: `--payload X --status` -less
 	// invocations returned success and recorded the digest nowhere (measured).
 	resultSet bool
+	// kind is `task submit --kind <shape>`: the deliverable shape the row
+	// DECLARES ("artifacts" = the files under its own session directory, or
+	// under the directory `--artifacts-dir` names). Empty is the ordinary git
+	// shape and is what every pre-existing script types by omission.
+	kind string
+	// artifactsDir / (its sibling artifactsDirSet) is `task update
+	// --artifacts-dir DIR`: WHERE a declared-artifact row's files are. It is the
+	// LOCATION half of the one artifact shape, never a third shape, and the
+	// presence bit is what keeps `--artifacts-dir ""` a reportable mistake
+	// rather than a silent no-op.
+	artifactsDir    string
+	artifactsDirSet bool
 	// repoRepairOnly marks a `task update --repo PATH` with NO --status: a pure
 	// deliverable.repo repair (epic 01a0d55b), so the command returns without a
 	// status transition instead of erroring on "nothing to update".
@@ -945,7 +989,7 @@ const (
 	// digest recorded nowhere). Three sites read these two words (the admission
 	// table, the parse arm, the refusal's sentence); four spellings of "the same
 	// pair" is how they drifted.
-	taskStatusFlagName = "status"
+	taskStatusFlagName = cliverbs.TaskStatusWord
 	taskResultFlagName = "result"
 	// taskLedgerFlagName is the family's `--db PATH`: the LEDGER to read and
 	// write, not a change to the row. It is named here because the
@@ -1045,6 +1089,29 @@ const (
 	// from the constant the predicate reads (Rule 1b/13/14), and the flag is
 	// what keeps ONE definition of it.
 	taskFixtureFlagName = "fixture"
+	// taskKindFlagName is `task submit --kind <shape>` / `task update --kind
+	// <shape>`: the row's DECLARED deliverable shape
+	// (internal/tools/task_delivery_artifacts.go). Its value vocabulary is
+	// internal/tools' own constant, referenced — never a literal repeated here
+	// (Rule 1b/13).
+	//
+	// It is the SAME spelling on both verbs by construction: the word lives in
+	// cliverbs (TaskKindWord) because internal/tools WRITES the declaration and
+	// renders its receipts while cmd/agent PARSES it, and two literals for one
+	// flag is the mirror defect Rule 1 bans.
+	taskKindFlagName = cliverbs.TaskKindWord
+	// taskArtifactsDirFlagName is `task update --artifacts-dir <DIR>`: the
+	// LOCATION half of the artifact shape. `kind` says WHICH measurement to
+	// take, this says in which directory; a directory without the shape is
+	// refused by name (one of them alone is an incomplete instruction, not a
+	// combination to resolve silently).
+	//
+	// It is UPDATE-ONLY on purpose (GOPI.md Rule 3's tool-surface discipline
+	// applied to flags): the rows that need it are the ones already running,
+	// `task submit --kind artifacts` keeps the session-tree default it has always
+	// had, and a second submit spelling would need a second default-resolution
+	// rule for no capability the update door does not already give.
+	taskArtifactsDirFlagName = cliverbs.TaskArtifactsDirWord
 )
 
 // taskRowAddressRefusal is the ONE refusal for "no way to name the row was
@@ -1300,10 +1367,24 @@ func parseTasksArgs(verb string, args []string) (*tasksOptions, error) {
 				// only for a mode that needs no operand; any other zero-operand
 				// shape — including `task archive` with no flags at all — stays
 				// the historical task_id refusal below.
-				if _, aerr := parseArchiveArgs(args); aerr == nil {
+				//
+				// THE PARSER'S REASON IS CARRIED OUT, NOT DISCARDED. This arm
+				// used to keep only `aerr == nil` and answer the task_id refusal
+				// for every other shape, so the mutual-exclusion sentence the
+				// parser had already written (`--check` and `--reclaim` are
+				// different modes; pick one) never reached a reader: the operator
+				// was told to add an operand to a command line whose actual
+				// defect was a misread flag (Rule 15). archiveOperandlessRefusal
+				// draws the line — a mode was NAMED ⇒ its reason stands — and
+				// keeps the no-flag shape on the historical refusal.
+				aopts, aerr := parseArchiveArgs(args)
+				if aerr == nil {
 					opts.branchArchive = true
 					opts.archiveArgs = args
 					return opts, nil
+				}
+				if refusal, named := archiveOperandlessRefusal(aopts, aerr); named {
+					return nil, refusal
 				}
 			}
 			return nil, fmt.Errorf("missing required parameter: task_id (positional)")
@@ -1451,6 +1532,25 @@ func parseTasksArgs(verb string, args []string) (*tasksOptions, error) {
 			// the single step the guard forbids — with a trail that looked
 			// audited. The refusal names both steps in the order to type them.
 			opts.clearGround = fs.has(taskClearGroundFlagName)
+			// --kind / --artifacts-dir: the SHAPE-DECLARATION pair (2026-12-12,
+			// row 01a266a1 and the 471-row `[closeout-refused]` census behind
+			// it). A row submitted before the artifact shape existed — or one
+			// whose deliverable turned out to live on disk — had no door to say
+			// so, and its close-out could only answer `produced-nothing`
+			// (refused, needs an operator --force waiver) or `unverified` (a
+			// terminal state that can never become `verified`).
+			//
+			// PRESENCE, not value, for the directory (the payloadSet rule): an
+			// empty `--artifacts-dir ""` is a dropped argument, and it is
+			// refused by name below rather than silently collapsed into "the
+			// default directory" — the two mean different things.
+			opts.kind = strings.TrimSpace(fs.get(taskKindFlagName))
+			opts.artifactsDirSet = fs.has(taskArtifactsDirFlagName)
+			opts.artifactsDir = strings.TrimSpace(fs.get(taskArtifactsDirFlagName))
+			if opts.artifactsDirSet && opts.artifactsDir == "" {
+				return nil, fmt.Errorf("task update: --%s needs a directory — an empty value is a dropped "+
+					"argument, and the DEFAULT directory is the spelling you get by omitting the flag", taskArtifactsDirFlagName)
+			}
 			if opts.clearGround && opts.repo != "" {
 				return nil, fmt.Errorf("%s and %s move the same ground and must stay TWO recorded steps — first `%s %s update <task_id> %s %s \"<why the row moved>\"`, then `%s %s update <task_id> %s <path-to-live-worktree>`. The one-step form is refused by the 2026-09-12 foreign-owner guard: a rebind in one write is not a decision the ledger can audit",
 					cliverbs.TaskClearGroundFlag, tools.TaskRepairRepoVerb,
@@ -1483,8 +1583,10 @@ func parseTasksArgs(verb string, args []string) (*tasksOptions, error) {
 			// bracketed group told him it was an arm. Only the modifiers
 			// ACTUALLY TYPED are named (rendered by taskUpdateModifierNotes),
 			// so the sentence stays a diagnosis instead of a second page.
-			if !fs.has(taskStatusFlagName) && opts.repo == "" && !opts.payloadSet && !opts.parentSet && !opts.clearParent && !opts.repairSession && !opts.clearGround {
-				return nil, fmt.Errorf("task update: nothing to update (set --status, --payload, --repo, --parent-task-id, --clear-parent, --clear-ground or --repair-session)%s",
+			if !fs.has(taskStatusFlagName) && opts.repo == "" && !opts.payloadSet && !opts.parentSet && !opts.clearParent && !opts.repairSession && !opts.clearGround &&
+				!fs.has(taskKindFlagName) && !opts.artifactsDirSet {
+				return nil, fmt.Errorf("task update: nothing to update (set --status, --payload, --repo, --parent-task-id, --clear-parent, --clear-ground, --repair-session, --%s or --%s)%s",
+					taskKindFlagName, taskArtifactsDirFlagName,
 					taskUpdateModifierNotes(fs))
 			}
 			if !fs.has(taskStatusFlagName) {
@@ -1619,8 +1721,21 @@ func parseTasksArgs(verb string, args []string) (*tasksOptions, error) {
 		// but leniently (a non-repo cwd warns + submits deliverable-less)
 		// so the internal auto-submit paths are never blocked (epic
 		// task-submit-repo-default, t-1788441090).
+		// --kind declares the row's DELIVERABLE SHAPE (internal/tools/
+		// task_delivery_artifacts.go). The only declarable value is
+		// tools.TaskDeliverableKindArtifacts: the files the run writes under its
+		// own <sessions>/<task-id>/artifacts tree, measured on the disk instead of
+		// being measured as a commit. Absent = the ordinary git shape, and the
+		// engine refuses any other value by name (so a typo cannot silently
+		// downgrade a row to "measured against its repository").
+		opts.kind = strings.TrimSpace(fs.get(taskKindFlagName))
 		opts.repo = fs.get("repo")
-		if opts.repo == "" {
+		if opts.repo == "" && opts.kind == tools.TaskDeliverableKindArtifacts {
+			// The artifact shape names no repository (see the constructor's
+			// comment). Resolving the cwd default here would stamp a path the row
+			// does not use and that the submitter's own ground may delete.
+			opts.repo = ""
+		} else if opts.repo == "" {
 			cwd, err := os.Getwd()
 			if err != nil {
 				return nil, fmt.Errorf("task submit: --repo default (cwd): %w", err)
@@ -1947,7 +2062,7 @@ func taskFlagMember(verb, flag string) bool {
 		}
 	case taskverbs.Submit:
 		switch flag {
-		case "db", "payload", taskTagsFlagName, taskParentTaskIDFlagName, "source", taskIDFlagName, "session-id", "repo", "model", "priority", "attachment", taskFixtureFlagName:
+		case "db", "payload", taskTagsFlagName, taskParentTaskIDFlagName, "source", taskIDFlagName, "session-id", "repo", "model", "priority", "attachment", taskFixtureFlagName, taskKindFlagName:
 			return true
 		}
 	case taskverbs.Run:
@@ -2131,7 +2246,15 @@ func taskFlagMember(verb, flag string) bool {
 		case "db", "status", "result", "reason", "repo", taskPayloadFlagName,
 			taskParentTaskIDFlagName, taskClearParentFlagName, taskForceFlagName,
 			taskRepairSessionFlagName, taskApplyFlagName, taskDryRunFlagName,
-			taskClearGroundFlagName:
+			taskClearGroundFlagName,
+			// The SHAPE-DECLARATION pair (2026-12-12, row 01a266a1 and the
+			// 471-row closeout-refused census): a row submitted before the
+			// artifact shape existed had no door to say what its deliverable
+			// is, so its close-out could only answer produced-nothing or
+			// unverified. Both spellings are admitted AND read by the parse
+			// arm below (Rule 15: an option is either accepted and obeyed or
+			// refused by name, never accepted and ignored).
+			taskKindFlagName, taskArtifactsDirFlagName:
 			return true
 		}
 	}
@@ -2251,6 +2374,12 @@ const taskProgName = "gopi worker"
 // a fact nobody can connect to the door that declared it (Rule 15).
 const taskRedispatchWitnessLineFmt = taskProgName +
 	": %s is being RE-DISPATCHED — the run continues session %s, and its session_start carries that as the resume witness\n"
+
+// TASK-SELF-REVISION REFUSAL: retired by the operator's 2026-12-01 06:08
+// ruling. The self-revision notice no longer blocks a dispatch or fails a row;
+// revision drift is normal and is reported as a warning only. The old refusal
+// sentence is deliberately NOT deleted silently: this marker records where it
+// was and why it no longer exists (Rule 15).
 
 // taskProgArchive is the family spelling of the branch archive, passed to the
 // re-homed engine so the lines it prints name the command the operator typed
@@ -2598,6 +2727,36 @@ func runTaskRunOnce(opts *tasksOptions) error {
 		runLockRelease = rel
 		runLockHeld = true
 	}
+	// RUN-ARTIFACT RECORD, AT THE CLAIM MOMENT (epic 01a20b01). The row is
+	// claimed and this process is about to execute it, so THIS is the moment at
+	// which "which binary ran this row" is still knowable for free: the record is
+	// measured from the artifact itself (debug/buildinfo, never `git rev-parse
+	// HEAD`) and against the master tip of the checkout this claim was made from,
+	// then stamped on the row (internal/tools/run_artifact.go).
+	//
+	// WHY IT IS NOT A REFUSAL: the gap between a landing and the rebuild is the
+	// NORMAL state of a host that lands faster than it rebuilds (measured at 8s
+	// and at 123s within one day), so a refusal keyed on it would stop the queue
+	// after every commit — including the row that carries the rebuild. The record
+	// exists so the fact stops being SILENT; run_artifact.go's
+	// runArtifactRefusalVerdict carries the full criterion.
+	//
+	// A ledger write that fails here must not abort a correct dispatch (the row is
+	// already claimed and the lock is held), so the failure is REPORTED and the
+	// run continues — and the warning below is printed from the MEASURED record
+	// either way, so a stamp failure never also silences the warning.
+	runArtifactRec, raErr := tools.TaskStampRunArtifact(target)
+	if raErr != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", taskProgName, raErr)
+	}
+	// THE LOUD LINE (epic 01a20b01 D2): a stale artifact whose gap touches
+	// cmd/ or internal/ production sources says so BEFORE the child starts, so
+	// the operator reading the log knows this row's verdict is a statement about
+	// OLDER code. An unmeasured record, a fresh one, and a harmless gap all print
+	// nothing — runArtifactWarns owns that predicate.
+	if line := tools.RunArtifactWarningLine(runArtifactRec); line != "" {
+		fmt.Fprintf(os.Stderr, "%s\n", line)
+	}
 	// DEAD deliverable.repo REPAIR, AT THE CLAIM/LAUNCH SEAM (epic 01a17980).
 	// The row is about to be dispatched, and the FIRST thing dispatch does with
 	// its repo is hand it to a channel that refuses a path that is not there
@@ -2825,7 +2984,7 @@ func runTaskRunOnce(opts *tasksOptions) error {
 	// changing what the child's own children see. Re-parenting, session
 	// membership and cwd are all untouched: the child stays in this process's
 	// session, so the close-out still speaks to it by session (Rule 24).
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = childGroupSysProcAttr()
 	// THE CHILD'S BRIEFING IS BOUND LATER (see the ground resolution below):
 	// cmd.Stdin is a reader built from the briefing STRING at the instant it is
 	// assigned, and the ground announcement is appended to that string at the
@@ -2935,31 +3094,61 @@ func runTaskRunOnce(opts *tasksOptions) error {
 	// cmd/agent e2e walks put every executor child in the session dir), so the
 	// resolved value is the DEFAULT here and the escape overwrites it.
 	childDir := executorChildDir(execWorkdir, target, launchWorkdir)
-	// THE CHILD'S GROUND (epic worker-creates-child-ground, 2026-09-22):
-	// resolve-or-CREATE the directory a repo-aware row must be executed in —
-	// a linked worktree of its repo, on its branch — BEFORE the child is
-	// spawned. Until this seam existed, the ground was minted mid-run by the
-	// LLM (PROJECT.md Rule 6a), so at spawn time there was nothing to resolve to
-	// and childDir fell back to the row's deliverable.repo — the MAIN
-	// checkout. The spawn was then correctly configured to start in the wrong
-	// place: legal, wrong, and invisible, so the reclaim guard that scans
-	// /proc/*/cwd was honest and blind (measured 2026-09-22: three `task run`
-	// children all started in the main checkout, and a live child stood in the
-	// main checkout while its own worktree was freed out from under it).
+	// THE SELF-REVISION NOTICE (measured 2026-10-27, epic 01a17a67; changed
+	// by operator ruling 2026-12-01 06:08): a resident worker that had been
+	// running since 2026-10-26 20:39:40 dispatched a ground whose briefing
+	// carried the PRE-split ground-shape sentence AND the shape-split
+	// publishing clause — two delivery instructions that contradict each
+	// other. Nothing was wrong with the source; the process was. `make build`
+	// replaces bin/gopi (a new inode), an already-running process keeps
+	// executing the old one (`readlink /proc/<pid>/exe` → `bin/gopi
+	// (deleted)`), and no resident gopi ever re-execs — so a run renders the
+	// semantics of the master it was BUILT from while standing in a newer one.
 	//
-	// A refusal here is LOUD (Rule 15 / the briefing's item 3): the ground is
-	// a precondition of the run, not a best-effort side channel, so an
-	// unresolvable ground RECORDS the reason on the row and returns without
-	// spawning. Never a silent fallback to the main checkout — that is the one
-	// shape that made this defect invisible for a day.
+	// The notice runs HERE, in the existing dispatch path, immediately before
+	// the ground is resolved (which is what renders the semantics). NO
+	// periodic restart is added: Rule 35's default is that the thing which
+	// already ticks is where a check belongs.
 	//
-	// THE CLONE CHANNEL (settings dev_repo, 2026-10-18) is resolved BEFORE the
-	// worktree ground and wins when it is ON: the same `gopi worker` call, the
-	// same arguments — the workspace is a clone of the declared dev_repo rather
-	// than a linked worktree. When it is OFF (dev_repo empty/absent) this is a
-	// nil that changes nothing below, which is the whole compatibility
-	// contract. The loop that follows the child (pull --rebase → build → push,
-	// its brake, the reclaim) is run in the close-out half of this function.
+	// WARN-ONLY, DECIDED BY THE OPERATOR: revision drift is normal (an
+	// unrelated commit moves the tip) and does NOT mean the binary is
+	// logically incompatible. mismatch / unmeasurable now ADMIT the dispatch:
+	// the warning (both revisions, the ref, the pid, and a make-build hint)
+	// goes to the run's facts and stderr so the original stale-briefing
+	// concern stays visible to a human — but the row is NEVER failed and the
+	// briefing is always rendered. No new automatic "compatibility" predicate
+	// is introduced.
+	_, _, selfLine := tools.DispatchSelfRevisionIsCurrent()
+	if selfLine != "" {
+		fmt.Fprintf(execRunFacts, "%s\n", selfLine)
+		fmt.Fprintln(os.Stderr, selfLine)
+	}
+	// THE CHILD'S GROUND IS A CLONE, AND IT IS THE ONLY SHAPE (operator ruling
+	// 2026-12-07: "never create any worktree/branch at all — always commit to
+	// where you git cloned from"). A repo-aware row is CLONED from its
+	// repository into <workspace_root>/<task-id> and its commits are pushed back
+	// to that same repository; a row with no repository runs in the launch
+	// directory and no git structure is created at all.
+	//
+	// The seam still resolves the ground BEFORE the child is spawned, and for
+	// the reason it always did: minting it mid-run (PROJECT.md Rule 6a, "create
+	// a worktree for YOUR BRANCH") left childDir falling back to the row's
+	// deliverable.repo — the MAIN checkout — so the child started in the shared
+	// checkout while its own ground went unbuilt (measured 2026-09-22: three
+	// `task run` children all started in the main checkout).
+	//
+	// A refusal here is LOUD (Rule 15): the ground is a precondition of the run,
+	// not a best-effort side channel, so an unresolvable one RECORDS the reason
+	// on the row and returns without spawning. Never a silent fallback to the
+	// main checkout — that is the one shape that made this defect invisible for
+	// a day.
+	//
+	// WHAT THIS SEAM MUST NEVER DO AGAIN: run `git worktree add`, or mint a
+	// `task/<id>` branch. Both belonged to the linked-worktree channel, which is
+	// deleted (internal/tools/task_run_ground.go, cmd/agent's clone-channel
+	// helper, PROJECT.md Rule 6a). The loop that follows the child
+	// (pull --rebase → build → push, its brake, the reclaim) is run in the
+	// close-out half of this function.
 	//
 	cloneRun, cloneGround, cloneErr := taskRunCloneChannelFor(target, execRunFacts)
 	if cloneErr != nil {
@@ -2972,32 +3161,23 @@ func runTaskRunOnce(opts *tasksOptions) error {
 		writebackFailure(target, tools.TaskStatusFailed, refusal, opts.reportTo, opts.repo)
 		return fmt.Errorf("%s", refusal)
 	}
-	// THE WORKTREE CHANNEL IS CONSULTED ONLY WHEN THE CLONE CHANNEL IS OFF.
+	// THE GROUND COMES FROM THE CLONE CHANNEL, AND FROM NOWHERE ELSE (operator
+	// ruling, 2026-12-07). There used to be a second resolver here —
+	// `tools.TaskRunGroundFor`, which ran `git worktree add` and minted a
+	// `task/<id>` branch — consulted whenever the clone channel was off. It is
+	// GONE from this seam, and no fallback replaces it:
 	//
-	// It used to be called UNCONDITIONALLY and its answer then overwritten when
-	// the clone channel was on — so every clone-channel run still ran this
-	// resolver, whose creation arm executed a `git worktree add` whose directory
-	// was discarded one line later (measured on this host: the run log carries
-	// `CREATED the ground /home/user/workspace/gopi-01a13207597b…`, and that
-	// directory is gone). The creation arm STAYS — it is the fallback ground on
-	// a host that declares no dev_repo, and deleting it turned 41 e2e walks red
-	// (2026-10-27; the 41 is the SET DIFFERENCE r1-r2 between the two runs'
-	// raw streams — r2-r1 = 0, r1∩r2 = 15 pre-existing — not one run's count,
-	// see devdoc/worktree-removal-census.md §1.0.1) — but it is not this
-	// host's path, so it is no longer run
-	// here. Two channels, one of them per host; nothing pays for both.
-	var ground tools.TaskGroundResolution
-	var groundErr error
-	if cloneRun == nil {
-		ground, groundErr = tools.TaskRunGroundFor(target)
-	}
-	if cloneRun != nil {
-		// The clone channel's ground REPLACES the worktree resolution: the row
-		// works in its own clone, so no linked worktree is minted and nothing
-		// in the worktree channel's rules (main-checkout refusal, peer
-		// baseline, gopi-<stem> naming) applies.
-		ground, groundErr = cloneGround, error(nil)
-	}
+	//	cloneGround.Dir != ""   → the row works in its own clone of its own
+	//	                          repository; delivery pushes that branch back
+	//	                          to the same place it was cloned from.
+	//	cloneGround.Dir == ""   → the row names no repository and the host
+	//	                          declares none: REPO-LESS work. It runs in the
+	//	                          launch directory and no git structure is
+	//	                          created, so there is nothing to push.
+	//
+	// Both halves are the same sentence: a run never mints a linked worktree
+	// and never mints a `task/<id>` branch (PROJECT.md Rule 6a).
+	ground, groundErr := cloneGround, error(nil)
 	if groundErr != nil {
 		refusal := tools.TaskRunGroundRefusal(target, groundErr)
 		fmt.Fprintf(execRunFacts, "%s\n", refusal)
@@ -3056,16 +3236,15 @@ func runTaskRunOnce(opts *tasksOptions) error {
 		// internal/tools/git_publish_target_guard.go). The machine check
 		// (bash.go step 2e) refuses that push at the moment it is attempted;
 		// this is the half a check cannot be, because the run that knows the
-		// route never forms the decision. It is rendered for the CLONE CHANNEL
-		// ONLY: a linked worktree's commit is already on its branch in the
-		// shared repo (Rule 6c's first half), and that path's briefing is
-		// unchanged. Briefing scope and enforcement scope are the same
-		// condition (cloneRun != nil ⇔ the guard can fire), so no run is ever
-		// told about a rule that cannot apply to it.
-		if cloneRun != nil {
-			if clause := tools.TaskBriefingPublishClause(ground.Branch); clause != "" {
-				briefing = strings.Join([]string{briefing, clause}, "\n\n")
-			}
+		// route never forms the decision.
+		//
+		// IT IS UNCONDITIONAL NOW, and that is a fact worth stating: every
+		// ground this seam can produce is a CLONE (there is no linked-worktree
+		// channel left to be silent for), so there is no run that is told about
+		// a rule that cannot apply to it — and no run that could form the
+		// decision without being told (operator ruling, 2026-12-07).
+		if clause := tools.TaskBriefingPublishClause(ground.Branch); clause != "" {
+			briefing = strings.Join([]string{briefing, clause}, "\n\n")
 		}
 		// THE AUTHORITY CLAUSE (epic 01a0db25, measured on live row
 		// 01a0dabe-3fa1-7cc8-b601-66f1456b8ffd): the announcement above says
@@ -3099,6 +3278,16 @@ func runTaskRunOnce(opts *tasksOptions) error {
 		// that directory cannot drift. LAST, so the run's own payload text is
 		// earlier and this is the final word on where things go.
 		if clause := tools.TaskGroundEvidenceClause(target, ground.Dir); clause != "" {
+			briefing = strings.Join([]string{briefing, clause}, "\n\n")
+		}
+		// THE DELIVERABLE HALF, for a row that DECLARED the artifact shape
+		// (internal/tools/task_delivery_artifacts.go; operator ruling 2026-12-05
+		// on row 01a242f6). The clause above ends "nothing in it is a
+		// deliverable", which is true for the default shape and exactly false for
+		// this one — left unsaid, the run would put its real output somewhere the
+		// close-out never measures. It renders "" for every other row, so the
+		// default briefing is unchanged.
+		if clause := tools.TaskGroundArtifactDeliverableClause(target); clause != "" {
 			briefing = strings.Join([]string{briefing, clause}, "\n\n")
 		}
 		// THE BRIEFING FRESHNESS REFRESH (epic briefing-premise-freshness,
@@ -3941,9 +4130,53 @@ func runTaskRunOnce(opts *tasksOptions) error {
 			// stayed open. Both belong in the run's own record for the same
 			// measured reason (row 01a16f7c: its log carried neither).
 			fmt.Fprintf(execRunFacts, "%s: %s\n", taskProgName, refusal)
+			// THE RELEASE TAIL RUNS ON THIS RETURN TOO (bug row
+			// 01a24de7-b56e-71fc-904c-01b8d62741bd). This is the ONE exit the
+			// release tail never reached: the success arm calls it after the
+			// writeback (the bottom of this function) and the two FAILED-child
+			// arms call it before their own returns, but a run whose DELIVERY
+			// was refused returned from HERE — above the success arm's only
+			// call site — so the row's recorded ground was left registered and
+			// on disk while the row went `failed`.
+			//
+			// MEASURED (HEAD 9d335a69, `go test ./cmd/agent -run
+			// TestWorkerServerDeliveryRecyclesThenMergerMerges`): the run's own
+			// record carries the refusal ("clone channel: deliverable.worktree
+			// is <root>/001/wt, but this attempt publishes from
+			// <root>/005/<task-id> — refusing to publish") and NOT ONE release
+			// line, because `[worker] [own-release]` and every
+			// `own-worktree-release:` line sit on the arms below it. The same
+			// fixture on 007b1952 released the directory and merged cleanly,
+			// so the regression is the placement of the tail relative to this
+			// return, not the tail.
+			//
+			// ORDER IS LOAD-BEARING, AND IT IS THE OPPOSITE OF WHAT THE
+			// LEDGER-KEYED INTUITION SUGGESTS — measured on this very fixture,
+			// both ways:
+			//
+			//	release first → "own worktree release refused: … live task
+			//	  <id> still has a run standing (a live process works in its
+			//	  session directory …/002/.gopi/sessions/<id>) — refusing to
+			//	  free a directory or branch a running session may be building
+			//	  in", plus "own registered worktree kept: … younger than the
+			//	  5m0s floor". Both refusals are CORRECT for an in_progress row:
+			//	  the failure has been measured but not yet recorded, so the
+			//	  ledger still says a run is in flight.
+			//	writeback first → "own worktree released: feat/worker-chain-e2e
+			//	  (<id>) freed for merge; branch kept", and the directory is
+			//	  gone when this function returns.
+			//
+			// So the terminal write is what makes the row releasable: the
+			// pass's live-run veto (reclaimLiveSessionRefusal) and its age
+			// floor both read the row's state, not this process's intent. The
+			// claim-stamp argument runs the other way and does NOT apply here:
+			// the failed writeback does not clear `claimed_by`, so the pass
+			// still selects this row through it (measured — the release line
+			// names the row after the write).
 			if _, rerr := tools.TaskUpdateReason(target, tools.TaskStatusFailed, refusal, ""); rerr != nil {
 				fmt.Fprintf(execRunFacts, "%s: recording the failure on task %s failed: %v\n", taskProgName, target, rerr)
 			}
+			taskRunReclaimOwnDirectories(target)
 			return fmt.Errorf("%s", refusal)
 		}
 		reclaimNote := ""
@@ -4500,7 +4733,7 @@ func writebackOutcome(taskID, status, resultSummary, reportTo, repo string) erro
 	// two writers in agreement.
 	if runEnd := tools.RunEndReasonFor(taskID); runEnd.Truncated() && status == tools.TaskStatusCompleted {
 		status = tools.TaskStatusFailed
-		resultSummary = strings.TrimRight(resultSummary, " ") + " | " + runEnd.Detail() + runend.RecoveryHint(taskID)
+		resultSummary = strings.TrimRight(resultSummary, " ") + " | " + runEnd.Detail() + tools.RunEndRecoveryHint(taskID)
 	}
 	// task-report seam (epic task-report): SEAL the bounded report FIRST — at
 	// the run's terminal moment, by the harness, deterministically. The seal
@@ -5640,7 +5873,7 @@ func lockAndVerifyIdentity(path string) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := lockFileTry(f); err != nil {
 		// The CONTENTION arm reports the kernel's record for the inode of THIS
 		// descriptor, so it must be built while the descriptor is still OPEN
 		// (measured 2026-09-17: closing first made every refusal read "cannot
@@ -5757,15 +5990,11 @@ func sameFileAsPath(f *os.File, path string) (bool, error) {
 		}
 		return false, fmt.Errorf("stat %s: %w", path, err)
 	}
-	fdSys, ok := fdInfo.Sys().(*syscall.Stat_t)
-	if !ok {
+	same, comparable := sameFileIdentity(fdInfo, pathInfo)
+	if !comparable {
 		return true, nil // non-Linux/unsupported: no identity to compare, do not invent a refusal
 	}
-	pathSys, ok := pathInfo.Sys().(*syscall.Stat_t)
-	if !ok {
-		return true, nil
-	}
-	return fdSys.Dev == pathSys.Dev && fdSys.Ino == pathSys.Ino, nil
+	return same, nil
 }
 
 // serveLockHolder renders the holder the flock REFUSAL names, from the
@@ -5809,11 +6038,10 @@ func serveLockTableRecords(lock *os.File) ([]string, bool) {
 	if err != nil {
 		return nil, false
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
+	want, ok := lockDeviceField(fi)
 	if !ok {
 		return nil, false
 	}
-	want := serveLockDeviceField(st)
 	b, err := os.ReadFile(serveLockProcLocksPath)
 	if err != nil {
 		return nil, false
@@ -5836,17 +6064,10 @@ func serveLockTableRecords(lock *os.File) ([]string, bool) {
 	return out, true
 }
 
-// serveLockDeviceField spells a descriptor's file as the kernel's lock table
-// spells it: "<maj>:<min>:<ino>". The major/minor pair is decoded from the
-// st_dev the stat call returned (Linux kdev_t encoding) — the same numbers the
-// table prints, so the comparison is a string equality on the kernel's own
-// spelling rather than a re-derived one.
-func serveLockDeviceField(st *syscall.Stat_t) string {
-	dev := st.Dev
-	major := (dev & serveLockDevMajorMask) >> serveLockDevMajorShift
-	minor := (dev & serveLockDevMinorMask) | ((dev >> serveLockDevMinorShiftHi) & serveLockDevMinorMaskHi)
-	return fmt.Sprintf(serveLockDeviceFieldFormat, major, minor, st.Ino)
-}
+// serveLockDeviceField MOVED to sysport_posix.go, beside the stat(2) that
+// produces its argument: it decodes st_dev/st_ino, which is a Linux struct the
+// Windows build does not have, so the decode and the platform split are one
+// fact.
 
 // serveLockFdHolders lists the live pids whose descriptor table has an OPEN
 // file on ino, and whether that scan could be answered for every process.
@@ -5934,11 +6155,11 @@ func serveLockPidHoldsDescriptorOnAt(root string, pid int, ino string) (bool, er
 		if err != nil {
 			continue // a descriptor that vanished mid-scan: not evidence either way
 		}
-		st, ok := info.Sys().(*syscall.Stat_t)
+		st, ok := fileInodeOf(info)
 		if !ok {
 			continue
 		}
-		if strconv.FormatUint(st.Ino, 10) == ino {
+		if strconv.FormatUint(st, 10) == ino {
 			return true, nil
 		}
 	}
@@ -6128,7 +6349,7 @@ func taskRemovedAdvice(verb string) string {
 		// a LIVE row's status and its ground line are on the read, the run log is
 		// a file the row's session directory holds. The parent-gate half of the
 		// readout is asserted by the claim funnel itself.
-		return `the contradiction readout was retired — both halves are still on the read: "gopi task show <id>" prints the ledger status AND the advisory ground line for the same row, and a run log is a file in that row's session directory (/home/user/.gopi/sessions/<task-id>/output.log); "gopi task list --status pending" marks an unclaimable row [queue-skip] with the parent gate's own reason`
+		return `the contradiction readout was retired — both halves are still on the read: "gopi task show <id>" prints the ledger status AND the advisory ground line for the same row, and a run log is a file in that row's session directory (~/.gopi/sessions/<task-id>/output.log); "gopi task list --status pending" marks an unclaimable row [queue-skip] with the parent gate's own reason`
 	}
 	if verb == taskverbs.New {
 		return `task creation via the CLI was removed — use "gopi task submit <summary>" (enqueue as pending; the in-process auto-registration path is unaffected)`
@@ -6472,18 +6693,19 @@ func runTaskSubmit(opts *tasksOptions) {
 		fmt.Fprintf(os.Stderr, taskSubmitIndependentParentNoteFormat, toolnames.TaskSubmitIndependentSentinel)
 	}
 	out, err := tools.TaskSubmit(tools.TaskSubmitOptions{
-		Summary:       opts.summary,
-		Payload:       opts.payload,
-		Tags:          opts.tags,
-		ParentTaskID:  opts.parentTaskID,                                             // parent 1 (set by the parser)
-		ParentTaskIDs: tools.TaskParentIDsJoin(multiParentsRest(opts.parentTaskIDs)), // parents 2..N
-		Source:        source,
-		SessionID:     opts.sessionID,
-		TaskID:        opts.taskID,
-		Model:         opts.model,    // empty = left empty; writeback backfills
-		Repo:          opts.repo,     // M4.8: verified + stamped as deliverable.repo
-		Priority:      opts.priority, // M4.11: 0 = derive from tags (rule ④ override)
-		Attachments:   opts.attachments,
+		Summary:         opts.summary,
+		Payload:         opts.payload,
+		Tags:            opts.tags,
+		ParentTaskID:    opts.parentTaskID,                                             // parent 1 (set by the parser)
+		ParentTaskIDs:   tools.TaskParentIDsJoin(multiParentsRest(opts.parentTaskIDs)), // parents 2..N
+		Source:          source,
+		SessionID:       opts.sessionID,
+		TaskID:          opts.taskID,
+		Model:           opts.model,    // empty = left empty; writeback backfills
+		Repo:            opts.repo,     // M4.8: verified + stamped as deliverable.repo
+		DeliverableKind: opts.kind,     // "" = the git shape; "artifacts" = measured on the disk
+		Priority:        opts.priority, // M4.11: 0 = derive from tags (rule ④ override)
+		Attachments:     opts.attachments,
 		// RefuseUngroundableID — the ARM (epic 01a12b86, the migration that made
 		// this armable). It was left false in 01a12b5c because the budget run
 		// measured 67 tests in this very package driving THIS verb with slug
@@ -7118,7 +7340,7 @@ func runTasksSubcommand(args []string) {
 		// It is the same shape as the `new`/`next` special case below: the
 		// refusal is printed by this family, the STATUS is the verb's own.
 		if verb == taskverbs.Published {
-			fmt.Fprintf(os.Stderr, "gopi task %s: %v\n\n%s\n", verb, err, taskPublishedUsageBlock)
+			fmt.Fprintf(os.Stderr, "gopi task %s: %v\n\n%s\n", verb, err, taskPublishedSynopsis())
 			os.Exit(taskPublishedExitUsage)
 		}
 		// "new"/"next" were REMOVED from the CLI surface (M4.5 台账治理:
@@ -7352,6 +7574,39 @@ func runTasksSubcommand(args []string) {
 				os.Exit(1)
 			}
 			fmt.Println(moved)
+		}
+		// --kind / --artifacts-dir (2026-12-12, row 01a266a1) is the
+		// SHAPE-DECLARATION arm, and it runs BEFORE the status transition for
+		// the same order contract every arm above follows: the whole point of
+		// the invocation is `--kind artifacts --artifacts-dir DIR --status
+		// completed`, and a transition that ran first would judge the row by
+		// the shape it is about to stop having. A refused declaration
+		// therefore leaves the status untouched.
+		//
+		// `--artifacts-dir` alone IMPLIES the artifact shape: a directory is
+		// only measurable under that shape, and a caller who names one has
+		// already said what he means. The engine refuses the two halves that
+		// genuinely conflict (a directory with an empty `--kind` is the only
+		// implicit case the arm accepts; an explicit non-artifact kind beside a
+		// directory is refused by name, and so is every value this build cannot
+		// prove).
+		if opts.flags.has(taskKindFlagName) || opts.artifactsDirSet {
+			// `--artifacts-dir` IMPLIES the artifact shape ONLY when `--kind`
+			// was not typed at all: a caller who typed `--kind ""` is
+			// WITHDRAWING a declaration, and silently re-declaring it because a
+			// directory came along would be the parser answering a different
+			// question than the one asked. That combination is refused by the
+			// engine by name instead (a directory with no artifact shape).
+			declaredKind := opts.kind
+			if opts.artifactsDirSet && !opts.flags.has(taskKindFlagName) {
+				declaredKind = tools.TaskDeliverableKindArtifacts
+			}
+			declared, rerr := tools.TaskDeclareDeliverableShape(opts.taskID, declaredKind, opts.artifactsDir, opts.reason)
+			if rerr != nil {
+				fmt.Fprintf(os.Stderr, "gopi task update error: %v\n", rerr)
+				os.Exit(1)
+			}
+			fmt.Println(declared)
 		}
 		// --repair-session (epic 01a17df9 ③) is the PROVENANCE pass: it repairs
 		// columns written before the write source was gated. It runs after the

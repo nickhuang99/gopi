@@ -1624,6 +1624,20 @@ func taskClaimGroundCandidates(repo string) ([]taskClaimCandidate, error) {
 // EXISTING verifier (taskBranchExists). Nothing here is a second parser
 // (Rules 13/14).
 type taskGroundSessionReading struct {
+	// taskID is the ROW this reading belongs to. It is carried on the struct
+	// rather than passed separately because the resume ADVICE
+	// (taskShowGroundResumeAdvice) must classify the row — what a resume can
+	// actually act on — and a reading that could not name its own row would
+	// force that advice to guess or to re-plumb every call site.
+	taskID string
+	// status is the ROW's status as the ledger holds it. It is carried for the
+	// same reason taskID is: the resume ADVICE now asks the clone verb's OWN
+	// GATE (taskCloneStatusAdmits), that gate keys on the status, and a reading
+	// that could not name it would force the advice to re-read the row — a
+	// second read with a window in which the row changes, i.e. an advice that can
+	// recommend a verb the row no longer admits (measured 2026-12-01: the advice
+	// claimed "task clone refuses an unstarted row" about rows the gate admits).
+	status     string
 	repo       string
 	worktree   string
 	branch     string

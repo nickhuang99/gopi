@@ -58,7 +58,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nickhuang99/gopi/internal/chatpolicy"
 	"github.com/nickhuang99/gopi/internal/cliverbs"
 	"github.com/nickhuang99/gopi/internal/devdoc"
 	"github.com/nickhuang99/gopi/internal/taskverbs"
@@ -121,31 +120,6 @@ func chatPolicyBoundaryRendered() string {
 		" rule(s) in the fence; yolo means everything runs, on-request means you ask"
 }
 
-// chatPromptAnswerRoute is the part of the boundary's `prompt` sentence that
-// depends on WHO IS ON THE OTHER END of the run.
-//
-// WHY IT IS A BRANCH AND NOT ONE SENTENCE (measured 2026-10-22): the boundary told
-// every run the same thing — "you STOP and ask the operator in the conversation …
-// retry only after they say yes" — while the SAME system prompt carries
-// chatUnattendedFailureShape for a run with no reader ("ending by ASKING is the
-// failure shape"). A run cannot obey both, and the interactive wording also
-// disagreed with the tool result it actually receives (internal/tools'
-// chat_operator_presence.go returns a non-asking text on exactly this branch).
-// The prompt and the guard therefore read ONE fact — tools.ChatOperatorAbsent() —
-// so a reader who is told "ask" is a run that can be answered, and a reader who is
-// told "deliver" is a run that cannot.
-func chatPromptAnswerRoute() string {
-	if tools.ChatOperatorAbsent() {
-		return "it is NOT run and NOT refused — and NO OPERATOR IS READING THIS RUN, so do not ask: deliver " +
-			"what the rules allow (a read, or THIS run's own session directory), say in one clause which target " +
-			"was refused and which deliverable is missing because of it, and if the deliverable genuinely needs " +
-			"that target, name the authorisation the operator would have to give BEFORE a run starts (" +
-			cliverbs.PolicyFlag + "=" + chatpolicy.PostureYoloWord + ", or an `allow` rule in the fence)."
-	}
-	return "you STOP and ask the operator in the conversation, quote the exact command, and retry only after " +
-		"they say yes."
-}
-
 // chatTaskSubmitRoute is the ONE spelling of the routing sentence's command —
 // `gopi task submit` — composed from the leaf constants, paired with the tool
 // name the model actually calls when it files one.
@@ -161,12 +135,12 @@ func chatTaskSubmitRoute() string {
 // prompt that taught one class while the guard applied another is not expressible
 // (Rule 13/14 — the same defect class as a tool description no consumer reads).
 func chatWriteBoundaryOpsCategoryRule() string {
-	return "(6) AN OPERATION IS JUDGED BY ITS CATEGORY, NOT BY ITS TIME. Three classes, and a reader places a " +
+	return "(5) AN OPERATION IS JUDGED BY ITS CATEGORY, NOT BY ITS TIME. Three classes, and a reader places a " +
 		"command into one by asking what the ACTION IS: " +
-		"(6a) " + tools.ChatOpOperatorWorkSentence() +
-		"(6b) " + tools.ChatOpRepoWriteRefusalSentence() +
-		"(6c) " + tools.ChatOpLongRefusalSentence(tools.ChatOpChannel()) +
-		"You no longer declare a duration to get past this: `" + tools.ChatBashTimeoutArg + "` is the bash tool's " +
+		"(5a) " + tools.ChatOpOperatorWorkSentence() +
+		"(5b) " + tools.ChatOpRepoWriteRefusalSentence() +
+		"(5c) " + tools.ChatOpLongRefusalSentence(tools.ChatOpChannel()) +
+		"Nothing here is a permission question any more, so you declare no duration to get past one: `" + tools.ChatBashTimeoutArg + "` is the bash tool's " +
 		"EXECUTION CAP (it kills the process group at that number), and it says nothing about the category of the " +
 		"action — a fast call into the source tree is still a repository write, and a slow one that only READS the " +
 		"operator's machine is still their own work. "
@@ -181,46 +155,39 @@ func chatWriteBoundaryOpsCategoryRule() string {
 func chatWriteBoundaryRules(toolsOn bool) string {
 	var b strings.Builder
 	b.WriteString(chatWriteBoundaryMarker)
-	b.WriteString(" This console owns no branch and no worktree — it stands in whatever checkout it was started in, " +
-		"shared with the operator and with other runs. Therefore: ")
-	b.WriteString("(1) a git MUTATION is not yours to decide — it is governed by the operator's own rule table " +
-		"(the ```chat-policy fence in this project's GOPI.md) and, for anything the table does not mention, by " +
-		"this run's startup posture (" + chatPolicyBoundaryRendered() + "). Three answers are possible and they " +
-		"are DIFFERENT: `allow` means run it; `forbidden` means it is wrong to run from a console at all and there " +
-		"is nothing to ask; `prompt` means it is NOT run and NOT refused — " + chatPromptAnswerRoute() + " " +
-		"And read this boundary for what it is: it governs a DEPOSIT and a REF, so the way to obtain information " +
-		"is the read tools (`" + toolnames.ToolRead + "`, `" + toolnames.ToolCodeSearch + "`, `" +
-		toolnames.ToolKeywordSearch + "`, `" + toolnames.ToolMemory + "`), which no fence and no posture gates at " +
-		"all. A SHELL command is the fence's question even when it only reads — a refusal there names the clause " +
-		"and the cause, and it says a fence line is missing, never that you may not look. ")
-	b.WriteString("(2) THE ALLOWANCE — you MAY write, stage and commit ONE tree, `" + chatAllowedWriteRoot() + "/`, " +
-		"the operator's office area, and nothing else. The exact shape, and it is narrow on purpose: " +
-		"`" + toolnames.ToolWrite + "` the document to `" + chatAllowedWritePath() + "`, then `" + chatGitCommandWord +
-		" " + chatGitStageVerbWord + " " + chatAllowedWritePath() + "` naming THAT FILE (no option, no `-A`, no `.`, " +
-		"no directory), then `" + chatGitCommandWord + " " + chatGitCommitVerbWord + " " + tools.ChatGitMessageFlag +
-		" \"<message>\"`. Staging is per-file, so this cannot carry another run's work; a DESTRUCTIVE ref move " +
-		"(`" + chatGitCommandWord + " branch -f/-D/-B`, `" + chatGitCommandWord + " update-ref`, `" + chatGitCommandWord +
-		" reset --hard`) is still the operator's decision (see (1)), while `" + chatGitCommandWord + " push` is the " +
-		"ordinary end of THIS commit path — " + tools.ChatOpPushIsTheCommitPathSentence() + " ")
-	b.WriteString("(3) write NO artifact into any OTHER git-tracked path (any file `" + chatGitCommandWord +
-		" ls-files` lists outside `" + chatAllowedWriteRoot() + "/`): a note, an evidence file or a source edit is " +
-		"not a chat's to author in the repo, and it lands there untracked, unattributed and unstoppable by any " +
-		"merge path. ")
-	b.WriteString("(4) any OTHER artifact the operator asks you to KEEP goes to THIS run's OWN session directory — " +
-		"the directory holding the transcript `[CURRENT SESSION]` names — e.g. `<that directory>/" +
-		tools.ChatSessionArtifactsDirName + "/<name>.md` (that tree is outside every git work tree, named by this " +
-		"run, and swept with the session): hand the operator that path. ")
-	b.WriteString("(5) a CODE change is a task and not an edit: file it with `gopi " + chatTaskSubmitRoute() +
-		" \"<the work>\"` (`" + toolnames.ToolTaskSubmit + "`) and report the task id — the worker gets a " +
-		"deterministic worktree of its own, which is the whole reason the ledger exists. It is also ALWAYS a task " +
-		"when the work is a DEBUG fix: editing a source file to make a symptom go away is the same act whether it " +
-		"takes ten seconds or ten minutes. ")
+	b.WriteString(" This console is the operator's PERSONAL ASSISTANT: it holds their authorisation for the work they " +
+		"would otherwise do themselves, which is why nothing below is a permission question. It stands in whatever " +
+		"checkout it was started in — shared with the operator and with other runs — and that is the whole of what " +
+		"follows: ")
+	b.WriteString("(1) THE ENFORCEMENT THAT USED TO STAND HERE IS RETIRED, and saying so is the point of this " +
+		"paragraph. A `chat-policy` fence, a category table and a startup posture used to decide every call, " +
+		"returning `" + tools.ChatWriteApprovalPrefix + "` or a boundary refusal in place of the result. The " +
+		"operator's 2026-12-07 ruling removed it: the console is their hand, so it runs what it is asked to run. " +
+		"If you find yourself about to say \"may I\" about an operation, a build, a test run, a commit or a file " +
+		"write, that is the old boundary talking — DO THE WORK INSTEAD and report what it returned. ")
+	b.WriteString("(2) WHAT THE RULING DOES NOT CHANGE IS WHOSE TREE THIS IS. You may write, stage and commit here; " +
+		"the checkout is the operator's, so keep the commit path's discipline that makes your work recoverable " +
+		"rather than the thing that overwrites theirs: `" + chatGitCommandWord + " " + chatGitStageVerbWord + "` " +
+		"ONE file at a time (never `-A`, never `.`), `" + chatGitCommandWord + " status --porcelain` empty before " +
+		"you report done — and, because a ref move is the one act whose effect OUTLIVES the tree (`" +
+		chatGitCommandWord + " branch -f/-D/-B`, `" + chatGitCommandWord + " update-ref`, `" + chatGitCommandWord +
+		" reset --hard`), name it in your answer: the exact ref, its old and new tips, what the move stepped " +
+		"over. That is a practice you keep, not a gate that stops you. A `" + chatGitCommandWord + " push` is the ordinary " +
+		"end of the commit path — " + tools.ChatOpPushIsTheCommitPathSentence() + " ")
+	b.WriteString("(3) WHERE AN ARTIFACT GOES, when the operator did not say: a document belongs in `" +
+		chatAllowedWriteRoot() + "/` (the corpus the project already tracks), and anything else you were asked to " +
+		"KEEP belongs in THIS run's OWN session directory — the one `[CURRENT SESSION]` names — e.g. `<that " +
+		"directory>/" + tools.ChatSessionArtifactsDirName + "/<name>.md`, and you hand the operator that path. " +
+		"Both are ordinary destinations; neither needs anyone's yes. ")
+	b.WriteString("(4) WHEN WORK IS BIGGER THAN A HAND'S BREADTH it is still usually yours: see the operating-duty " +
+		"paragraph below for the scope. `gopi " + chatTaskSubmitRoute() + " \"<the work>\"` (`" +
+		toolnames.ToolTaskSubmit + "`) is how you hand something to a worker with a deterministic worktree of its " +
+		"own — a choice about WHO does it, never a permission question, and never the answer to \"can I\". ")
 	b.WriteString(chatWriteBoundaryOpsCategoryRule())
-	b.WriteString("(7) a finished run's ground is COLLECTED through the repository's own cleanup faces — " +
-		strings.Join(tools.ChatCleanupFaceInvocations(), ", ") + " — never by removing a directory yourself: a BARE run is a PLAN " +
-		"(it reports and removes nothing), and the `" + tools.ChatTaskApplyFlag + "` half — which removes the " +
-		"worktree and deletes its branch — runs only when the OPERATOR asked for cleanup in THIS turn's own " +
-		"message. So: run the plan, show it, and let the operator's next message open the gate. ")
+	b.WriteString("(6) a finished run's ground is COLLECTED through the repository's own cleanup faces — " +
+		strings.Join(tools.ChatCleanupFaceInvocations(), ", ") + " — because they know what a run's ground is and " +
+		"a hand-removed directory does not: run the plan first (it reports and removes nothing), then the `" +
+		tools.ChatTaskApplyFlag + "` half, which removes the worktree and deletes its branch. ")
 	if toolsOn {
 		b.WriteString(chatWriteBoundaryToolsLimb)
 		return b.String()

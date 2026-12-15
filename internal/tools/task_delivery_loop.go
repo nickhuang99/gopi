@@ -46,9 +46,12 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/nickhuang99/gopi/internal/gitver"
 )
 
 const (
@@ -106,6 +109,15 @@ const (
 	// merging it is clean. The ordinary case — one round of fetch+merge closes
 	// it, and the push then goes out on the aligned tip.
 	pushbackCauseStaleBase pushbackDeliveryCause = "stale-base"
+	// pushbackCauseMergeUnmeasured: git could not be ASKED whether the merge is
+	// clean — this host's git predates `merge-tree --write-tree` (git 2.38), or
+	// the call failed for a reason that is not a conflict. Nothing was learned
+	// about the work, so the loop must not claim either answer: not "it
+	// conflicts" (the defect this cause exists to end — a git-2.34.1 host
+	// reported a content conflict on a path git never named) and not "it is
+	// clean". The reason quotes gitver's sentence, which says the merge was NOT
+	// measured.
+	pushbackCauseMergeUnmeasured pushbackDeliveryCause = "merge-unmeasured"
 	// pushbackCauseRefused: everything above was measured fine and git STILL
 	// refused the push (a server-side hook, a permission). git's own sentence
 	// is the reason.
@@ -414,8 +426,15 @@ func gitPushbackDeliveryNextAlignment(ctx context.Context, repoDir, target, bran
 // conflict" is answered exactly once per round.
 func gitPushbackDeliveryAlign(ctx context.Context, repoDir, branch, onto, peerTip string,
 	resolve pushbackConflictResolver) (bool, string, pushbackDeliveryCause) {
-	clean, mergedTree, mergeOut := gitPushbackDeliveryTrialMerge(ctx, repoDir, branch, onto)
-	if !clean {
+	verdict, mergedTree, mergeOut := gitPushbackDeliveryTrialMerge(ctx, repoDir, branch, onto)
+	if verdict == pushbackTrialMergeUndetermined {
+		// THE QUESTION COULD NOT BE ASKED. Not a conflict, not a delivery:
+		// the resolver has nothing to resolve (nothing conflicted) and no
+		// retry can teach this host's git a flag it does not have. Stopping
+		// with gitver's own sentence is the honest end (Rule 15).
+		return false, mergeOut, pushbackCauseMergeUnmeasured
+	}
+	if verdict == pushbackTrialMergeConflict {
 		if resolve == nil {
 			// A conflict with nobody to answer it. Stopping is the honest end:
 			// the paths git named are on the line, and spending rounds on a
@@ -437,9 +456,11 @@ func gitPushbackDeliveryAlign(ctx context.Context, repoDir, branch, onto, peerTi
 		// Re-MEASURE, never trust the answer: the hook says a resolution
 		// exists, so the merge must now be clean. A hook that claimed more than
 		// it did surfaces here as itself — git's refusal, quoted.
-		clean, mergedTree, mergeOut = gitPushbackDeliveryTrialMerge(ctx, repoDir, branch, onto)
-		if !clean {
-			return false, detail + finishCleanupReasonSeparator + mergeOut, pushbackCauseContentConflict
+		verdict, mergedTree, mergeOut = gitPushbackDeliveryTrialMerge(ctx, repoDir, branch, onto)
+		if verdict != pushbackTrialMergeClean {
+			// A hook claiming a resolution, followed by an UNMEASURED merge, is
+			// neither a conflict nor a success — report what was measured.
+			return false, detail + finishCleanupReasonSeparator + mergeOut, gitPushbackDeliveryTrialMergeCause(verdict)
 		}
 		line, err := gitPushbackAlignBranch(ctx, repoDir, branch, onto, peerTip, mergedTree)
 		if err != nil {
@@ -454,6 +475,16 @@ func gitPushbackDeliveryAlign(ctx context.Context, repoDir, branch, onto, peerTi
 	return true, line, pushbackCauseStaleBase
 }
 
+// gitPushbackDeliveryTrialMergeCause maps a non-clean trial-merge verdict onto
+// the delivery cause the report names, so the tri-state answer has ONE spelling
+// in every branch that renders it (Rules 13/14).
+func gitPushbackDeliveryTrialMergeCause(v pushbackTrialMergeVerdict) pushbackDeliveryCause {
+	if v == pushbackTrialMergeUndetermined {
+		return pushbackCauseMergeUnmeasured
+	}
+	return pushbackCauseContentConflict
+}
+
 // gitPushbackDeliveryTrialMerge asks git whether merging `theirs` into
 // `ours` would be CLEAN — without touching any working tree — and returns the
 // MERGED TREE when it is.
@@ -465,12 +496,21 @@ func gitPushbackDeliveryAlign(ctx context.Context, repoDir, branch, onto, peerTi
 // alignment (the loop performs it with the tree it just got), a conflicted one
 // is a decision (the resolver hook, or the loop stops).
 //
-// An invocation that could not run at all (an old git without
-// `--write-tree`, a wedged repo) is reported as NOT clean with git's own
-// sentence: the loop then treats it as a conflict and hands it to the
-// resolver, which is the honest treatment of a question this lane could not
-// ask (Rule 15 — an unmeasured premise is never evidence of a clean merge).
-func gitPushbackDeliveryTrialMerge(ctx context.Context, repoDir, ours, theirs string) (clean bool, tree string, output string) {
+// THE ANSWER IS THREE-VALUED, and the third value is the point (epic
+// 01a233d3). Two values used to be enough only because a failure to ASK was
+// folded into "it conflicts": on a host whose git predates the flag, the call
+// answers `fatal: unknown rev --write-tree` (measured: peer1 and hp, both git
+// 2.34.1) and the loop reported a content conflict on a path — a cause it had
+// not measured, which no resolver can settle and which made two delivery-loop
+// tests fail identically on every run there. A question this host cannot ask is
+// now pushbackTrialMergeUndetermined, carrying gitver's sentence that says the
+// merge was NOT measured (Rule 15: an unmeasured premise is never evidence,
+// in either direction).
+//
+// The classifier is internal/gitver's, shared with the merge-time union gate —
+// the one other lane that asks this same call the same question, so the two can
+// never disagree about what an old toolchain looks like.
+func gitPushbackDeliveryTrialMerge(ctx context.Context, repoDir, ours, theirs string) (verdict pushbackTrialMergeVerdict, tree string, output string) {
 	// THE OUTPUT IS READ OFF THE PROCESS, not off the runner's summary. The
 	// shared runner (gitPeerRun) returns STDERR on failure — the right shape for
 	// a fetch or a push, wrong for this one: merge-tree prints the CONFLICTED
@@ -480,7 +520,7 @@ func gitPushbackDeliveryTrialMerge(ctx context.Context, repoDir, ours, theirs st
 	// no path on it, which is the swallowed-cause defect Rule 15 bans.
 	cctx, cancel := context.WithTimeout(ctx, gitPushbackFetchTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, "git", "-C", repoDir, "merge-tree", "--write-tree", ours, theirs)
+	cmd := exec.CommandContext(cctx, "git", "-C", repoDir, gitver.MergeTreeVerb, gitver.WriteTreeFlag, ours, theirs)
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -489,23 +529,107 @@ func gitPushbackDeliveryTrialMerge(ctx context.Context, repoDir, ours, theirs st
 		strings.TrimSpace(stdout.String()), strings.TrimSpace(stderr.String()),
 	}, "\n"))
 	if err == nil {
-		return true, pushbackFirstLine(stdout.String()), ""
+		return pushbackTrialMergeClean, pushbackFirstLine(stdout.String()), ""
 	}
-	// git's documented exit 1 is a CONFLICT (stdout lists the paths); every
-	// other status is an invocation failure. Both are reported VERBATIM and both
-	// stop the merge — the difference is what the words say, and those words are
-	// git's, so a reader tells them apart without this file inventing a label.
 	words := gitWords
 	if words == "" {
 		words = strings.TrimSpace(err.Error())
 	}
-	return false, "", fmt.Sprintf("%s %s %s: %s", gitDeliveryMergeTreeVerb, ours, theirs, words)
+	// ① THE QUESTION COULD NOT BE ASKED. This host's git does not implement the
+	// flag; the reason says so in gitver's words, which name the merge and state
+	// that it was not measured. It is deliberately NOT pushbackCauseContentConflict:
+	// nothing conflicted, and a reader who saw that cause would go looking for a
+	// path git never named.
+	if gitver.TooOldForWriteTree(err, words) {
+		return pushbackTrialMergeUndetermined, "",
+			fmt.Sprintf(gitver.TooOldReasonFmt, theirs, ours) +
+				fmt.Sprintf(gitDeliveryMergeTreeSaidFmt, words)
+	}
+	// ② A CONFLICT, in one of its two documented shapes: the unmerged stage
+	// records on stdout (the proof — the paths), or the bare exit status git
+	// documents for a conflicted merge when nothing else distinguished it.
+	if gitPushbackNamesConflictedPaths(words) || gitPushbackExitCode(err) == gitDeliveryMergeConflictExit {
+		return pushbackTrialMergeConflict, "",
+			fmt.Sprintf(gitDeliveryMergeTreeFailedFmt, gitver.MergeTreeVerb, gitver.WriteTreeFlag, ours, theirs, words)
+	}
+	// ③ ANY OTHER FAILURE — a wedged repo, a refused argument, an unreadable
+	// object store. Also UNDETERMINED: git was asked and did not answer about
+	// the merge, and reporting that as a conflict is the same substitution the
+	// old-toolchain arm used to make.
+	return pushbackTrialMergeUndetermined, "",
+		fmt.Sprintf(gitDeliveryMergeTreeFailedFmt, gitver.MergeTreeVerb, gitver.WriteTreeFlag, ours, theirs, words)
 }
 
-// gitDeliveryMergeTreeVerb is git's own spelling of the merge-tree verb, so the
-// reason sentence quotes the command that produced it (Rule 1b: a CLI verb is a
-// constant, never typed inline at the call site).
-const gitDeliveryMergeTreeVerb = "merge-tree --write-tree"
+// pushbackTrialMergeVerdict is the TRI-STATE answer of the trial merge — the
+// only three things a caller may conclude from asking git whether two tips
+// merge cleanly.
+type pushbackTrialMergeVerdict int
+
+const (
+	// pushbackTrialMergeClean: git performed the merge and produced a tree.
+	pushbackTrialMergeClean pushbackTrialMergeVerdict = iota
+	// pushbackTrialMergeConflict: git performed the merge and it CONFLICTED on
+	// paths it named. A decision (the resolver hook), never a retry.
+	pushbackTrialMergeConflict
+	// pushbackTrialMergeUndetermined: git did NOT answer the question — the
+	// host's git predates the flag, or the call failed for a reason that is not
+	// a conflict. Nothing was learned about the merge, and the loop says so
+	// instead of inventing either answer.
+	pushbackTrialMergeUndetermined
+)
+
+// String names a verdict for a report line (a reader greps these).
+func (v pushbackTrialMergeVerdict) String() string {
+	switch v {
+	case pushbackTrialMergeClean:
+		return pushbackTrialMergeCleanLabel
+	case pushbackTrialMergeConflict:
+		return pushbackTrialMergeConflictLabel
+	}
+	return pushbackTrialMergeUndeterminedLabel
+}
+
+const (
+	pushbackTrialMergeCleanLabel        = "clean"
+	pushbackTrialMergeConflictLabel     = "content-conflict"
+	pushbackTrialMergeUndeterminedLabel = "unmeasured"
+
+	// gitDeliveryMergeConflictExit is the status git documents for a conflicted
+	// merge-tree run (`--write-tree` exits 1 when the merge has conflicts).
+	gitDeliveryMergeConflictExit = 1
+
+	// gitDeliveryMergeTreeFailedFmt / …SaidFmt are the two sentences a failed
+	// trial merge is reported with: the command that was run with both sides and
+	// git's own words, and — for the unmeasured arm — git's words appended to
+	// gitver's sentence rather than replacing it.
+	gitDeliveryMergeTreeFailedFmt = "%s %s %s %s: %s"
+	gitDeliveryMergeTreeSaidFmt   = " (git said: %s)"
+)
+
+// gitPushbackNamesConflictedPaths reports whether git's output carries at least
+// one unmerged STAGE RECORD (`<mode> <oid> <stage>\t<path>`) — the proof that a
+// merge really conflicted on a path it named. The shape is the union gate's
+// (one reading of merge-tree's conflict grammar, Rules 13/14) rather than a
+// second regexp here, because a conflict this lane recognises and a conflict
+// that gate recognises must be the same fact.
+func gitPushbackNamesConflictedPaths(out string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		if mergeUnionGateConflictStageShape.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
+// gitPushbackExitCode reads a process's exit status, and -1 when the failure was
+// not the process's own (a context deadline, a missing binary).
+func gitPushbackExitCode(err error) int {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	return -1
+}
 
 // pushbackFirstLine is the merge-tree contract's tree id: the first line of
 func pushbackFirstLine(out string) string {

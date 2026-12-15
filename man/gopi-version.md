@@ -14,10 +14,15 @@ gopi-version - print the version compiled into this binary
 
 ```
 gopi version
-      Print this binary's version — the internal version constant compiled
-      INTO the artifact (internal/version.DefaultVersion) — followed by the
-      build metadata Go embeds in the binary itself: the VCS revision it was
-      built from, the commit time, the toolchain and the target platform.
+      Print this binary's version — the identity compiled or stamped INTO the
+      artifact — followed by the build metadata Go embeds in the binary
+      itself: the VCS revision it was built from, the commit time, the
+      toolchain and the target platform. `make build` stamps it from the
+      tree it builds (git describe --tags --always --dirty, verbatim), so a
+      self-built binary names the checkout it came from instead of falling
+      back to internal/version.DefaultVersion; a build with no stamp at all —
+      a tarball extract, or a plain `go build` typed by hand — reports that
+      compile-time default, which only a hand-kept bump moves.
       Nothing here is read from the directory you are standing in: gopi runs
       in other people's repositories, so its identity travels with the
       binary, and this command needs no git, no filesystem and no network.

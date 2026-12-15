@@ -536,6 +536,14 @@ func FromSettingsFile(path string) (*Config, error) {
 	cfg.AudioEngineParam = params
 	cfg.AudioEngineParamUnknown = raw
 	cfg.audioEngineParamUnknown = unknown
+	// The operator's command policy gets the same treatment, and it is the one
+	// block where silence is unacceptable in the OTHER direction: a typo'd
+	// sub-key would leave every guard exactly as strict as before while the
+	// operator believes their allow list is in force (Rule 15). A malformed or
+	// misspelled block therefore REFUSES the document, naming the key.
+	if _, gerr := DecodeCommandGuardPolicy(raw); gerr != nil {
+		return nil, fmt.Errorf("config: %s: %w", path, gerr)
+	}
 	// The pre-rename top-level keys fold into the blocks they became. LAST, so
 	// the fold sits below every other rung in the precedence (Rule 2) and the
 	// new spelling is authoritative wherever both are present.
@@ -645,8 +653,8 @@ type envKey struct {
 // (Rule 2); this table only *documents* and *binds* it.
 var EnvVars = []envKey{
 	// DeepSeek / Anthropic-compatible endpoint
-	{"ANTHROPIC_AUTH_TOKEN", "api_key", "api-key", "DeepSeek API key (Claude-compatible endpoint)"},
-	{"DEEPSEEK_API_KEY", "api_key", "api-key", "Fallback API key when ANTHROPIC_AUTH_TOKEN unset"},
+	{APIKeyEnv, "api_key", "api-key", "DeepSeek API key (Claude-compatible endpoint)"},
+	{APIKeyFallbackEnv, "api_key", "api-key", "Fallback API key when ANTHROPIC_AUTH_TOKEN unset"},
 	{"ANTHROPIC_BASE_URL", "base_url", "base-url", "API base URL (default https://api.deepseek.com)"},
 	{"DEEPSEEK_BASE_URL", "base_url", "base-url", "Fallback base URL when ANTHROPIC_BASE_URL unset"},
 	{"ANTHROPIC_MODEL", "model", "model", "Model name (default deepseek-v4-pro)"},
@@ -796,7 +804,7 @@ var EnvVars = []envKey{
 	{"GOPI_HIDE_THINKING", "hide_thinking", "hide-thinking", "Set to 1 to hide live reasoning display"},
 	{"GOPI_KEEP_THINKING", "keep_thinking", "keep-thinking", "Set to 1 to replay reasoning in assistant history (A/B control; default strips it)"},
 	{"GOPI_MAX_TOKENS", "max_tokens", "max-tokens", "Per-response output cap (default 16384)"},
-	{"GOPI_CONTEXT_WINDOW", "context_window", "context-window", "Context window (default 200000)"},
+	{"GOPI_CONTEXT_WINDOW", "context_window", "context-window", "Context window (default 400000; the compaction trigger is 0.75 of it, i.e. 300000)"},
 	// THE SEND-TIME CEILING (internal/agent/request_tokens_cap.go). No settings
 	// key and no CLI flag on purpose: it is a SEND decision (a request counted
 	// above it is never sent), and the reader is ONE function (requestTokensCap),
@@ -805,7 +813,7 @@ var EnvVars = []envKey{
 	// gate (internal/standards/config_anchor_gate.go) reported the document
 	// tabulating a name `gopi --help-env` did not carry — a documented knob is a
 	// promise, and an operator grepping the env table for it found nothing.
-	{"GOPI_REQUEST_TOKEN_CAP", "", "", "Send-time prompt-token ceiling: a request counted above it is NOT sent (default 200000; a non-positive value is IGNORED, never read as 'no ceiling')"},
+	{"GOPI_REQUEST_TOKEN_CAP", "", "", "Send-time prompt-token ceiling: a request counted above it is NOT sent (default: follows the context window, so 400000 unless you set it; a non-positive value is IGNORED, never read as 'no ceiling')"},
 
 	// Runtime
 	{"GOPI_TIMEOUT_SEC", "timeout", "timeout", "Overall agent timeout in seconds (0 = unlimited)"},
@@ -828,7 +836,11 @@ var EnvVars = []envKey{
 	{"GOPI_TOOL_TIMEOUT_SEC", "tool_timeout_sec", "tool-timeout", "read/write/edit timeout (seconds, default 30)"},
 	{"GOPI_BASH_TIMEOUT_SEC", "bash_timeout_sec", "bash-timeout", "bash absolute timeout (seconds, default 120)"},
 	{"GOPI_BASH_IDLE_SEC", "bash_idle_sec", "bash-idle", "bash no-output timeout (seconds, default 120)"},
+	{JobTermGraceEnv, JobTermGraceSettingsKey, JobTermGraceFlagName, "Seconds a BACKGROUND JOB's process tree gets after the gopi process that started it is gone: the job's wrapper notices the launcher's death, sends SIGTERM to the job's session and its marked descendants, waits this long, then SIGKILLs what is left (default 10; 0 = SIGKILL with no grace). This is the edge of a job's life — a job outlives the bash TOOL CALL that started it (that is what a job is for) and does NOT outlive the gopi process"},
+	{JobSweepEnv, JobSweepSettingsKey, JobSweepFlagName, "How often that wrapper polls the launcher's /proc entry, in seconds (default 1). It is one read of a file per interval and the ONLY latency between the launcher dying and the job tree being taken down"},
 	{"GOPI_ALLOW_DANGEROUS", "allow_dangerous", "allow-dangerous", "Set to 1 to allow dangerous commands"},
+	{CommandGuardAllowEnv, "command_guard", "", "The bash tool's allow list of CLAUSE PREFIXES (comma-separated, e.g. \"git config --get\"): a command whose EVERY clause starts with a listed prefix skips the guard chain, announced on stderr. `deny` wins outright. The narrower instrument GOPI_ALLOW_DANGEROUS lacks: that one opens every guard at once"},
+	{CommandGuardDenyEnv, "command_guard", "", "The bash tool's deny list of clause prefixes: a command with ANY clause starting with a listed prefix is judged by the guard chain however the allow list is spelled. It needs no precedence rule because it always wins"},
 	{WebSearchScriptsDirEnvName, "websearch_scripts_dir", "websearch-scripts-dir", "Web search scripts directory"},
 	{"GOPI_MEMORY_DB", "memory_db", "db", "Knowledge base path (default ~/.gopi/memory.db). Ranked chain: the ledger flag of the verb that owns one (`gopi memory search … --db X`) > this env var > GOPI_HIPPO_DB > settings.json memory_db > the default; a LEADING `--db` is a RUN flag, not this knob"},
 	{TmpDirEnvName, TmpDirSettingsKey, TmpDirFlagName, "Temp workspace for gopi and EVERY child it spawns (default <home>/workspace/_tmp). A caller-exported TMPDIR is honoured as the ambient override; an unusable value fails loudly naming path + reason"},
@@ -886,7 +898,7 @@ var EnvVars = []envKey{
 	// (cmd/agent/task_pull_retired.go, cmd/agent/memory_sync_every_retired.go)
 	// NAMES back at an operator still setting them — and neither is given a
 	// settings key it never had.)
-	{MemorySyncOnStoreEnv, MemorySyncOnStoreSettingsKey, "", "RETIRED 2026-10-27: the store-triggered memory-asset sync was DELETED, so a successful memory_store writes this node's /home/user/.gopi/memory.db and reaches no peer. The values push | pull | off are all still ACCEPTED and all now mean off (only a malformed value is an error, never a silent fallback), and an operator still setting push or pull is told on the start path. Cross-node propagation is a manual ONE-WAY COPY: gopi memory backup ships this ledger to a declared memory_peers peer and imports nothing from it, so the two knowledge bases stay divergent"},
+	{MemorySyncOnStoreEnv, MemorySyncOnStoreSettingsKey, "", "RETIRED 2026-10-27: the store-triggered memory-asset sync was DELETED, so a successful memory_store writes this node's ~/.gopi/memory.db and reaches no peer. The values push | pull | off are all still ACCEPTED and all now mean off (only a malformed value is an error, never a silent fallback), and an operator still setting push or pull is told on the start path. Cross-node propagation is a manual ONE-WAY COPY: gopi memory backup ships this ledger to a declared memory_peers peer and imports nothing from it, so the two knowledge bases stay divergent"},
 
 	// Harness nudge / dead-end trim tuning (loop.go; env-overridable for
 	// tests, constants are the defaults — Rule 2).
@@ -908,13 +920,14 @@ var EnvVars = []envKey{
 	{"GOPI_SYNC_PEERS", "sync_peers", "", "Comma-separated TASK-LEDGER peer whitelist (ssh aliases; overrides settings.json sync_peers). Empty = single-node task mode"},
 	{"GOPI_MEMORY_PEERS", "memory_peers", "", "Comma-separated KNOWLEDGE-ASSET peer whitelist (ssh aliases `gopi memory backup --peer` will ship a ledger copy to; overrides settings.json memory_peers). Decoupled from sync_peers so the knowledge channel survives single-node task mode"},
 	{MemorySyncTimeoutEnv, "", "", "The bound of ONE cross-node asset-sync ssh leg, in seconds (default 900). BOTH faces are live again since 2026-11-06: `gopi memory sync --timeout N` publishes into it and the flag wins, so an exported value is the fallback. One reader: assetSyncSSHBound (internal/tools/memory_sync_assets.go). The peer applies every row before answering, so the bound must exceed its apply time (measured 2026-09-26: 5209 rows / 47.5 s)"},
+	{MemorySyncMaxRowsEnv, MemorySyncMaxRowsSettingsKey, "", "How many knowledge rows ONE memory-asset sync session may put on the WIRE (the outbound patch), so a corpus larger than one ssh bound converges by repeating sessions instead of dying at the bound (default 4000, `MemorySyncMaxRowsDefault`; measured 2026-12-09: a healthy leg shipped 15744 of 28842 rows before the 900s bound killed it). N must be >= 1 — there is NO unbounded spelling: an unbounded session IS the measured failure, so 0 is refused rather than read as \"off\" (Rule 15). The `gopi memory sync --max-rows N` flag publishes into this variable (the --timeout shape), so an absent flag leaves an operator's own env/settings value in force. One reader: ResolveMemorySyncMaxRows (internal/config/memory_sync_max_rows.go)"},
 	{"GOPI_SYNC_NODE", "", "", "Node identity override for sync self-tagging (same-host two-node simulations; default hostname)"},
 	{"GOPI_ADOPTION_INTERVAL", "", "", "Serve-tick adoption sweep interval in seconds (default 900; 0/negative = disabled)"},
 	{"GOPI_WORKER_MAX_ROUNDS", "", "", "Worker loop round cap (0 = unlimited, drain-then-exit)"},
 	{"GOPI_WORKER_IDLE_EXITS", "", "", "Worker self-exit after N consecutive empty-queue rounds (default 3; 0 = wait forever)"},
 	{"GOPI_TASK_NOTIFY_WEBHOOK", "notify.webhook", "", "Task-notify webhook URL (HTTP POST on task transitions; settings key notify.webhook)"},
 	{"GOPI_TASK_NOTIFY_CMD", "notify.cmd", "", "Task-notify shell command (run on task transitions; settings key notify.cmd)"},
-	{"GOPI_TASK_NOTIFY_EVENTS", "notify.events", "", "Task-notify event set (default claimed,in_progress,completed,failed,superseded; \"all\" = every status; settings key notify.events)"},
+	{"GOPI_TASK_NOTIFY_EVENTS", "notify.events", "", "Task-notify event set (default = every synthetic alarm + cancelled,completed,failed,superseded; \"all\" = every status; settings key notify.events)"},
 	{"GOPI_TASK_NOTIFY_PATTERN", "notify.pattern", "", "Task-notify event filter (e.g. task id / tag pattern; settings key notify.pattern)"},
 	{"GOPI_TASK_NOTIFY_ASYNC", "notify.async", "", "Task-notify delivery mode: async fire-and-forget vs blocking (Set to 1; settings key notify.async)"},
 	{TaskStallSecEnv, TaskStallSecSettingsKey, "", "Stale-REPORT grace in seconds: an in_progress row whose heartbeat is older than this is reported as stale to the notify sink (default 1800 = 30min; 0 disables detection). It reports only — gopi no longer disposes stale rows (devdoc/zombie-sweep-removed.md)"},

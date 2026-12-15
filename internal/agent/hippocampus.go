@@ -937,7 +937,11 @@ func (a *Agent) hippocampusTaskContext() string {
 		}
 	}
 	if a.TaskState != nil {
-		if list := a.TaskState.format(); list != "" {
+		// formatTracked, not format: a retrieval seed is not the model asking
+		// for the list, so an empty state here must render NOTHING rather than
+		// advance the empty-state counter (which would escalate the notice for a
+		// run that never called task(action=view)).
+		if list := a.TaskState.formatTracked(); list != "" {
 			sb.WriteString("\n")
 			sb.WriteString(list)
 		}

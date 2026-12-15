@@ -59,6 +59,14 @@ const FlagValueSep = "="
 // the table below does.
 const GitDirOption = "--git-dir"
 
+// WorkTreeOption is git's global option naming the WORKING TREE — the companion
+// of GitDirOption. Named (Rule 13) for the same measured reason: a reader that
+// RESOLVES it (the clone-ground ref guard, asking "which directory does this
+// command act on?") and the table below that says it consumes an operand must
+// agree on one spelling, or one of them answers about a directory the other never
+// saw.
+const WorkTreeOption = "--work-tree"
+
 // OptionsWithOperand are git's own GLOBAL options that consume the FOLLOWING word
 // as their operand, so the word after one of them is NOT git's subcommand.
 //
@@ -74,7 +82,7 @@ var OptionsWithOperand = map[string]bool{
 	DashCDirOption: true,
 	"-c":           true,
 	GitDirOption:   true,
-	"--work-tree":  true,
+	WorkTreeOption: true,
 	"--namespace":  true,
 }
 

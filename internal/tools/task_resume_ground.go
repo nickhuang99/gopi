@@ -56,7 +56,7 @@ import (
 // ground to resume" are DIFFERENT facts, and the pre-fix code rendered the
 // first as the second (measured 2026-09-27: branch fix/pushback-rule31-evidence
 // was live in /home/user/workspace/gopi-evi-pushback, a registered linked
-// worktree of /home/user/work/GoPi, and the verb said "no ground to resume").
+// worktree of /home/user/work/gopi, and the verb said "no ground to resume").
 //
 // A row-less ground is reported as EXISTS-but-unresumable, never as absent: the
 // resume checkpoint lives in the row's own run directory, so a ground the
@@ -127,6 +127,22 @@ const (
 	TaskResumeGroundBranchFlag   = "--branch"
 	TaskResumeGroundWorktreeFlag = "--worktree"
 )
+
+// taskResumeGroundBranchGoneFmt is the branch axis's DEAD-END sentence, kept
+// (Rule 1b) because a row whose recorded axis is a BRANCH names no directory at
+// all — "records worktree (none)" would read as a claim about a path nobody
+// recorded.
+const taskResumeGroundBranchGoneFmt = "resume: row %s records branch %s, but no repository registers a LIVE " +
+	"worktree on it (repo %s) — the ground is gone; this mode never creates one"
+
+// resumeGroundBranchModelUnregistered is the MODEL field's spelling for the
+// branch axis: no directory was read, so there is no devworkspace model to
+// report — and a blank would read as "we did not look" (Rule 15).
+const resumeGroundBranchModelUnregistered = "unregistered-branch"
+
+// resumeGroundBranchDetailFmt is the DETAIL field's spelling for the same arm:
+// what was asked (which branch, in which repository) and what came back.
+const resumeGroundBranchDetailFmt = "no repository registers a live worktree on branch %s (repo %s)"
 
 // TaskResumeGround is the answer of one `--resume` resolution: the EXISTING
 // ground, the branch it is checked out on, the repo that registered it, and the
@@ -400,7 +416,7 @@ func TaskResumeGroundForTask(taskID string) (TaskResumeGround, error) {
 			// line renders. Two readers, one judge: they cannot disagree again.
 			state := devworkspace.ResolveGroundState(worktree)
 			if !state.Alive {
-				return out, TaskResumeGroundGoneRefusal(taskID, worktree, branch, repo,
+				return out, taskResumeGroundGoneOrResumableRefusal(taskID, worktree, branch, repo,
 					string(state.Model), state.Detail)
 			}
 			dir = state.Dir
@@ -414,9 +430,13 @@ func TaskResumeGroundForTask(taskID string) (TaskResumeGround, error) {
 		var ok bool
 		dir, ok = taskGroundResolveList(repo, branch)
 		if !ok {
-			return out, fmt.Errorf("resume: row %s records branch %s, but no repository registers a LIVE "+
-				"worktree on it (repo %s) — the ground is gone; this mode never creates one",
-				taskID, branch, taskResumeGroundRepoText(repo))
+			// THE SAME DEAD-END REPAIR AS THE RECORDED-PATH ARM (one question, one
+			// answer): a row whose BRANCH is what names its ground, and whose
+			// ground is not registered anywhere, is either lost work or work a
+			// checkpoint still holds — and only the checkpoint answers that.
+			return out, taskResumeGroundGoneOrResumableRefusal(taskID, taskResumeGroundAxisText(worktree),
+				branch, repo, resumeGroundBranchModelUnregistered,
+				fmt.Sprintf(resumeGroundBranchDetailFmt, branch, taskResumeGroundRepoText(repo)))
 		}
 		if main != "" && SameDir(main, dir) {
 			return out, fmt.Errorf(taskResumeGroundMainCheckoutRefusalFmt,
@@ -438,6 +458,30 @@ func TaskResumeGroundForTask(taskID string) (TaskResumeGround, error) {
 			taskResumeGroundAxisText(worktree), taskResumeGroundAxisText(branch),
 			taskResumeGroundRepoText(repo)),
 	}, nil
+}
+
+// taskResumeGroundGoneOrResumableRefusal is the ONE place "the ground is gone"
+// is decided into its two consequential answers (Rule 14: two callers — the
+// recorded-path arm and the branch arm — ask one question and must not answer it
+// differently):
+//
+//	no checkpoint survives  → ground-gone            (a decision for the operator)
+//	a checkpoint survives   → ground-gone-resumable  (a ROUTE: the session face
+//	                                                  continues the work; this
+//	                                                  face cannot, and says so)
+//
+// WHERE THE VERDICT COMES FROM. It is NOT re-derived here: it is
+// TaskRowResumeState / TaskRowResumeCheckpointPath, the SAME classifier
+// `gopi task status` and the ledger's rendered advice read. Measured need for
+// that (this epic): an operator saw resumable=yes from one surface and a hard
+// dead end from the other, and the only door left was `task update --status
+// completed --force` — i.e. declaring that nobody owes work a checkpoint holds.
+// One predicate, two readers, one answer.
+func taskResumeGroundGoneOrResumableRefusal(taskID, path, branch, repo, model, detail string) *TaskResumeGroundRefusal {
+	if checkpoint := TaskRowResumeCheckpointPath(taskID); checkpoint != "" {
+		return TaskResumeGroundGoneResumableRefusal(taskID, path, branch, repo, model, detail, checkpoint)
+	}
+	return TaskResumeGroundGoneRefusal(taskID, path, branch, repo, model, detail)
 }
 
 // taskResumeGroundRegisteredDir answers "which directory does this row's

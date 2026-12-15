@@ -356,6 +356,8 @@ func ApplyEnv(cfg *Config, fromFlags bool) {
 	setInt("GOPI_TOOL_TIMEOUT_SEC", cfg.ToolTimeoutSec)
 	setInt("GOPI_BASH_TIMEOUT_SEC", cfg.BashTimeoutSec)
 	setInt("GOPI_BASH_IDLE_SEC", cfg.BashIdleSec)
+	setInt(JobTermGraceEnv, cfg.JobTermGraceSec)
+	setInt(JobSweepEnv, cfg.JobSweepSec)
 	setBool("GOPI_ALLOW_DANGEROUS", cfg.AllowDangerous)
 	setStr(WebSearchScriptsDirEnvName, cfg.WebSearchScripts)
 	setStr("GOPI_MEMORY_DB", cfg.MemoryDB)

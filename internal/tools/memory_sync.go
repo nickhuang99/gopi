@@ -203,6 +203,21 @@ type SyncExportOptions struct {
 	// have dropped 72 of 94 genuinely-missing rows. An identity the peer does
 	// not hold cannot be filtered out, so this form cannot lose work.
 	ExcludeIdentities *AssetIdentitySet
+	// MaxRows caps how many rows this export may PUT ON THE WIRE — the
+	// per-session row cap (config.ResolveMemorySyncMaxRows). 0 = no cap, the
+	// pre-existing behaviour every caller but the asset session keeps.
+	//
+	// WHY THE EXPORT IS THE RIGHT PLACE. The cap has to bound the OUTBOUND
+	// patch, because that one number bounds BOTH costs the ssh bound competes
+	// with: the bytes on the wire and the peer's apply work. Capping the
+	// import, or stopping the peer mid-apply, would bound the work but ship
+	// the whole payload anyway.
+	//
+	// Selection is deterministic (the query is ORDER BY id) and the rows are
+	// unique-only, so the rows a capped run leaves behind are exactly the rows
+	// the NEXT run exports — that is what makes a big corpus converge by
+	// repeating the command instead of restarting.
+	MaxRows int
 }
 
 // SyncExportStats reports what the export produced.
@@ -211,6 +226,14 @@ type SyncExportStats struct {
 	Scanned      int
 	SkippedTag   int
 	SkippedSince int
+	// Capped / Remaining are the per-session row cap's own report: the export
+	// stopped because MaxRows was reached, and how many rows that WOULD have
+	// travelled are left behind. A capped run that did not say so would look
+	// like a converged one (Rule 15) — the CLI turns these two numbers into the
+	// "stopped early, run again" line, and its continue command is what makes
+	// the remainder reachable instead of merely reported.
+	Capped    bool
+	Remaining int
 	// SkippedIdentical = rows the peer's identity digest already covers —
 	// the increment's visible effect. 0 on a full export.
 	SkippedIdentical int
@@ -312,11 +335,33 @@ func SyncExport(opts SyncExportOptions) (*SyncPatch, *SyncExportStats, error) {
 			stats.SkippedIdentical++
 			continue
 		}
+		// The per-session row cap. It is applied LAST, on the rows that would
+		// actually travel — so a capped run still ships the increment rather
+		// than spending its whole budget on rows the peer already holds.
+		//
+		// The cap bounds the WIRE: the rows past it are left for the next
+		// invocation. `remaining` is counted HERE, at the decision itself,
+		// rather than derived by arithmetic on Scanned after the loop.
+		//
+		// Both give the SAME number on the measured corpus (sager → hp,
+		// 2026-12-09: 4159 either way) — this is not a defect being fixed, and
+		// an earlier version of this comment claimed one, which was wrong. The
+		// counter is kept because it is the shape that keeps agreeing: a filter
+		// added to this loop later cannot silently start having its skips
+		// counted as "still to ship", so the number an operator uses to decide
+		// "is another run worth it" stays a measurement instead of a formula
+		// that has to be edited together with every new `continue`.
+		if opts.MaxRows > 0 && len(patch.Rows) >= opts.MaxRows {
+			stats.Capped = true
+			stats.Remaining++
+			continue
+		}
 		patch.Rows = append(patch.Rows, r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("memsync export: %w", err)
 	}
+
 	if patch.Rows == nil {
 		patch.Rows = []SyncRow{} // JSON: [] not null — empty export stays valid
 	}

@@ -12,7 +12,7 @@ package tools
 //	git update-ref refs/heads/master 1508e3821 2>/dev/null || true
 //
 // That worktree belongs to the SAME repository as the operator's main checkout
-// (`git rev-parse --git-common-dir` → /home/user/work/GoPi/.git), so the write
+// (`git rev-parse --git-common-dir` → /home/user/work/gopi/.git), so the write
 // landed on the MAIN CHECKOUT'S integration-branch ref — a full pull rolled
 // back, fast-forward `6f7acc1e1 → dfa56ff93` undone to `1508e3821`. No tree and
 // no index were written (`.git/logs/HEAD` mtime unchanged; the only mutation was
@@ -1023,8 +1023,364 @@ type refGuardClause struct {
 	// runDir is the directory commands in this clause run in — the session
 	// workdir, or the directory a preceding `cd` on the same line selected.
 	runDir string
+	// runDirUnreadable is TRUE when a `cd` carried into this clause names a
+	// directory the scan could NOT resolve to a literal path (`cd $S`,
+	// `cd "$(git rev-parse …)"`). runDir then still holds the last directory that
+	// COULD be resolved, because most readers of a clause (the shared-ref guard's
+	// probe, the chat guards) only ask "which directory is this", and abandoning
+	// the carry would make them judge the caller's cwd instead.
+	//
+	// A guard that asks the STRONGER question — "is the repository this command
+	// acts on the declared shared checkout?" — must NOT read the stale carry as
+	// an answer: that is exactly how `S=<shared>; cd $S && git …` passed every
+	// one of them (measured 2026-11-27, PA row 993d0008's A/B: the literal
+	// spelling `cd <shared>` was refused, `cd $D` ran git for real). Those
+	// guards ask refGuardClauseDir instead.
+	runDirUnreadable bool
 	// words are the clause's words with the leading VAR=VAL prefix removed.
 	words []string
+	// vars are the shell's own scalar assignments this command line has made
+	// BEFORE this clause runs (`S=<dir>; cd $S`, `D=x git -C $D …`). It is what
+	// lets a guard answer "which directory does this run in?" for the spellings
+	// that name the directory indirectly — and, when the name is bound nowhere on
+	// the line, it is what tells the guard it CANNOT answer (see
+	// cloneGroundGitRepoDirResolved).
+	vars refGuardVarTable
+}
+
+// ── THE SHELL'S OWN NAMES ───────────────────────────────────────────────────
+//
+// A guard that judges "which directory does this command act on?" reads the
+// directory from three places: git's global selector (`-C`, `--git-dir`,
+// `--work-tree`), the `cd` earlier on the line, and the tool's workdir. Every one
+// of them carries a WORD, and a word can name a directory indirectly:
+//
+//	S=/home/user/work/github/gopi; cd $S && git commit -m x        (measured, 2026-11-27)
+//	git -C "$D" branch task/probe-b1
+//	git --git-dir=$D/.git update-ref refs/heads/x <sha>
+//
+// All three ran git for real in a declared shared checkout while three guards
+// said nothing, and the reason is structural rather than a missing spelling:
+// `absolutize` refuses a value carrying `$`, and the refusal was read as "there
+// is no directory to judge" instead of "the directory is UNKNOWN" — silence in
+// the permissive direction (PA row 993d0008's A/B: the literal `cd <shared>` was
+// refused, `cd $D` ran).
+//
+// The fix is two halves, and BOTH are needed:
+//
+//  ① recognise the names the command line itself BINDS — `S=<dir>; cd $S` is not
+//    an unknown directory at all, it is <dir>, and refusing it would be a guard
+//    that cannot read its own subject;
+//  ② when the name is bound nowhere on the line (`S` came from the environment,
+//    or the value is a command substitution), say the directory is UNKNOWN and
+//    let the guard that JUDGES a directory answer fail-closed. A guess is not an
+//    answer (Rule 15).
+
+// refGuardVarTable is the shell's own scalar assignments as the scan has bound
+// them: name → literal value, for the names whose value is a plain literal.
+type refGuardVarTable map[string]string
+
+// refGuardCloneVarTable snapshots a table into a clause. The scan is linear, so a
+// spread copy is enough; the point is that a clause's table never changes under a
+// later assignment on the same line.
+func refGuardCloneVarTable(vars refGuardVarTable) refGuardVarTable {
+	if len(vars) == 0 {
+		return nil
+	}
+	out := make(refGuardVarTable, len(vars))
+	for k, v := range vars {
+		out[k] = v
+	}
+	return out
+}
+
+// refGuardBindAssignment records ONE `NAME=value` word. A value that is itself
+// indirect (`D=$OTHER`, `D=$(git rev-parse …)`) BINDS NOTHING: the name is
+// dropped, so a later reader asks the table and is told "not bound here" rather
+// than being handed a stale or half-expanded value.
+func refGuardBindAssignment(vars refGuardVarTable, word string) {
+	name, value, found := strings.Cut(word, envAssignSep)
+	if !found || !refGuardShellName(name) {
+		return
+	}
+	value = refGuardTrimOuterQuotes(value)
+	if _, ok := refGuardExpandVars(vars, value); !ok {
+		delete(vars, name)
+		return
+	}
+	vars[name] = value
+}
+
+// refGuardShellName reports whether s is a shell variable NAME
+// (`^[A-Za-z_][A-Za-z0-9_]*$`).
+func refGuardShellName(s string) bool {
+	if s == "" || !envAssignPattern.MatchString(s+envAssignSep) {
+		return false
+	}
+	for _, r := range s {
+		if !(r == '_' || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+// refGuardExpandVars substitutes the names this table has bound, and reports
+// whether the result is a LITERAL — i.e. whether the scan can say what the word
+// names without running anything.
+//
+// It answers false for the three ways a word can escape static reading, and each
+// one is a different shell fact:
+//
+//   - a command substitution (`$( … )`, “ `…` “): the value exists only after
+//     running a command;
+//   - a name bound nowhere on this line (`$S` from the environment): the value is
+//     not in this command's text at all;
+//   - a `$` that is not a name at all (`$1`, `$@`, `${x:-y}`): positional and
+//     defaulting forms depend on state the scan does not have.
+func refGuardExpandVars(vars refGuardVarTable, word string) (string, bool) {
+	if !strings.Contains(word, refGuardDollarSign) {
+		return word, !strings.Contains(word, refGuardShellBacktick)
+	}
+	if strings.Contains(word, refGuardShellBacktick) || strings.Contains(word, refGuardShellSubstOpen) {
+		return word, false
+	}
+	var out strings.Builder
+	for i := 0; i < len(word); i++ {
+		c := word[i]
+		if c != refGuardDollarSign[0] {
+			out.WriteByte(c)
+			continue
+		}
+		name, width := refGuardShellNameAt(word[i+1:])
+		if name == "" {
+			return word, false
+		}
+		if name == refGuardSubstitutionVar {
+			// A collapsed substitution's value is UNKNOWN by construction, whatever
+			// the command line says — see refGuardSubstitutionVar.
+			return word, false
+		}
+		value, ok := vars[name]
+		if !ok {
+			return word, false
+		}
+		out.WriteString(value)
+		i += width
+	}
+	return out.String(), true
+}
+
+// refGuardShellNameAt reads the variable name beginning at the head of s, in
+// either of the shell's two spellings (`$NAME`, `${NAME}`), and answers the name
+// plus how many bytes the whole reference occupied.
+func refGuardShellNameAt(s string) (name string, width int) {
+	if strings.HasPrefix(s, "{") {
+		end := strings.IndexByte(s, '}')
+		if end < 0 {
+			return "", 0
+		}
+		name = s[1:end]
+		if !refGuardShellName(name) {
+			return "", 0
+		}
+		return name, end + 1
+	}
+	for width < len(s) {
+		r := s[width]
+		if !(r == '_' || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (width > 0 && r >= '0' && r <= '9')) {
+			break
+		}
+		width++
+	}
+	if width == 0 {
+		return "", 0
+	}
+	name = s[:width]
+	if !refGuardShellName(name) {
+		return "", 0
+	}
+	return name, width
+}
+
+// refGuardSubstitutionVar names the placeholder that stands for one command
+// substitution's VALUE in a word list this file has collapsed.
+//
+// The NAME (rather than a `$(`-shaped token) is deliberate: the placeholder must
+// survive the two readers that would otherwise mis-handle it — the nesting walker
+// would try to expand a `$(…)` body out of a token that IS one, and the directory
+// resolver must answer "not a literal path" for it. A variable reference whose name
+// this file never binds satisfies both, and refGuardExpandVars refuses the name
+// explicitly so no command line can bind it out from under the substitution.
+//
+// The spelling is deliberately LOWERCASE and carries no environment prefix: it is
+// a token inside this scanner, never a knob any process reads (Rule 21's gate says
+// the same thing by failing on an upper-case constant with no reader).
+const refGuardSubstitutionVar = "refguard_substitution"
+
+// refGuardSubstitutionPlaceholder is that name in its referenced spelling.
+const refGuardSubstitutionPlaceholder = "$" + refGuardSubstitutionVar
+
+// refGuardCollapseSubstitutions folds every `$( … )` / backtick region that SPANS
+// WORDS into ONE placeholder word, and reports whether it collapsed anything and
+// whether every region it opened was CLOSED.
+//
+// WHY THIS EXISTS — a measured defect, not a spelling. The splitter's words are
+// whitespace-separated, so the operand of
+//
+//	git -C "$(git -C <shared> rev-parse --show-toplevel)" branch probe-subst
+//
+// arrives as `"$(git`, `-C`, `<shared>`, `rev-parse`, `--show-toplevel)"`. The
+// operand scanner then consumes `"$(git` as the value of `-C` and reads
+// `rev-parse` as the SUBCOMMAND, so a REF-WRITING invocation (`branch probe-subst`)
+// was judged as a read, and the guard said nothing while the branch was created in
+// the shared checkout (measured 2026-11-27, the third spelling of one hole).
+//
+// Collapsing restores the shape the shell runs — `git -C <placeholder> branch
+// probe-subst` — so the verb, the selectors and the ref read are all read from the
+// command that will execute. The value is UNKNOWN, which is the honest answer, and
+// the guard that judges a directory answers it fail-closed.
+func refGuardCollapseSubstitutions(words []string) (collapsed []string, spanned bool, closed bool) {
+	closed = true
+	for i := 0; i < len(words); i++ {
+		opener, at := refGuardSubstitutionOpener(words[i])
+		if opener == 0 || refGuardSubstitutionClosesInWord(words[i][at:], opener) {
+			collapsed = append(collapsed, words[i])
+			continue
+		}
+		spanned = true
+		prefix := words[i][:at]
+		j := i + 1
+		for ; j < len(words); j++ {
+			if end := refGuardSubstitutionEnd(words[j], opener); end >= 0 {
+				break
+			}
+		}
+		suffix := ""
+		if j < len(words) {
+			suffix = words[j][refGuardSubstitutionEnd(words[j], opener)+1:]
+			i = j
+		} else {
+			closed = false
+			i = len(words)
+		}
+		collapsed = append(collapsed, prefix+refGuardSubstitutionPlaceholder+suffix)
+	}
+	if !spanned {
+		return words, false, closed
+	}
+	return collapsed, true, closed
+}
+
+// refGuardSubstitutionOpener answers the FIRST unresolved nesting opener in a word
+// — `$(`, or a backtick — and its byte offset. The opener at offset 0 is ignored
+// when the word is a VAR=VAL prefix (that shape has its own reader,
+// refGuardWordCarriesNestingOpener).
+func refGuardSubstitutionOpener(word string) (byte, int) {
+	if at := strings.Index(word, refGuardShellSubstOpen); at >= 0 {
+		return refGuardShellSubstOpen[0], at
+	}
+	if at := strings.Index(word, refGuardShellBacktick); at >= 0 {
+		return refGuardShellBacktick[0], at
+	}
+	return 0, -1
+}
+
+// refGuardSubstitutionClosesInWord reports whether the word's own tail closes the
+// substitution that opened at its head.
+func refGuardSubstitutionClosesInWord(tail string, opener byte) bool {
+	return refGuardSubstitutionEnd(tail, opener) >= 0
+}
+
+// refGuardSubstitutionEnd answers the offset of the byte that CLOSES the nesting
+// opened by opener, within text, or -1.
+//
+// For `$(` the match is depth-counted (a body may open further parentheses); for a
+// backtick it is the next backtick. Quotes are honoured, so a `)` inside a quoted
+// string does not close the substitution.
+func refGuardSubstitutionEnd(text string, opener byte) int {
+	depth := 1
+	var quote byte
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if c == refGuardEscapeChar[0] {
+			i++
+			continue
+		}
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case refGuardSingleQuote[0], refGuardDoubleQuote[0]:
+			quote = c
+		case refGuardShellSubstOpenChar:
+			if opener == refGuardShellSubstOpen[0] {
+				depth++
+			}
+		case refGuardShellSubstCloseChar:
+			if opener != refGuardShellSubstOpen[0] {
+				continue
+			}
+			depth--
+			if depth == 0 {
+				return i
+			}
+		case refGuardShellBacktick[0]:
+			if opener == refGuardShellBacktick[0] {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// refGuardDollarSign is the character both variable forms begin with, named
+// because two readers ask about it (Rule 1).
+const refGuardDollarSign = "$"
+
+// refGuardResolveDirOperand answers "which directory does this operand name, and
+// is that answer evidence?" — the ONE reading every guard that judges a directory
+// uses (Rules 13/14).
+//
+// resolved is FALSE exactly when the operand's value depends on state this scan
+// does not hold. It is deliberately NOT "false means refuse": the refuse/pass
+// decision belongs to the guard that knows what it is judging (a ref write and a
+// read do not deserve the same answer), and this function's job is only to stop
+// a guard from mistaking a GUESS for an answer.
+func refGuardResolveDirOperand(vars refGuardVarTable, operand, base string) (string, bool) {
+	operand = refGuardTrimOuterQuotes(strings.TrimSpace(operand))
+	if operand == "" {
+		return "", false
+	}
+	expanded, literal := refGuardExpandVars(vars, operand)
+	if !literal {
+		return "", false
+	}
+	return absolutize(expanded, base, nil)
+}
+
+// refGuardClauseDir resolves the directory a clause RUNS in, and whether that
+// answer is evidence rather than a guess.
+//
+// It answers (dir, resolved). resolved is FALSE when the clause's own `cd` named
+// a directory the scan could not resolve statically — the command really runs
+// somewhere else (a shell variable, a command substitution, `cd -`), and the
+// directory this clause carries is merely the last one that could be named.
+//
+// ONE definition, every guard that JUDGES a directory (Rules 13/14): the
+// clone-ground ref guard, the publish-target guard and the foreign-ground write
+// guard. The criterion is deliberately the guard's own subject — it must not go
+// on to say "this is not the declared shared checkout" when it cannot say WHERE
+// the command runs (Rule 15: a claim it cannot prove is silence, and silence
+// here licenses the write).
+func refGuardClauseDir(clause refGuardClause, workdir string) (string, bool) {
+	if clause.runDirUnreadable {
+		return clause.runDir, false
+	}
+	return refGuardRunDir(clause.runDir, workdir), true
 }
 
 // refGuardRunDir resolves the directory a simple command runs in from the three
@@ -1083,8 +1439,30 @@ func refGuardRunDir(selected, workdir string) string {
 // backslash outside single quotes protects the next character, and only the
 // UNQUOTED text is cut into clauses.
 func refGuardClauses(stripped, workdir string) []refGuardClause {
+	return refGuardClausesWithVars(stripped, workdir, nil)
+}
+
+// refGuardClausesWithVars is that scanner carrying the assignments an OUTER scan
+// has already bound.
+//
+// It exists because a nesting body is scanned as its own text
+// (refGuardClauseSegmentsAt), and a body that names a directory indirectly —
+// `S=<dir>; ( cd $S && git commit … )` — would otherwise be read as "S is bound
+// nowhere" and refused, even when the directory is the run's OWN ground. The
+// table is the bindings the shell really has at that point, so threading it in is
+// the same rule the linear scan applies, one nesting level down.
+func refGuardClausesWithVars(stripped, workdir string, inherited refGuardVarTable) []refGuardClause {
 	var clauses []refGuardClause
 	var selected string
+	// selectedUnreadable records that the carry above came from a `cd` the scan
+	// could not resolve (see refGuardClause.runDirUnreadable).
+	var selectedUnreadable bool
+	// vars is the line's own scalar-assignment table, in the order the shell
+	// applies it: an assignment binds for the clauses that FOLLOW it.
+	vars := refGuardCloneVarTable(inherited)
+	if vars == nil {
+		vars = refGuardVarTable{}
+	}
 	var pendingDelims []string
 	var buf []byte
 	var quote byte // 0 = unquoted; otherwise the quote character still open
@@ -1128,6 +1506,13 @@ func refGuardClauses(stripped, workdir string) []refGuardClause {
 		i := 0
 		for i < len(words) && envAssignPattern.MatchString(words[i]) &&
 			!refGuardWordCarriesNestingOpener(words[i]) {
+			// A literal assignment on the line is BINDING for the clauses that
+			// follow it: `S=<shared>; cd $S && git …` runs in <shared>, and a
+			// guard that cannot say so treats the directory as unknown (which is
+			// the fail-closed direction, not the permissive one). An assignment
+			// whose own value is not literal unbinds the name rather than
+			// guessing it.
+			refGuardBindAssignment(vars, words[i])
 			i++
 		}
 		// Shell COMPOUND-COMMAND keywords are syntax, not a command: `then git …
@@ -1143,15 +1528,31 @@ func refGuardClauses(stripped, workdir string) []refGuardClause {
 		}
 		// A `cd` selects the directory for the clauses that follow it; it is not
 		// itself a command anybody judges (it writes no ref and no file), so it
-		// only advances the carry.
+		// only advances the carry. Its operand is resolved through the line's own
+		// assignment table, so `S=<dir>; cd $S` carries <dir> (an ANSWER) while
+		// `cd $S` with S bound nowhere carries the flag that says the directory is
+		// unknown (refGuardResolveDirOperand).
 		if dir, ok := commandChangeDir(strings.Join(words, " ")); ok {
-			if resolved, ok := absolutize(dir, refGuardRunDir(selected, workdir), nil); ok {
+			if resolved, ok := refGuardResolveDirOperand(vars, dir, refGuardRunDir(selected, workdir)); ok {
 				selected = resolved
+				// A resolvable `cd` CLEARS the unreadable carry: the shell now
+				// stands somewhere the scan can name again.
+				selectedUnreadable = false
+			} else {
+				// The `cd` names something this scan cannot resolve — `$S`,
+				// `"${D}"`, `$(git rev-parse --show-toplevel)`, `-`. The
+				// directory the following clauses carry is a GUESS, and they
+				// record it as one instead of passing it off as an answer
+				// (measured 2026-11-27: `S=<shared>; cd $S && git commit …` was
+				// judged against the caller's cwd and allowed).
+				selectedUnreadable = true
 			}
 		}
 		clauses = append(clauses, refGuardClause{
-			runDir: refGuardRunDir(selected, workdir),
-			words:  words[i:],
+			runDir:           refGuardRunDir(selected, workdir),
+			runDirUnreadable: selectedUnreadable,
+			words:            words[i:],
+			vars:             refGuardCloneVarTable(vars),
 		})
 	}
 

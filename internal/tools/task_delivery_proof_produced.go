@@ -81,6 +81,7 @@ package tools
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"time"
@@ -141,7 +142,28 @@ const deliveryProofClockSkewSeconds = 10
 // `dir` is the directory whose object store holds `tip` — the ground when it is
 // alive, else the row's recorded repo. An unreadable commit there is
 // `unreadable`, never `no`.
-func deliveryProofProduced(ctx context.Context, taskID, dir, tip string) (verdict, evidence string) {
+//
+// `dirs` is the ORDERED list of directories whose object stores may hold `tip`
+// — the ground when it is alive, else the row's recorded repo AND every ref of
+// it that carries the row's own address (see deliveryProofProducedDirs). It was
+// a single directory until the incident below, and a single directory is wrong
+// in a way that fails SILENTLY: the FIRST one that cannot resolve the sha ends
+// the question, so a tip sitting on `refs/heads/task/<id>` of a repository whose
+// `master` does not contain it answered `unreadable` while the commit was
+// readable one ref away.
+//
+// THE GROUND-EXISTS CASE (row 01a21005, measured 2026-11-25). That row's
+// deliverable was `repo=/home/user/work/sudoku`, `branch=master`, and its
+// recorded tip was the repository's master tip — a commit that existed BEFORE
+// the run began. The reading took `dir=deliveryProofTipDir(repo,"")=repo`,
+// resolved the commit there, compared its stamps with the row's clock, and
+// answered `no`; but the ROW carried no execution clock at all
+// (`created_at`/`claimed_at`/`in_progress_at` all empty — the ledger row never
+// reached this host's `tasks` table), so the arm answered `unreadable` and the
+// write went through as `delivery-proof-unverified`. The run had produced its
+// real commit on `refs/heads/task/<id>`, which this single-directory read never
+// looked at.
+func deliveryProofProduced(ctx context.Context, taskID string, dirs []string, tip string) (verdict, evidence string) {
 	tip = strings.TrimSpace(tip)
 	if tip == "" {
 		return deliveryProofProducedUnreadable, "no tip was named, so there is no commit to ask about"
@@ -153,14 +175,24 @@ func deliveryProofProduced(ctx context.Context, taskID, dir, tip string) (verdic
 				"so when the tip was made cannot be compared with when the run ran", taskID)
 	}
 	short := branchDeleteShortHash(tip)
-	if strings.TrimSpace(dir) == "" {
-		return deliveryProofProducedUnreadable, fmt.Sprintf(
-			"no directory that can read %s was recorded, so its commit stamps were never read", short)
+	read := ""
+	for _, dir := range dirs {
+		if strings.TrimSpace(dir) == "" {
+			continue
+		}
+		if out := deliveryProofGitRead(ctx, dir, "log", "-1", "--format=%at %ct", tip); out != "" {
+			read = out
+			break
+		}
 	}
-	read := deliveryProofGitRead(ctx, dir, "log", "-1", "--format=%at %ct", tip)
 	if read == "" {
+		if len(deliveryProofProducedNonEmpty(dirs)) == 0 {
+			return deliveryProofProducedUnreadable, fmt.Sprintf(
+				"no directory that can read %s was recorded, so its commit stamps were never read", short)
+		}
 		return deliveryProofProducedUnreadable, fmt.Sprintf(
-			"%s is not readable in %s, so its commit stamps were never read", short, dir)
+			"%s is not readable in any directory this row can ask (%s), so its commit stamps were never read",
+			short, strings.Join(deliveryProofProducedNonEmpty(dirs), ", "))
 	}
 	fields := strings.Fields(read)
 	if len(fields) != 2 {
@@ -195,18 +227,51 @@ const (
 	deliveryProofProducedUnreadable = "unreadable"
 )
 
-// deliveryProofRowStart reads the moment this row's execution began, from the
-// THREE stamps the ledger keeps, in the order of how precisely each one names
-// it: the current in_progress stretch's start, else the claim stamp, else the
-// row's creation.
+// deliveryProofRowStart reads the moment THIS ROW — every attempt of it — began
+// working on its ground. The bound it returns is the EARLIEST attempt, not the
+// current one.
 //
-// ALL THREE ARE GROUND-INDEPENDENT — they live in the ledger, not in a
-// directory — which is the whole reason this witness can be asked at
-// close-out after the ground has been reclaimed. The fallback order is not a
-// convenience: on this host's legacy rows `in_progress_at` is NULL (the column
-// arrived later) and `claimed_at` is the only stamp that marks when the run
-// actually started work (measured on the census rows: `in_progress=(none)` for
-// every one of them, `claimed=` populated).
+// WHY THE EARLIEST ATTEMPT AND NOT THE CURRENT STRETCH (measured 2026-12-01, row
+// 01a22e7a-a62d-75ad-afaf-a277b4b3354c). That row ran, committed
+// 3d8431307724 at 06:02:51, ended cleanly, and never wrote a terminal status; it
+// was then `--resume`d. A resume is NOT a new row: it takes over the SAME ground,
+// the same branch, the same session id — and the commit the FIRST attempt made is
+// still sitting in that ground. The pre-fix bound was `in_progress_at`, which
+// names only the CURRENT stretch (the resume's own start, 06:06:10), so the row's
+// own commit was measured to be 3m19s "before the run began" and the close-out
+// refused it with `MEASURED NOTHING TO DELIVER`. Every row of the shape
+// "ran → never wrote a terminal status → resumed" is wedged that way, forever,
+// while the queue reads `in_progress` as "somebody is still working".
+//
+// WHAT THE BOUND IS NOW, in order of how precisely each source names the start of
+// the row's work on this ground:
+//
+//  1. the row's OWN append-only trail: the earliest `in_progress` transition it
+//     ever recorded (task_events). Every attempt — the first run and each resume
+//     — begins with one, and nothing rewrites the trail, so this is the only
+//     stamp that survives a resume unchanged;
+//  2. the current `in_progress_at` (the current stretch's start);
+//  3. `claimed_at`;
+//  4. `created_at`.
+//
+// The answer is the MINIMUM of (1) and whichever of (2)–(4) applies, because a
+// resume overwrites (2) and (3) with its own "now" while leaving (1) intact —
+// taking the minimum is what makes the bound cover all attempts instead of the
+// last one.
+//
+// WHY THIS DOES NOT WEAKEN THE GUARD (the reverse arm the suite pins): the bound
+// still belongs to THIS ROW ALONE. A commit made before the row first started —
+// the ground's cut point, a commit of somebody else's run, the delivery point's
+// history — is still outside it and is still refused. What changed is only that
+// the span now includes the row's own earlier attempts.
+//
+// ALL FOUR SOURCES ARE GROUND-INDEPENDENT — they live in the ledger, not in a
+// directory — which is the whole reason this witness can be asked at close-out
+// after the ground has been reclaimed. The fallback order is not a convenience:
+// on this host's legacy rows `in_progress_at` is NULL (the column arrived later)
+// and `claimed_at` is the only stamp that marks when the run actually started
+// work (measured on the census rows: `in_progress=(none)` for every one of them,
+// `claimed=` populated).
 //
 // ok=false means the row carries NO clock at all — an honest absence, and the
 // caller treats it as "not a disproof" rather than as "produced nothing".
@@ -227,16 +292,77 @@ func deliveryProofRowStart(taskID string) (start float64, source string, ok bool
 		taskNotifyLog("delivery proof: the clock of %s could not be read: %v", taskID, err)
 		return 0, "", false
 	}
-	if row.HasInProgressAt && row.InProgressAt > 0 {
-		return row.InProgressAt, "in_progress_at", true
+	return rowExecutionStartBound(ctx, db, row, taskID)
+}
+
+// rowExecutionStartBound is THE bound ("when did this row begin working on its
+// ground?") as ONE implementation, because two arms ask it — the produced-tip
+// witness and the row-repository window — and two answers would mean two windows
+// (Rule 14). It takes the ledger handle and the row the caller already read, so
+// neither caller opens the database twice.
+//
+// The answer is the MINIMUM of the row's own trail's first `in_progress`
+// transition and whichever column stamp applies. A resume OVERWRITES the columns
+// with its own "now" while the trail keeps every attempt, so the minimum is what
+// makes the bound cover all attempts instead of the last one — and it stays
+// strictly inside THIS ROW (a commit made before this row ever started is still
+// outside it).
+func rowExecutionStartBound(ctx context.Context, db *sql.DB, row *Task, taskID string) (start float64, source string, ok bool) {
+	// THE CURRENT STRETCH, by the ledger column whose meaning is most precise.
+	cur, curSource, curOK := 0.0, "", false
+	switch {
+	case row.HasInProgressAt && row.InProgressAt > 0:
+		cur, curSource, curOK = row.InProgressAt, rowRepoWindowClockInProg, true
+	case row.HasClaim && row.ClaimedAt > 0:
+		cur, curSource, curOK = row.ClaimedAt, rowRepoWindowClockClaimed, true
+	case row.CreatedAt > 0:
+		cur, curSource, curOK = row.CreatedAt, rowRepoWindowClockCreated, true
 	}
-	if row.HasClaim && row.ClaimedAt > 0 {
-		return row.ClaimedAt, "claimed_at", true
+	// AND THE EARLIER ATTEMPTS, from the row's own trail. A trail that cannot be
+	// read is an ABSENCE (the legacy ledgers have no such table), never a zero —
+	// the fallback below answers exactly as it did before this bound existed.
+	first, firstOK := deliveryProofFirstAttemptStamp(ctx, db, taskID)
+	if firstOK && (!curOK || first < cur) {
+		return first, deliveryProofRowStartFirstAttemptSource, true
 	}
-	if row.CreatedAt > 0 {
-		return row.CreatedAt, "created_at", true
+	if curOK {
+		return cur, curSource, true
 	}
 	return 0, "", false
+}
+
+// deliveryProofRowStartFirstAttemptSource names the source when the row's own
+// trail supplied the bound. It is a constant (Rule 1b) because the refusal
+// sentence quotes it verbatim and a reader recomputes the window from it.
+const deliveryProofRowStartFirstAttemptSource = "the earliest in_progress transition on this row's own trail " +
+	"(every attempt of a resumed row begins with one)"
+
+// deliveryProofFirstAttemptStamp reads the earliest `in_progress` transition the
+// row's append-only trail holds — i.e. when the FIRST attempt on this ground
+// began. ok=false when the trail carries no such entry (a legacy ledger, a row
+// that was never executed, or a table this database does not have).
+//
+// It is a MIN over the trail rather than a per-attempt structure on purpose: the
+// ledger records each transition and never edits one, so the minimum IS "the
+// first attempt" with no new column, no new event and no new table (Rule 35).
+func deliveryProofFirstAttemptStamp(ctx context.Context, db *sql.DB, taskID string) (float64, bool) {
+	var at sql.NullFloat64
+	err := db.QueryRowContext(ctx,
+		`SELECT MIN(created_at) FROM task_events WHERE task_id = ? AND event = ?`,
+		taskID, taskStatusInProgress).Scan(&at)
+	if err != nil {
+		// A MISSING TRAIL IS NOT AN ERROR, and it must not be silent either: the
+		// bound falls back to the columns above, which is the pre-fix behaviour.
+		if !isMissingTableErr(err) {
+			taskNotifyLog("delivery proof: the trail of %s could not be read (%v) — the window falls back to the "+
+				"row's own stamps, so an earlier attempt will not be covered", taskID, err)
+		}
+		return 0, false
+	}
+	if !at.Valid || at.Float64 <= 0 {
+		return 0, false
+	}
+	return at.Float64, true
 }
 
 // deliveryProofClockStamp renders one POSIX second for a refusal sentence. It is
@@ -248,4 +374,44 @@ func deliveryProofClockStamp(sec int64) string {
 		return "(none)"
 	}
 	return time.Unix(sec, 0).Format(time.RFC3339)
+}
+
+// deliveryProofProducedNonEmpty drops the blank entries from the ordered
+// directory list, so a sentence that names "the places asked" never prints an
+// empty slot (Rule 15: an absence must be stated, not rendered as a gap).
+func deliveryProofProducedNonEmpty(dirs []string) []string {
+	out := make([]string, 0, len(dirs))
+	for _, d := range dirs {
+		if strings.TrimSpace(d) != "" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// deliveryProofProducedDirs is the ORDERED list of directories the produced-
+// nothing witness may read `tip`'s commit stamps in: the ground the run worked
+// in first (its object store is the one the run committed into), then the
+// recorded repo.
+//
+// WHY THE REPO IS ASKED AT ALL, and why one directory was not enough (measured
+// 2026-11-25, row 01a21005): a run whose deliverable is a PURE LOCAL repository
+// commits on `refs/heads/task/<id>` of that repository while its recorded
+// branch (`master`) never moves. A single-directory read of `master` answers
+// either "the tip is not readable here" (the commit is only on the task branch)
+// or measures the WRONG commit — and both end in "cannot measure", which the
+// close-out lets through. The repo is one object store, so the second entry
+// nearly always answers where the first could not; the ORDER is what keeps the
+// ground's own view authoritative when it exists.
+func deliveryProofProducedDirs(repo, ground string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, dir := range []string{strings.TrimSpace(ground), strings.TrimSpace(repo)} {
+		if dir == "" || seen[SamePath(dir)] {
+			continue
+		}
+		seen[SamePath(dir)] = true
+		out = append(out, dir)
+	}
+	return out
 }

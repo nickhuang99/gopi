@@ -17,17 +17,6 @@
 > Host-local material — this machine's addresses, ssh aliases, task-sync pins,
 > the operator's `chat-policy` fence — belongs in `GOPI.md`, never in this file.
 
-> **READ THIS FIRST: THE GATES NAMED BELOW ARE NOT SHIPPED WITH THIS EXPORT.**
-> Nearly every rule ends with a `Check:` line, a test file name or a `go test`
-> command. Those name the machinery that enforced the rule in the **private
-> working tree this code came from**. This public export carries no `_test.go`
-> files and no `internal/standards/`, so **every such command here prints
-> `no tests to run` and exits 0** — a vacuous green, never a passing check. The
-> sentences are kept because a rule without the name of what caught it is a rule
-> nobody can re-derive; read them as "this is what a violation was measured by",
-> and verify behaviour by running `bin/gopi`, not by trusting a quoted gate.
-> `make test` in this tree runs `go build ./...` + `go vet ./...`; that is all.
-
 **Configuration lives in `CONFIG.md`** (repo root): every env var, settings key,
 CLI flag, its default and its precedence, each with the source line that reads
 it. Read it before changing a knob — **and before EXPLAINING one** ("which setting
@@ -37,6 +26,20 @@ page-wide gate `internal/standards/config_doc_gate_test.go` was DELETED in `2988
 (2026-10-22, doc-pipeline removal slice 1/5) together with its arms for an invented
 `GOPI_*` name, a catalogued knob the page never carried, an anchor on a blank line,
 and an anchor not carrying the claim.
+
+**Every tunable value is a KNOB, and every knob has three channels (operator
+ruling 2026-12-06).** Any value a future operator might want to adjust — a
+frequency, an interval, a timeout, a threshold, a size limit — must be
+parameterized from the moment it is written: an environment variable, a CLI flag,
+and a `settings.json` key, resolving in the precedence `CONFIG.md` documents
+(flag > env > settings > built-in default, `internal/config/env.go:75`), with a
+named constant as the lowest-priority default (Rules 1/2/13/14). Never ship a
+threshold as a bare hardcoded literal with the comment "change here later": that
+turns a config change into a source edit and a recompile. Copy the shape of an
+existing knob in `internal/config/` (one `*EnvName` constant, one reader,
+`FlagOverrides`, a settings key, and a `CONFIG.md` table row) rather than inventing
+a fourth channel. This binds agent-authored code as much as hand-written code: a
+worker adding a tunable lands all three channels in the same commit.
 
 **THE CENSUS ARM IS RETIRED TOO, and it is named here because this paragraph used
 to promise it.** Commit `78bdf05a` (2026-11-05, operator ruling) deleted the whole
@@ -182,8 +185,9 @@ Minimum report content, for a run that chooses to write one:
 
 ## Verification
 - Build: <output>   (e.g. "go build: OK")
-- Tests:  <output>   (e.g. "make test: go build OK, go vet OK") — smoke and
-          branch-scoped to what the diff touched, never the whole tree
+- Tests:  <output>   (e.g. "make test-budget PKGS='./internal/tools ./cmd/agent': 12/12 PASS")
+          smoke, branch-scoped to what the diff touched — never the whole tree
+          (`internal/smokegate`; a whole-tree run belongs to the off-peak heavy path)
 - Ran:    <the exact invocation of the surface you changed, verbatim, with real
           arguments — the CLI verb+flags, the entry point, the payload you sent.
           `-h` is not a run. See Rule 31: a surface you did not execute is not
@@ -583,7 +587,7 @@ section keeps them visible to project-level agents (GOPI.md readers):
    ZERO-DEP is the target (stdlib first; external deps are the last resort,
    not the default).
 
-## Rule 11: Tool Development Requires LLM Adoption Proof (the operator deliverable standard)
+## Rule 11: Tool Development Requires LLM Adoption Proof (nick deliverable standard)
 
 **Any tool development or modification (a new tool, a changed tool description, a changed prompt routing guide) must be accepted by the standard "the LLM really calls that tool".**
 
@@ -630,6 +634,26 @@ disguise). **Never mirror, never bare-write** (Rule 1b). Consumer-side CLI verbs
 still need a source of truth — a constants file in the owning package. Precedent:
 `internal/toolnames`. Check: `internal/standards/scratch_env_home_gate.go` + Rule
 13's mirror gate.
+
+**A WIDTH IN TERMINAL CELLS IS ONE OF THESE VALUES, and it has one reading:
+`internal/lineedit.RuneCells`** (exported 2026-12-10; `DisplayWidth` sums it).
+Do NOT call `github.com/mattn/go-runewidth`: it snapshots the locale inside its
+own `init()`, which runs before any `TestMain`, so `GOPI_AMBIGUOUS_WIDTH`
+(`internal/testutil`'s suite pin) **structurally cannot reach it** — the same
+fixture measured 1 cell under `LC_ALL=C` and 2 under `LANG=zh_CN.UTF-8`. That is
+why a rendering assertion could be green in CI and red on the operator's own
+machine: measured, a turn's separator row `· · ·` (`·` carries East Asian Width
+AMBIGUOUS) came out `···` in the CJK reading, because the space after each wide
+dot was spent as that rune's continuation column. And **a space means two
+different things depending on what the string IS**: in a dump's CELL GRID it is
+the continuation half of the wide rune before it (`fitGridCells` — dropped, it
+paints nothing); in ordinary TEXT it is an ordinary space (`fitCells` — kept, it
+pays a column). Check: `internal/standards`'
+`TestNoRunewidthBypassOutsideLineedit` (red-proved by
+`TestRunewidthBypassGateReddensOnABypass`), and the two-reading regression arm
+`TestTurnBodySeparatesTheTurnsExchangesWithoutNamingANumber`, which asserts BOTH
+readings because a rune whose width depends on the reading cannot be proved by
+one. Post-mortem: `devdoc/one-width-reading-not-two.md`.
 
 ## Rule 15: No Silent Failure
 
@@ -1276,11 +1300,16 @@ There is deliberately **no ambient channel** (nothing outside gopi reads a sandb
 root); ask with `gopi tool sandbox show` (`CONFIG.md` carries the same row) and never
 spell a path in a script.
 
-**Reclaim is AUTOMATIC — do not write a cleanup hook.** `t.Cleanup` does not run on
-SIGTERM/SIGKILL, exactly when an abandoned sandbox appears, so the reclaimer rides
-machinery that already ticks: `gopi tool scratch-gc sandboxes` (the host-level one-shot
-the existing watchdog executes) and the existing resident worker/merger tick
-(`scratchGCTick`). Both apply ONE predicate (`internal/scratch/sandbox_gc.go`,
+**Reclaim is DRIVEN BY THE CLI AND THE WATCHDOG — do not write a cleanup hook.**
+`t.Cleanup` does not run on SIGTERM/SIGKILL, exactly when an abandoned sandbox
+appears, so the reclaimer is the operator CLI verbs `gopi tool scratch-gc` and
+`gopi task sweep-worktrees` plus the host-level one-shot `gopi tool scratch-gc
+sandboxes` the existing watchdog executes. There is NO resident worker/merger
+tick: the worker's execution side claims, runs and exits without sweeping
+(operator ruling 2026-11-16 — the start-up `scratchGCSweepAsync`,
+`shot.RenewNotice` and `ReclaimOwnWorktreesAtCloseoutWithin` call sites were
+removed), and `scratch_gc_tick.go` measured the same absence 2026-10-30. The
+sweep applies ONE predicate (`internal/scratch/sandbox_gc.go`,
 `SweepSandboxes`): collected only when **ours** (name marker `sandbox-`) AND
 **aged** (72h, `scratch.SandboxStaleAge`) AND **unowned** (no live incarnation of the
 recorded pid + start ticks); a live process inside it (`/proc/<pid>/cwd`) vetoes the
@@ -1298,7 +1327,7 @@ gopi tool scratch-gc sandboxes --dry-run    # what WOULD go, with the reason per
 session was asked to fix two HP-side worker starters that launched workers without
 checking the exit status. It did the right thing to the launchers — and then, to
 make them reliable, it **installed a cron line**:
-`*/10 * * * * /home/user/bin/peer-launcher-autostart.sh`. Author of both the script and
+`*/10 * * * * /home/user/bin/hp-worker-autostart.sh`. Author of both the script and
 the install: `gopi <gopi@gopi>`, commit `4fade437`.
 
 Nobody knew it was running. Its log reached **36,398 lines / 1,214 delegations**,
@@ -1309,11 +1338,12 @@ verdict on discovering it:
 > "This cronjob must be stopped. We cannot rely on this kind of system to do the work — it covers the problem up."
 
 **RETIRED 2026-09-26 — the line is gone and the script now REFUSES an automatic
-caller.** `scripts/peer-worker/peer-launcher-autostart.sh` and its sister
-`peer-launcher-nightsafe.sh` exit non-zero and print the ruling when invoked from a
+caller.** `scripts/hp/hp-worker-autostart.sh` and its sister
+`hp-worker-nightsafe.sh` exit non-zero and print the ruling when invoked from a
 scheduler context (no terminal on stdin, or a `cron`/`atd`/`anacron` ancestor in the
 process table); an operator in a terminal may still run them by hand. **Do not
-re-install the cron line: no replacement auto-launcher, no escape hatch**.
+re-install the cron line: no replacement auto-launcher, no escape hatch** — see
+`devdoc/hp-worker-autostart-retired-20260926.md`.
 
 and then, as a standing principle:
 
@@ -1355,9 +1385,13 @@ You must be able to state, in this order, and you must state it in the task's re
 
 ### The defaults, so you do not have to think about the common cases
 
-- **Prefer what already runs.** `internal/scratch` GC, `scratchGCTick`, the worker /
-  merger tick, an existing CLI verb, an existing tool. A new thing that does the same
-  work as a thing that already ticks is a violation of this rule, not a feature.
+- **Prefer what already runs.** `internal/scratch` GC, the operator's existing
+  CLI verbs (`gopi tool scratch-gc`, `gopi task sweep-worktrees`) and the
+  watchdog's one-shot. Do NOT name `scratchGCTick` or a "worker/merger tick" as
+  a resident reclaimer: measured absent 2026-10-30 in `scratch_gc_tick.go`, and
+  the worker execution side's sweep call sites were removed 2026-11-16. A new
+  thing that does the same work as a thing that already ticks is a violation of
+  this rule, not a feature.
 - **Prefer a one-shot you invoke over a resident that invokes itself.** The measured
   reason is in this repo's own history: a resident process makes "who did that?"
   unanswerable, and the operator cannot debug a system with an invisible hand in it.
@@ -1384,7 +1418,7 @@ gopi — that is the moment this rule is for. Fix the thing. Do not wrap it.
 ### How to satisfy this rule when a dependency IS the right answer
 
 Say the four things, then make it **refuse by default and explain itself** (see the
-retirement of the HP autostart, `briefings/brief-retire-peer-launcher-autostart.md`, for
+retirement of the HP autostart, `briefings/brief-retire-hp-worker-autostart.md`, for
 the shape): it must not run unattended unless it was designed to, it must name this
 rule and the reason in its own header, and there must be a test that fails if the
 silent form comes back. A persistent dependency that a future reader can neither
@@ -1743,24 +1777,24 @@ NOT do is leave an uncommitted change in someone else's tree: `git status
 --porcelain` is empty when it finishes, because a dirty tree is picked up by no
 merge path (Rule 30) and the next reader cannot tell whose work it is.
 
-**AND THE WRITE ITSELF IS A DECISION, NOT A CONSEQUENCE OF THE DIRECTORY.**
-Everything above answers "where does a chat's work GO"; this paragraph answers the
-different question a reader of that sentence otherwise gets wrong — "does the
-write HAPPEN". The chat surface's `write`/`edit` arm is judged by the operator's
-chat-policy fence plus this run's frozen posture (`internal/tools/chat_write_guard.go`,
-`ChatWritePathRefusal*`), and the built-in table is a single line, `prompt *`. A
-target no `allow` rule names is therefore a QUESTION, and on an unattended run
-(`gopi chat --once`, `gopi web --tools`, `gopi cli`) there is no operator to
-answer it: the call returns `[NEEDS OPERATOR APPROVAL — command NOT run]`, the
-file is NEVER created, and the run still exits 0 having printed its answer.
-Measured 2026-10-30 on `testsuite/chat_ground_test.go`'s ③: the mocked turn's
-`tool_use` carried `"path": "chat-ground-written.txt"` verbatim and the session's
-`workdir` was the caller's repository — the directory and the path resolution
-were both correct — and the file was absent purely because the posture answered
-"ask" to a run with nobody to ask. A test that asserts where a chat's write LANDS
-must declare the posture that lets it land (`--policy=allow`); otherwise it
-measures the approval gate and reports the result as a working-directory defect.
-The two facts are separate and a green on one proves nothing about the other.
+**AND THE WRITE ITSELF IS NO LONGER A QUESTION — the console runs it.** This
+paragraph used to answer "does the write HAPPEN" with "the operator's
+```chat-policy fence plus this run's frozen posture decide, and a target no
+`allow` rule names is a QUESTION" — and on an unattended run
+(`gopi chat --once`, `gopi web --tools`, `gopi cli`) that question came back
+`[NEEDS OPERATOR APPROVAL — command NOT run]` with the file never created.
+**The operator's 2026-12-07 ruling retired that gate** (task `01a24f56`): the
+console is their hand, so a `prompt`/`forbidden` verdict no longer stops a tool
+call, and `internal/tools/chat_write_guard.go` says so at the one place that
+decides it. The fence still PARSES and `ChatPolicyMatch` still reports which
+rule a line meets — that is knowledge a reader uses — but nothing refuses on it.
+
+Two consequences a test author still needs, and they are the surviving half of
+this paragraph: the old `--policy=allow` declarations in fixtures are now
+inert (harmless, but they no longer decide anything), and a case that asserts
+where a chat's write LANDS must read the FILE rather than an approval sentence
+— the file on disk is the only witness a retirement cannot reword.
+
 
 **Why not give a chat its own worktree** (the rejected alternative): a worktree
 exists so execution is DETERMINISTIC — the worker creates and owns one, the
@@ -1866,58 +1900,69 @@ same run's scan reports; an absolute row count could only tighten as the table
 legitimately ratchets down), so a gate that read an empty tree or a fragmentary
 table cannot pass.
 
-## Rule 40: A Project That Belongs to One Host Is Filed on That Host's Ledger
+## Rule 40: hermes-agent Is HP's Work — peer1 Is Only Its git Upstream
 
-**The rule.** When a project is developed and run on ONE machine, its task rows
-go on **that machine's ledger** — never on a peer's just because the peer holds
-a git upstream of it. A checkout existing somewhere is not a commission to work
-there.
+**The division.** `hermes-agent` (this host, `~/work/hermes-agent`)
+is developed and RUN on **HP**. **peer1 is its git upstream and nothing
+else** — a checkout of it exists on peer1, but no hermes-agent work is
+commissioned there and no hermes-agent row is filed on peer1's ledger.
 
-**The operable criteria — how such a row is filed correctly:**
+**The operable criteria — how a hermes task is filed correctly:**
 
-- The row goes on the ledger of the host that will RUN it.
-- Its `deliverable.repo` resolves to a path that exists **on that host** and is
-  the tree the work actually happens in.
-- **A verified repo is NOT evidence the row landed on the right host.** This is
-  the dangerous signal, and it is measured, not hypothetical: the same absolute
-  path exists on two machines (a shared home layout is the normal case), so
-  `task_submit`'s repo verification — `taskRepoVerifiable`, `git rev-parse
+- The task row goes on **HP's ledger**, not peer1's.
+- Its `deliverable.repo` resolves to the **HP-local** path
+  (`/home/user/work/hermes-agent` on `this host`), i.e. the path that
+  exists on the machine that will RUN it.
+- **A verified repo is NOT evidence the row was filed on the right host.**
+  This is the dangerous signal, and it is measured, not hypothetical:
+  `/home/user/work/hermes-agent` exists on **both** hosts (on peer1 it is a
+  real work tree, non-bare, on branch `hot-note`), so `task_submit`'s
+  repo verification — `taskRepoVerifiable`, `git rev-parse
   --is-inside-work-tree` — passes on the **wrong** host and the row goes out
   looking correct. What it proves is path existence on a filesystem; what it
-  cannot prove is which machine owns the work. A row nobody claims is not
-  "slow"; it is **never dispatched at all** (the wrong ledger holds it, and the
-  sync peers forward nothing).
+  cannot prove is which machine owns the work. A row not claimed by HP's
+  workers is not "slow"; it is **never dispatched at all** (peer1's ledger
+  holds it, `sync_peers` forwards nothing).
 
-**Migration, when such a row WAS filed on the wrong host — three steps, in this
-order** (structurally the same move Rule 28 describes, applied to one project
-instead of to a layer):
+**Migration, when a hermes task WAS filed on the wrong host — three steps, in
+this order** (structurally the same move as Rule 28's host migration, applied
+to one project instead of to a layer):
 
-1. **Export the payload** — read the row's briefing text and any attachments off
-   the wrong ledger, so nothing is re-typed from memory.
-2. **Re-submit on the target host and verify `deliverable.repo`** — file the row
-   there, then confirm the stamped repo resolves to that host's own tree, not to
-   a path that merely looks the same.
-3. **Cancel the original row, naming the new id in the reason** — the cancel is
-   not optional: without it the work is live in two places and both hosts may
-   claim it. The reason names the new row id so a reader of the cancelled row can
-   follow the trail (Rule 26: an incomplete fix is repaired by dispatching again,
-   never by waiting).
+1. **Export the payload** — read the row's briefing text and any attachments
+   off the wrong ledger, so nothing is re-typed from memory.
+2. **Re-submit on the target host and verify `deliverable.repo`** — file the
+   row on HP, then confirm the stamped repo resolves to HP's own
+   `/home/user/work/hermes-agent`, not to a path that merely looks the same.
+3. **Cancel the original row, naming the new id in the reason** — the cancel
+   is not optional: without it the work is live in two places and both hosts
+   may claim it. The reason names the new row id so a reader of the cancelled
+   row can follow the trail (Rule 26: an incomplete fix is repaired by
+   dispatching again, never by waiting).
 
 **Relation to Rule 28 — a specialisation, not a conflict.** Rule 28 draws the
-host line by LAYER (one host owns the system layer, another owns features).
-This rule pins a **single project** to a single host regardless of which layer a
-particular change touches. Where the two appear to disagree, this rule is the
-narrower and decides for that project; Rule 28 governs everything else.
+host line by LAYER (peer1 owns the system layer, HP owns features). Rule 40
+pins **one project** that the same division places on HP regardless of which
+layer a particular change touches: hermes-agent work is HP's even when it
+touches machinery that would otherwise be peer1-shaped. Where the two appear
+to disagree, **Rule 40 is the narrower and decides for hermes-agent**; Rule 28
+governs everything else.
 
 **Machine check — the honest answer.** There is **no gate** that can decide
 this. Ownership is a fact about a *machine*, and the only instrument at the
-submit seam compares *paths*, which are identical across hosts — so a check that
-refused would be guessing, and its false positives (a renamed host, a container,
-a peer shell, and the legitimate remote-side submit itself) would be worse than
-the defect. What exists at that seam is a **warning, never a refusal**: a
-submit whose `deliverable.repo` names a tree this host does not own appends a
-warning to its confirmation, so the submitter learns BEFORE the row is
-dispatched. The row still queues.
+submit seam compares *paths*, which are identical on both hosts — so a check
+that refused would be guessing, and its false positives (a renamed host, a
+container, a peer shell, and the legitimate HP-side submit itself) would be
+worse than the defect. What exists is a **warning at the submit seam, never a
+refusal**: `internal/tools/task_hermes_host_warning.go` — when a submit's
+`deliverable.repo` names the hermes-agent tree and the submitting host is not
+`this host`, `TaskSubmit` appends
+`TaskSubmitHermesHostWarning` to its confirmation, the same place the
+attachment false-claim warning lands (`task_attachment_claim.go`), so the
+submitter learns BEFORE the row is dispatched. The row still queues. The table
+has exactly **one** entry because exactly one such collision has been measured
+— a general host-ownership model invented from one incident would be a guess
+wearing a rule's clothes. Check:
+`go test ./internal/tools/ -run 'TestHermesHostWarning|TestTaskSubmitWarnsButStillQueues'`.
 
 ## Rule 41: Capturing the evidence the moment something stops adding up, and filing the bug right there — the bar is set deliberately low
 
@@ -2313,3 +2358,185 @@ green over the real break.
 Check (run it yourself; not a gate):
 `go build ./...` is clean in the deletion commit + the three-step recipe above left a command and its
 raw output for **every deleted symbol** (into this run's session directory, Rule 37).
+
+## Rule 44: A Shared Non-Bare Checkout Is READ-ONLY for a Run — and Its One Commit Takes NAMED Paths, Never the Index
+
+**The rule.** A git checkout that more than one actor writes (`git rev-parse --git-dir`
+prints `.git`, so it is non-bare, and its top level is **not** the ground this run was
+given) is a surface a run **verifies in, never lands in**. Reading is unrestricted.
+Writing has exactly two legal shapes: **do it in your own ground** (the clone the runner
+made for your row, or this run's session directory when the artifact is not part of the
+branch), or — when the tree genuinely IS where the work belongs and you have decided to
+commit there — **name every path you touched**, having read the index first:
+
+```bash
+git status --porcelain                 # what the tree holds, both staged and not
+git diff --cached --name-only          # THE ENTIRE INDEX — what a bare commit would take
+git add <your own path>                # one at a time, never a directory
+git commit --only <your own path> -m "<subject>"   # takes ONLY the names you give
+```
+
+`git commit --only <paths>` is not a nicety, it is the difference between a commit whose
+message is true and one whose message is a lie: it commits the named paths **and nothing
+else in the index**, leaving another actor's staged work exactly as they left it.
+
+**Why the criterion is the INDEX and not intent.** The measurement (2026-11-24, the
+export repo `/home/user/work/github/gopi`, two actors in one checkout): a worker had
+staged a **deletion** of six example paths; a PM session editing only `docs/` ran a plain
+`git commit -m "docs(showcase): rewrite spoken ASR phrasing into written prose (EN+ZH), facts unchanged"`
+and the commit `55d45c8e` took all six with it,
+including `examples/session-collaboration/frames/make.sh` — the 44-line script that was
+the example's only way to be regenerated. Nothing refused, nothing was reported, and the
+commit message named a scope it did not have (Rule 15). Reproduced in three throwaway
+repositories this run (`artifacts/commit-scope-measurement.txt` of the run that filed this
+rule): a naive commit took `other.txt`'s staged deletion beside its own file, and the same
+two lines with `--only keep.txt` left `D  other.txt` intact in the index. **The index is
+one file per repository, not one per actor** — that is the whole mechanism, and no
+politeness between agents can substitute for naming a path.
+
+**Two facts a careful author gets wrong, both measured.** (1) `--only` reads the
+**worktree** content of the named path, not the index's copy: with `f.txt` modified but
+unstaged, `git commit --only f.txt` committed the worktree bytes (`v2-unstaged`) and left
+a clean tree. So "I staged something else" is no protection either way — read
+`git diff --cached --name-only` and name your paths. (2) `git fetch` is **allowed and is
+the only instrument that answers "is my local view stale"**: it writes `refs/remotes/*`
+and touches neither the worktree, `HEAD` nor the index. The boundary is *what the command
+writes*, never *whether it is a git command at all*.
+
+**What this rule does NOT license, in either direction.** It does not license the writer:
+a run that lands in a shared tree still owes an emptied index and a tree the operator can
+see through. And it does not license the reader to stop being read-only because it "only
+looked": the check that a shared tree is coherent is
+`git rev-list --left-right --count HEAD...origin/master` beside `git status --porcelain`,
+because **a correct remote does not make the local tree clean** — measured the same day,
+the shared checkout's `HEAD` was one commit behind `origin/master` with two entries still
+staged in the index after the loss was "fixed" remotely, so the next actor to commit there
+would have collected that residue a second time.
+
+**No new mechanism — the instruments already exist and this rule points at them.**
+`internal/tools/git_publish_target_guard.go` refuses a publish whose destination the run
+chose (so a clone ground cannot move anybody's ref);
+`internal/tools/bash_unpublished_commit.go` names, at the moment it happens, a commit no
+remote-tracking ref reaches; `internal/tools/chat_write_guard.go` plus Rule 37's boundary
+is the same shape one surface over (a chat writes small changes in place and dispatches
+the big ones); and Rule 6a/6c already say a run's ground is its own clone. What was
+missing was the sentence that binds them for a **shared non-bare checkout**, and adding a
+hook, a lock file or a per-actor index to enforce it would be a persistent dependency
+(Rule 35) buying what one read of the index and one `--only` already buy.
+
+**Check (run it yourself; the two forms below resolve, and nothing here is a new gate).**
+The instruments are git's own, so the check is the reading above against a real tree. The
+rule-text gate that would fail a destructive spelling in this paragraph is the shipped
+one:
+
+```bash
+go test ./internal/standards/ -run 'TestBranchForceGate|TestGatePublishesOnlyPathsThatResolve|TestDocMap'
+```
+
+## Rule 45: A Worker's Round Is CLAIM → RUN → REPORT — Never Extra Work
+
+**The rule (operator ruling, 2026-10-26, restated 2026-12-06).** A worker executes
+ONE dispatched task and nothing else. Its round is exactly **claim → run → report**.
+It does NOT, on its own round boundary or anywhere in its execution path, run
+maintenance that is not its assigned task — specifically, these are NOT a worker's
+business:
+
+- **scratch / temp-dir GC** (`scratchGCSweepAsync`, `scratchGCTick`);
+- **worktree / sandbox sweeps** (`ReclaimOwnWorktreesAtCloseout` and friends —
+  these belong to the finish/close-out seam when it is released, never to a worker round);
+- **ledger reconciliation**, stale reporting, failed-needs-reissue census;
+- **ref / code delivery sweeps** (`serveGitSyncSweep`), notify scanning, or any
+  "*Tick / *Sweep / *GC / *Reap" pass;
+- **cleanup of other runs' mess** ("打扫卫生"): stale state files, orphan
+  processes, leftover fixtures that the worker did not itself create.
+
+A worker cleans up **only after itself** and only through the framework's own
+close-out seam. It never adopts another actor's residue "because something
+resident must run it".
+
+**Why this is written down as a rule, not left to a comment.** Each of the banned
+legs above was once added to the worker round with a reasoned comment — the
+reachability argument "something resident must run this pass, and the worker is
+resident" — and each was later proven wrong and removed (measured history in
+`cmd/agent/worker_round_dispatch_only_test.go`'s header; the last execution-side
+sweep call sites were removed 2026-11-16). The argument is available to every
+future reader; an explicit rule and a machine scan are what stop it from being
+re-made. The correct owner of a periodic pass is an **operator CLI verb** the
+operator invokes (Rule 35: one-shot over resident, zero new dependencies), never
+a worker's round.
+
+**The boundary — what this does NOT forbid.** A worker does its task fully,
+including publishing its own deliverable through the declared channel and
+leaving its own ground clean (Rule 30). Reading the machine to do the task
+(checking a pid, a branch, a file) is fine. What is forbidden is doing a *pass*
+whose purpose is housekeeping rather than the dispatched row — the test below
+distinguishes these by the call shapes in the round region, not by prose.
+
+**Check (a real scan, not a claim).**
+`cmd/agent/worker_round_dispatch_only_test.go` parses `cli_tasks_worker.go`'s
+round loop and FAILS on any `*Tick / *Sweep / *GC / *Reap` call between the
+round's dispatch marker and its claim; it was proved red against a planted call.
+Run it before and after any change near the worker loop:
+
+```bash
+go test ./cmd/agent/ -run '^TestWorkerRoundIsDispatchOnly$' -count=1
+```
+
+A green from a `-run` that matches no test (`no tests to run`) is NOT a pass —
+use the exact anchored name above (Rule 36's vacuum-green trap).
+
+## Project-local resource inventory — C++ compiler bug-hunting (this host)
+
+> Operator instruction 2026-12-11: keep the "which compilers do we have, where are
+> they, what was built/tested" facts project-visible. This is a deliberate,
+> named exception to this file's general rule that host-local material belongs
+> in the untracked `GOPI.md`: the operator asked for these facts in PROJECT.md
+> specifically. The same pointer is also in `GOPI.md`. The AUTHORITATIVE,
+> machine-readable list is `/home/user/work/cxx-hunt/tools/compilers.sh`
+> (`GCC_LIST` + `CLANG_LIST` array); that file is the single source of truth —
+> do not let these tables drift from it (Rule 14).
+
+**Machine**: this project work runs on **this host** (not sager, not peer1). Compiler
+binaries exist ONLY on HP, under `/mnt/sda1` and `/mnt/sda2`; the same absolute
+paths do NOT exist on sager. Do not go to sager to look for these binaries.
+`/mnt/sda1` and `/mnt/sda2` roots are root:root; the writable project trees are
+`/mnt/sda1/gccdev` and `/mnt/sda2/clangdev`.
+
+**All 15 compiler binaries (verified 2026-12-11: `-x` + `--version` match):**
+
+| Registered as | Absolute path | Kind |
+|---|---|---|
+| gcc 11.4.0 | `/usr/bin/g++-11` | system |
+| gcc 14.4.0 | `/mnt/sda1/gccdev/gccs-install/14.4.0/bin/g++` | source build |
+| gcc 15.3.0 | `/mnt/sda1/gccdev/gccs-install/15.3.0/bin/g++` | source build |
+| gcc 16.2.0 | `/mnt/sda1/gccdev/install/bin/g++` | source build |
+| clang 13.0.1 | `/mnt/sda1/gccdev/clangdev/build/clang-13.0.1-asserts/bin/clang++` | source build (assertions ON; 唯一 13 版源码构建) |
+| clang 14.0.6 | `/mnt/sda1/gccdev/clangdev/install/clang-14.0.6/bin/clang++` | source build |
+| clang 15.0.7 | `/mnt/sda1/gccdev/clangdev/install/clang-15.0.7/bin/clang++` | source build |
+| clang 16.0.6 | `/mnt/sda1/gccdev/clangdev/install/clang-16.0.6/bin/clang++` | source build |
+| clang 17.0.6 | `/mnt/sda1/gccdev/clangdev/install/clang-17.0.6/bin/clang++` | source build |
+| clang 20.1.8 | `/mnt/sda2/clangdev/build/clang-20.1.8-full/bin/clang++` | source build, assertions ON |
+| clang 21.1.8 | `/mnt/sda2/clangdev/build/clang-21.1.8-full/bin/clang++` | source build, assertions ON |
+| clang 22.1.8 | `/mnt/sda2/clangdev/build/clang-22.1.8/bin/clang++` | source build, assertions ON (另有 assert 安装树 /mnt/sda2/clangdev/install/clang-22.1.8/bin/clang++ 同源) |
+| clang 23.1.7 | `/mnt/sda1/gccdev/clangdev/build/clang-23.1.7/bin/clang-23` | source build, assertions ON |
+| clang 22.1.8-assert | `/mnt/sda2/clangdev/install/clang-22.1.8/bin/clang++` | source build, assertions ON (与上面 22.1.8 同源，安装树副本) |
+| clang 23.1.7-assert | `/mnt/sda1/gccdev/clangdev/build/clang-23.1.7/bin/clang-23` | source build, assertions ON |
+
+**Running a matrix**: `source tools/compilers.sh` then `cc_matrix <file.C>`; env
+`CC_INC=-isystem /usr/include/c++/11 -isystem /usr/include/x86_64-linux-gnu/c++/11`,
+`CC_LIB=-L/usr/lib/gcc/x86_64-linux-gnu/11`, and `LD_LIBRARY_PATH` pointing at
+clang-17 lib64 are required — clang's GCC-install-dir auto-detection fails on
+this host and `-fsyntax-only` otherwise gives false negatives. Test verdict is
+the RUN exit code, never the compile output.
+
+**Test coverage to date** (detail in `/home/user/work/cxx-hunt/findings/compiler-testsuite-coverage.md`):
+GCC 15.3.0 and 14.4.0 ran full DejaGnu (gcc/g++/libstdc++; residual FAILs are
+guality/`-flto` debug-info environmental, real semantic regressions 0); GCC
+16.2.0 rerun completed but g++ channel first hit a stale `.so` symlink, fixed
+and rerun to 268159 PASS/1 environmental FAIL. clang 13/14/15/16/17/22/23 ran
+full check-clang (all residual failures environmental: missing g++-12,
+`GLIBCXX_3.4.32`, BUILD_SHARED_LIBS=OFF, or local research patches). clang
+20/21 have only lit prefix subsets, not full check-clang. The 2026-12-11 study
+matrix used only 4 of the 15 (gcc 11.4/16.2, clang 13/17) as a deliberate
+minimal first-day boundary; the other 11 were listed as not-run, never counted
+as passes.

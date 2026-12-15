@@ -948,6 +948,27 @@ func runeCells(r rune) int {
 	}
 }
 
+// RuneCells is ONE rune's width in terminal CELLS — the EXPORTED face of
+// runeCells, and the repository's single per-rune width reading.
+//
+// WHY IT IS EXPORTED (2026-12-10, task 01a25bfc). Two packages — internal/
+// replayplay and internal/uiclient — had to place runes at columns and reached
+// for github.com/mattn/go-runewidth instead of asking here. That library
+// snapshots the locale ONCE in its own init(), which runs before any TestMain, so
+// the GOPI_AMBIGUOUS_WIDTH pin (internal/testutil's suite pin) was structurally
+// unable to reach them: the same fixture measured 1 cell under LC_ALL=C and 2
+// under LANG=zh_CN.UTF-8, and the separator row lost the spaces between its three
+// dots in the CJK reading. The defect was not "two call sites are wrong", it was
+// "there were two sources of truth and one of them could not be pinned" — so the
+// answer is an EXPORTED reading that consults the environment AT CALL TIME, plus
+// a gate (internal/standards' TestNoRunewidthBypassOutsideLineedit) that refuses
+// any new import of that library outside this package.
+//
+// The measurement does not change when an existing caller moves onto it: this is
+// runeCells, unchanged — the same W/F table, the same A-class delegation to
+// internal/config, the same zero for the combining marks.
+func RuneCells(r rune) int { return runeCells(r) }
+
 // wideRanges are the East Asian Wide/Fullwidth blocks (Unicode East Asian Width
 // property W and F) — the practical set a terminal renders double-width; a rune
 // outside the list is one cell. W/F is ENVIRONMENT-INDEPENDENT (always two

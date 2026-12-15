@@ -84,7 +84,7 @@ R1="$(new_repo leak)"
 D1="$(digest "$R1/docs/hero.png")"
 {
   printf 'image-sha256: %s\n' "$D1"
-  printf 'the build ran from /home/nick/src/gopi and printed this\n'
+  printf 'the build ran from /home/user/src/gopi and printed this\n'
 } >"$R1/docs/hero-source.txt"
 commit_all "$R1" "leaky sidecar"
 out="$(run_checker "$R1")"; rc=$?

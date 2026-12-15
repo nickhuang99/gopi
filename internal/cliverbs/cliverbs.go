@@ -108,6 +108,14 @@ const (
 	// 01a1acc8: `gopi text2img_verify` reaches the agent-creation path instead
 	// of a refusal).
 	Text2imgVerify = "text2img-verify"
+	// Canvas is the `gopi tool canvas` verb — draw a character canvas from a
+	// line-oriented script (internal/canvas) and print it. Named here because a
+	// SECOND package must spell it: internal/config's positional-verb guard
+	// refuses the group's leaves in a leftover positional, and that vocabulary is
+	// derived from this constant rather than typed twice (Rules 1b/13/14). The
+	// word carries no underscore, so it is NOT one of the naming exceptions — it
+	// is an ordinary dash-cased leaf like `scratch-gc` and `ledger-window`.
+	Canvas = "canvas"
 	// Chat is the `gopi chat` verb — the conversational console this agent
 	// RUNS IN when the operator talks to it, and therefore the ONE surface
 	// whose screen is the operator's own view of the answer. It is named here
@@ -553,14 +561,54 @@ const TaskClearGroundWord = "clear-ground"
 // TaskUpdateForceFlag has above, so the two halves cannot drift.
 const TaskClearGroundFlag = "--" + TaskClearGroundWord
 
+// TaskKindWord / TaskArtifactsDirWord are `gopi task update`'s SHAPE-DECLARATION
+// pair — the two flags that let a row say WHICH deliverable shape it has
+// (already-submitted rows had no way to say it, and the close-out could only
+// answer `produced-nothing` or `unverified`).
+//
+// WHY THEY LIVE HERE (Rule 13/14, the same measured reason TaskClearGroundFlag
+// carries): the declarations are WRITTEN by internal/tools
+// (task_delivery_declare.go) and ADMITTED by cmd/agent's flag table, and the
+// tools side renders both receipts and refusals. internal/tools cannot import
+// package main, so a constant declared only in cli_tasks.go would be a bare
+// literal on the tools side — the mirror defect Rule 1 bans, on the two strings
+// the operator then types.
+const TaskKindWord = "kind"
+
+// TaskKindFlag is the dashed spelling — DERIVED.
+const TaskKindFlag = "--" + TaskKindWord
+
+// TaskArtifactsDirWord names WHERE a declared-artifact row's files are. It is
+// the second half of the artifact shape: `kind` says WHICH measurement to take,
+// this says in which directory, and neither is a third shape.
+const TaskArtifactsDirWord = "artifacts-dir"
+
+// TaskArtifactsDirFlag is the dashed spelling — DERIVED.
+const TaskArtifactsDirFlag = "--" + TaskArtifactsDirWord
+
 // TaskReasonWord is the `--reason` carried by every edit door that records a WHY
-// (`gopi task update`'s status moves, its briefing revision, its reparent and
-// the ground clear). The tools side renders it inside the ground refusal, so it
-// lives here rather than as a literal on each side.
+// (`gopi task update`'s status moves, its briefing revision, its reparent, its
+// ground clear and its deliverable-shape declaration). The tools side renders
+// it inside the ground refusal, so it lives here rather than as a literal on
+// each side.
 const TaskReasonWord = "reason"
 
 // TaskReasonFlag is the dashed spelling — DERIVED, the same shape above.
 const TaskReasonFlag = "--" + TaskReasonWord
+
+// TaskStatusWord is `--status` on `gopi task update` / `gopi task list` — the
+// flag that names WHICH state a row moves to (or is filtered by).
+//
+// WHY IT LIVES HERE (Rule 13/14, the same measured reason TaskClearGroundFlag
+// carries): internal/tools RENDERS this flag inside the resume-ground refusal
+// (the close-out route an operator is sent to) while cmd/agent PARSES it — and a
+// tools-side literal would be the mirror defect Rule 1 bans, on the one string
+// the operator then types. cmd/agent's own spelling stays the parser-side
+// constant (cli_tasks.go's taskStatusFlagName, whose test holds the two equal).
+const TaskStatusWord = "status"
+
+// TaskStatusFlag is the dashed spelling — DERIVED, the same shape above.
+const TaskStatusFlag = "--" + TaskStatusWord
 
 // TaskIDWord / TaskIDFlag are the `--task-id` selector — the ROW ADDRESS of the
 // task ledger (submit's id, the manual push's single-row choice, and the row
@@ -585,6 +633,25 @@ const TaskIDWord = "task-id"
 // TaskIDFlag is the dashed spelling — DERIVED from the word above (Rule 13:
 // the two halves of one capability cannot drift apart).
 const TaskIDFlag = "--" + TaskIDWord
+
+// TaskRepoWord is the `--repo` of `gopi task update` — the SECOND half of the
+// deliberate TWO-step move that re-points a row's recorded ground, and the door
+// every ground refusal sends its reader to.
+//
+// WHY IT IS A SHARED WORD (Rule 13/14, measured 2026-12-07): TWO packages render
+// it into an operator-facing sentence. internal/tools does so in
+// TaskRepairGroundResetRefusalFmt and TaskGroundClearedMovedHint (where it was
+// private as `TaskRepairRepoVerb`), and internal/devworkspace now does so in the
+// anchor refusal (deliveryAnchorRepairFmt) — the sentence a run prints when its
+// row still records a ground this attempt cannot publish from. A literal on
+// either side is exactly the mirror Rule 13 bans, on the one string whose drift
+// prints a command the operator then types.
+//
+// THE WORD/FLAG SPLIT above does NOT apply here: this package declares no
+// derivable bare word for it, because cmd/agent's parser takes the word `repo`
+// from several verbs' flag tables (merge, successor, update) and none of them is
+// this door's identity. What is shared is the DASHED spelling the operator types.
+const TaskRepoFlag = "--repo"
 
 // (THE `gopi memory sync` COMMAND LINE IS NOT IN THIS PACKAGE — 2026-11-06,
 // because the verb's spelling belongs beside the argv that carries it. `MemorySyncVerb`, `MemorySyncPeerFlag`,

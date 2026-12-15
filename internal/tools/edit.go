@@ -124,6 +124,16 @@ func editImpl(path string, oldStr string, newStr string, replaceAll bool, follow
 	if reason := cloneGroundFileWriteRefusal(expanded, cloneGroundFileWriteOpEdit); reason != "" {
 		return fmt.Errorf("%s", reason)
 	}
+	// FOREIGN-GROUND guard, the edit face (measured 2026-11-25, row 01a21040):
+	// a run wrote its files — and a commit — into ANOTHER run's clone ground with
+	// a plain `cd`, and no guard on this path objected, because the shared-checkout
+	// predicate above speaks only about the merger's declared repos. This one binds
+	// the writable ground to the one the runner announced (GOPI_RUN_GROUND) and
+	// refuses a foreign `<workspace_root>/<task-id>` BY NAME. It sits beside the
+	// shared-checkout face so both are asked before the atomic leg.
+	if reason := foreignGroundWriteRefusal(expanded, foreignGroundOpEdit); reason != "" {
+		return fmt.Errorf("%s", reason)
+	}
 	// Write via the shared atomic path (write.go's atomicWriteFile): the bytes
 	// are staged in a same-directory temp file, fsynced, and renamed over the
 	// target. Two bugs this fixes vs the old os.WriteFile(path, …, 0644):

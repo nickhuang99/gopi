@@ -128,6 +128,7 @@ var FamilyLeaves = []FamilyLeaf{
 	// tool — the local tools under one noun (`gopi tool -h`).
 	{Family: Tool, Leaf: Act},
 	{Family: Tool, Leaf: "annotate"},
+	{Family: Tool, Leaf: Canvas},
 	{Family: Tool, Leaf: Capture},
 	{Family: Tool, Leaf: CodeSearch},
 	{Family: Tool, Leaf: "gif"},

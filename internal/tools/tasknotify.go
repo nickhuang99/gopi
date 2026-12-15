@@ -17,15 +17,17 @@ package tools
 // only overrides for a one-off run:
 //
 //	settings.json "notify": { "webhook": "", "cmd": "", "events":
-//	  "claimed,in_progress,completed,failed,superseded", "pattern": "", "async": false }
+//	  "<every synthetic alarm>,cancelled,completed,failed,superseded", "pattern": "", "async": false }
 //	GOPI_TASK_NOTIFY_WEBHOOK  webhook URL to POST the JSON payload to
 //	GOPI_TASK_NOTIFY_CMD      shell command to run with the payload on stdin
 //	GOPI_TASK_NOTIFY_EVENTS   comma list of statuses/synthetic alarms that
-//	                          fire (default
-//	                          "claimed,in_progress,completed,failed,superseded";
+//	                          fire (default: EVERY synthetic alarm in
+//	                          taskNotifyAlarmEvents, plus the terminal
+//	                          statuses cancelled,completed,failed,
+//	                          superseded — see taskNotifyEventsDefault);
 //	                          "all"/"any" = every status incl.
-//	                          pending/cancelled PLUS every synthetic alarm
-//	                          — taskNotifyAlarmEvents is that list)
+//	                          pending/claimed/in_progress/verified PLUS
+//	                          every synthetic alarm)
 //	GOPI_TASK_NOTIFY_PATTERN  glob filter (task_type_pattern equivalent)
 //	                          matched against the task's tags AND task_id;
 //	                          empty = broadcast (every task)
@@ -123,12 +125,32 @@ const (
 	//     --cancel-source`), never by the worker/mover paths, so it cannot
 	//     become the noise that keeps `in_progress` out of a narrow list.
 	//
-	// The recorded EXCLUSIONS are `pending`, `cancelled` and `verified` —
-	// three, not zero and not one: see taskNotifyEventsExcludedDefault
-	// below for the reason each carries, and
-	// TestTaskNotifyEventsDecidedStatusesAreExactly for why the LIST is
-	// pinned (moving a status out of the default set and into the table is
-	// a policy change, and it must edit that test and this comment too).
+	// The recorded EXCLUSIONS are `pending`, `claimed`, `in_progress` and
+	// `verified` — see taskNotifyEventsExcludedDefault below for the reason
+	// each carries, and TestTaskNotifyEventsDecidedStatusesAreExactly for
+	// why the LIST is pinned (moving a status out of the default set and
+	// into the table is a policy change, and it must edit that test and
+	// this comment too).
+	//
+	// WHY THE DEFAULT IS NOW THE "ALARM CLASS" INSTEAD OF THE FULL PROGRESS
+	// SET (2026-12-06, task 01a2485a). The default used to be
+	// claimed,in_progress,completed,failed,superseded. Measured on this
+	// host's own sink (`~/.gopi/notify/task-events.jsonl`, 8,581 rows):
+	// claimed 2,054 (23.9%) + in_progress 2,042 (23.8%) = 47.7% of every
+	// event ever delivered, and neither one can ever say "something is
+	// wrong" — they say "a row moved along", which the reader sees again at
+	// completed. They are now DEFAULT-OFF and opt-in (`events=claimed,…`).
+	//
+	// The narrowing is HALF the change; the other half is the widening that
+	// keeps it honest: every synthetic ALARM in taskNotifyAlarmEvents is now
+	// a default member. Before this, an operator with an untouched config
+	// heard about `merge-reverted` / `build-failed` / `stale` /
+	// `worktree-orphan` / `writeback-lost` NOT AT ALL — the eleven alarms
+	// GOTI.md §4.3 lists as "subscribable but currently not subscribed".
+	// Narrowing the status list without widening the alarm list would have
+	// traded "too many" for "silently missing", which is the failure this
+	// pipeline has already paid for once (row 01a2475b: a verdict that never
+	// arrived). The two directions are ONE decision, recorded here.
 	//
 	// --- end of the decision site: the members and the exclusion table ---
 	taskNotifyEventsAll = "all"
@@ -307,23 +329,26 @@ var taskNotifyEventsExcludedDefault = map[string]string{
 		"(task-notify-terminal-gap, 2026-09-12 — the same reason the default " +
 		"member table above has never listed it.)",
 
-	taskStatusCancelled: "writable and DELIVERABLE on subscription, but not a " +
-		"default: the default is the narrow set an operator who configured nothing " +
-		"gets, and `cancelled` is a decision already taken by the operator's OWN " +
-		"list (the measured host settings.json carries " +
-		"claimed,in_progress,completed,failed,stale,build-failed,cancelled). Adding " +
-		"it here would change nothing on that host and would only widen the " +
-		"untouched-config default, which is a noise-budget decision this fix has no " +
-		"mandate to make. NB this is NOT the `superseded` case: cancelled was " +
-		"reachable in practice via the operator's list, superseded was in NEITHER " +
-		"the default nor that list — undeliverable in every configuration.",
+	taskStatusClaimed: "row PICKUP, not a state of the work: `claimed` says a holder " +
+		"took the row and nothing else, and it is the single most numerous event in " +
+		"the stream (measured 2026-12-06 on this host's sink: 2,054 of 8,581 rows, " +
+		"23.9%). A reader cannot act on it — the same row announces its real outcome " +
+		"at completed/failed — so it is DEFAULT-OFF and a deliberate " +
+		"`events=claimed,…` subscription. Deliverable in full; absent from the " +
+		"untouched-config default.",
+
+	taskStatusInProgress: "work STARTED, which is the second half of the same " +
+		"non-signal as `claimed` (measured on the same sink: 2,042 of 8,581 rows, " +
+		"23.8%). Together with `claimed` it was 47.7% of everything delivered and " +
+		"neither can ever mean \"something is wrong\". DEFAULT-OFF, deliverable on " +
+		"subscription — the narrowing task 01a2485a made, in exchange for every " +
+		"synthetic alarm becoming a default member (see taskNotifyEventsDefault).",
 
 	taskStatusVerified: "writable and DELIVERABLE on subscription, but not a " +
-		"default, on the same noise-budget reasoning as cancelled above: `verified` " +
-		"is the verify loop's UPGRADE of a row that already announced `completed`, so " +
-		"defaulting it would double-report one lifecycle unless the operator asks " +
-		"(and the measured host does not list it). Recorded here rather than left " +
-		"unmentioned so the choice is a decision on the record, not silence.",
+		"default, on the same noise-budget reasoning as claimed/in_progress above: " +
+		"`verified` is the verify loop's UPGRADE of a row that already announced " +
+		"`completed`, so defaulting it would double-report one lifecycle unless the " +
+		"operator asks. Recorded here rather than left.",
 }
 
 // taskNotifyEventsExcludedDefaultMembers is the SET view of the table above:
@@ -344,43 +369,63 @@ var taskNotifyEventsExcludedDefaultMembers = func() map[string]bool {
 // WHAT IS IN IT, AND WHY EACH ONE IS. It is not a list of conveniences: each
 // member is a transition an operator reads as news about work they own.
 //
-//	claimed      — "the row was picked up" (the original P2 migration set)
-//	in_progress  — "work started"
-//	completed    — "the work finished" (success)
+//	completed    — "the work finished" (success) — the ONE signal that a row
+//	               is over; without it nothing else in this set can be read
+//	               as progress at all
 //	failed       — "the work finished" (with a verdict to act on)
+//	cancelled    — "the row was called off": a writable terminal status whose
+//	               reader must know the work will never arrive (GOPI.md §4.3
+//	               names failed/build-failed/cancelled as the PM's alarm set)
 //	superseded   — "the row is retired because a SUCCESSOR carries the work":
-//	               the Rule-33 release signal for its parked children, the
-//	               rank-3 lifecycle peer of the allow-listed `cancelled`, and
-//	               written only by an explicit decision (never by a mover
-//	               path) — see the decision-site comment above.
+//	               the Rule-33 release signal for its parked children
 //
-// `cancelled` and `verified` are deliberately NOT default members either —
-// they are writable and fully deliverable on subscription, but the default is
-// the set an operator who configured NOTHING gets, and both are a noise-budget
-// decision rather than a gap: they are RECORDED as exclusions below with that
-// reason, which is the difference between "the decision is this" and the
-// `superseded` defect (in neither table, in no configuration deliverable).
+// WHAT IS NOT, and the measured reason: `claimed` and `in_progress`. They say
+// "a row moved along", which the reader learns again — with a verdict — at
+// completed/failed. On this host's own sink they are 4,096 of 8,581 delivered
+// events (47.7%), and neither can ever be the news that something is wrong.
+// They stay fully deliverable (`events=claimed,in_progress,…`), they are just
+// no longer the set an operator who configured nothing is handed. `pending`
+// and `verified` keep their recorded exclusions below.
 var taskNotifyEventsMembers = []string{
-	taskStatusClaimed,
-	taskStatusInProgress,
+	taskStatusCancelled,
 	taskStatusCompleted,
 	taskStatusFailed,
 	taskStatusSuperseded,
 }
 
 // taskNotifyEventsDefault is the wire string the default members render to.
-// Built from taskNotifyEventsMembers (below) so the string and the table
-// cannot drift; taskStatusSet/taskNotifyEventsMembers hold the constants, so
-// no status literal is spelled in the default itself (Rule 1/13).
+// Built from taskNotifyEventsMembers AND taskNotifyAlarmEvents so the string
+// and the tables cannot drift; the member table holds status constants and the
+// alarm registry holds the alarm constants, so no wire literal is spelled in
+// the default itself (Rule 1/13).
 //
-// FUNCTION, not a package-level var initialised from taskStatusWritable: it
-// keeps the package's variable-init order clear (taskStatusWritable and the
-// tables above are all initialised in the same file set, and a package-level
-// call here would depend on which file's var block the compiler reaches
-// first). callers are few and non-hot (loadTaskNotifyConfig runs once per
-// notify firing, already doing a settings read).
+// WHY THE ALARMS ARE IN THE DEFAULT (2026-12-06, task 01a2485a). The default
+// used to be the status list ALONE, which meant an operator who configured
+// nothing received no synthetic alarm at all: `build-failed`, `merge-reverted`,
+// `stale`, `worktree-orphan`, `writeback-lost` … were reachable only by
+// spelling `events=all` or by naming each one. That is the "subscribable but
+// never subscribed" set GOTI.md §4.3 records, and it made the narrowing below
+// unsafe on its own: shaving the progress statuses out of the default while
+// leaving the alarms out of it would have reduced volume by reducing what the
+// reader could LEARN. The two directions are one decision — the default is now
+// "every alarm, plus the terminal statuses that mean the work is over".
+//
+// Derived from the registry, never a second hand-list: an alarm added to
+// taskNotifyAlarmEvents is in the default by that act alone (the same Rule-2
+// property the "all" expansion has, and the reason
+// TestCovToolsNotifyAlarmRegistryIsTheSourceOfTruth can exist at all).
+//
+// FUNCTION, not a package-level var initialised from the tables: it keeps the
+// package's variable-init order clear (taskStatusWritable and the tables above
+// are all initialised in the same file set, and a package-level call here would
+// depend on which file's var block the compiler reaches first). Callers are few
+// and non-hot (loadTaskNotifyConfig runs once per notify firing, already doing a
+// settings read).
 func taskNotifyEventsDefault() string {
-	return strings.Join(taskNotifyEventsMembers, ",")
+	parts := make([]string, 0, len(taskNotifyEventsMembers)+len(taskNotifyAlarmEvents))
+	parts = append(parts, taskNotifyEventsMembers...)
+	parts = append(parts, taskNotifyAlarmEvents...)
+	return strings.Join(parts, ",")
 }
 
 // The five GOPI_TASK_NOTIFY_* env-var names, as local aliases into the
@@ -634,7 +679,11 @@ func notifyTaskTransition(prevStatus string, t *Task) {
 // whose config/events/pattern gates were a copy of this one.
 func notifyTaskTransitionDecorate(prevStatus string, t *Task, decorate taskNotifyPayloadDecorator) {
 	if t == nil || prevStatus == t.Status {
-		return // same-status writeback is an idempotent no-op, not a transition
+		// A same-status write records an event (it is not a silent no-op — see
+		// taskTransitionAllowed) but it is NOT a transition, so it does not
+		// notify. This guard is the reason the operator's stream stays silent
+		// on a re-statement even though the trail gained a row.
+		return
 	}
 	cfg := loadTaskNotifyConfig()
 	if !cfg.enabled() {
@@ -870,7 +919,7 @@ func taskNotifyCmd(cmdLine string, body []byte) (string, error) {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "sh", "-c", cmdLine)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = childGroupSysProcAttr()
 	cmd.Stdin = bytes.NewReader(taskNotifyCmdStdin(body))
 
 	var stdout, stderr bytes.Buffer

@@ -53,9 +53,12 @@ package tools
 // no announced ground is unaffected, and every `git push origin` that names no
 // refspec is unaffected (its destination is the caller's own upstream).
 //
-// The escape hatch is the one this file family already shares
-// (`GOPI_ALLOW_DANGEROUS=1`, read by the caller): an operator who has decided
-// to write a ref by hand is taking the blast radius deliberately.
+// The escape hatch is the one this file family already shares — the operator's
+// `allow_dangerous`: `GOPI_ALLOW_DANGEROUS` / `--allow-dangerous` reach it
+// through `dangerousEscapeOpen` (bash.go), and the settings DOCUMENT reaches it
+// through that same predicate's last arm (allow_dangerous_wiring.go), so a face
+// that never ran the run-path resolution is covered too. An operator who has
+// decided to write a ref by hand is taking the blast radius deliberately.
 
 import (
 	"os"
@@ -246,7 +249,7 @@ func guardCloneGroundPublishTarget(command, workdir string) string {
 
 // gitPublishSegmentRefusal judges ONE simple command for the publish guard.
 func gitPublishSegmentRefusal(seg refGuardClauseSegment, workdir, groundRef string) string {
-	clause := refGuardClause{runDir: seg.runDir, words: refGuardUnwrapShellHead(seg.words)}
+	clause := refGuardClause{runDir: seg.runDir, runDirUnreadable: seg.runDirUnreadable, words: refGuardUnwrapShellHead(seg.words), vars: seg.vars}
 	verb, rest, ok := refGuardGitSubcommand(clause.words)
 	if !ok || verb != gitPublishVerb {
 		return ""
@@ -274,7 +277,7 @@ func gitPublishSegmentRefusal(seg refGuardClauseSegment, workdir, groundRef stri
 			"commit is not on the server yet, re-run the row's delivery (the channel re-pulls, rebuilds " +
 			"and re-pushes its own branch) and report a push that is still refused in the run's own " +
 			"output; content that must land on another ref is an OPERATOR decision " +
-			"(GOPI_ALLOW_DANGEROUS=1 opens this guard deliberately)."
+			"" + cloneGroundHatchSentence
 	}
 	return ""
 }

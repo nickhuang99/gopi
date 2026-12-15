@@ -388,6 +388,16 @@ type x11Client struct {
 	extOp            map[string]byte
 	maxReq           int
 	release          int
+	// resourceBase/resourceMask are the connection-setup reply's
+	// resource-id-base and resource-id-mask (X11 protocol: bytes 4 and 8 of the
+	// setup body). They are what a client needs to MINT a legal resource id, and
+	// they were unread until a fixture had to mint one: `release` above is the
+	// server's RELEASE NUMBER (12101004 on Xvfb), not the id base, and a window
+	// created with it is refused BadDrawable — measured while writing
+	// x11inputonly_test.go. Nothing in production creates a resource (this client
+	// is deliberately read-only), so these are consulted by fixtures only.
+	resourceBase uint32
+	resourceMask uint32
 }
 
 // captureDisplayName returns the display to capture: the explicit argument,
@@ -995,6 +1005,8 @@ func (c *x11Client) parseSetup(display string, body []byte) error {
 	// answered an X error instead of an image. Keep this map next to the
 	// struct; it is the one place this client can silently lie.
 	c.release = int(binary.NativeEndian.Uint32(body[0:4]))
+	c.resourceBase = binary.NativeEndian.Uint32(body[4:8])
+	c.resourceMask = binary.NativeEndian.Uint32(body[8:12])
 	vendorLen := int(binary.NativeEndian.Uint16(body[16:18]))
 	c.maxReq = int(binary.NativeEndian.Uint16(body[18:20])) * 4
 	nScreens := int(body[20])
@@ -1143,7 +1155,7 @@ func x11CredentialLabel(c x11Credential, number int) string {
 // carries SEVERAL entries for one display number — the same number is forwarded
 // to this host under different client-side address spellings (a per-session
 // `localhost:N` entry injected by sshd's xauth, plus whatever spelling a real
-// client host used: on this host `nick-HP-Laptop:N`, `peer1:N`, `localhost:N`
+// client host used: on this host `this host:N`, `peer1:N`, `localhost:N`
 // and an empty Internet-name entry all coexist). Only the SERVER knows which
 // cookie its forward demon holds, so the client must offer them in the most
 // likely order:
@@ -1159,7 +1171,7 @@ func x11CredentialLabel(c x11Credential, number int) string {
 //
 // Reading the first matching entry instead of trying them is what shipped the
 // "X11 connection rejected because of wrong authentication" defect: the file
-// happened to list a foreign `nick-HP-Laptop:11` entry first, so a live,
+// happened to list a foreign `this host:11` entry first, so a live,
 // answerable forward on localhost:11 was refused on a correct display. Every
 // candidate is cheap (one setup exchange), so the search is bounded by
 // x11AuthMaxCandidates and the connection still fails loudly when none is

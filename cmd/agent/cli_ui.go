@@ -47,7 +47,6 @@ import (
 	"github.com/nickhuang99/gopi/internal/scratch"
 	"github.com/nickhuang99/gopi/internal/sessionlayout"
 	"github.com/nickhuang99/gopi/internal/uiclient"
-	"golang.org/x/sys/unix"
 )
 
 // The `gopi ui` flag vocabulary. Named (Rule 1b) because the flag scanner, the
@@ -575,7 +574,7 @@ func terminalGeometry(out *os.File) (cols, rows int) {
 	if out == nil {
 		return 0, 0
 	}
-	ws, err := unix.IoctlGetWinsize(int(out.Fd()), unix.TIOCGWINSZ)
+	cols, rows, err := terminalWinsize(out.Fd())
 	if err != nil {
 		// Not a terminal (or no size to report): the surface degrades to the
 		// model's default. Recorded, not swallowed (Rule 15b) — the debug
@@ -585,7 +584,7 @@ func terminalGeometry(out *os.File) (cols, rows int) {
 		}
 		return 0, 0
 	}
-	return int(ws.Col), int(ws.Row)
+	return cols, rows
 }
 
 // uiTerminalClosedError is the sentinel class for "the terminal went away" —

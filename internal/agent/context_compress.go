@@ -377,8 +377,7 @@ func (c *Context) dropOldestTo(targetTokens, keepRecent int) (removed, blocks in
 		removed++
 	}
 	if removed > 0 {
-		c.PromptTokens = 0
-		c.PromptTokensIndex = 0
+		c.invalidatePromptMeasurement() // ONE writer: context.go's method, not a second spelling
 	}
 	return removed, blocks
 }

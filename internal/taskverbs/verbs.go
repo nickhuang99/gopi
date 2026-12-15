@@ -489,7 +489,8 @@ var FamilyVerbs = []string{
 	// SyncVerbs (`gopi task sync -h`) — advertising them here is the exact
 	// double-home this restructure removes (TestNoServiceOrSyncVerbInLedgerGroup).
 	Archive, Clone, DedupScan, Improvements, List,
-	Published, Search, Show, Status, Submit, SweepWorktrees,
+	Published,
+	Search, Show, Status, Submit, SweepWorktrees,
 	Update,
 }
 

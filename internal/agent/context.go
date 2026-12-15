@@ -9,13 +9,37 @@ import (
 )
 
 // DefaultContextWindow is the default token budget for conversation history.
-// The deployment window is 200000: DeepSeek V4 advertises a 1M-token context,
-// but prefill cost is the binding constraint — a 290K-token prefill measured
-// ~16s (internal/deepseek/client.go), so single tasks run in a ~200K
-// effective window. The original default was 900000 (1M minus completion
-// headroom); under it, trimming kicked in at 540K (0.6 × 900K) — far too
-// late for interactive round times.
-const DefaultContextWindow = 200000
+//
+// 400000 since 2026-12-12 (operator ruling), double the previous 200000. THE
+// REASON IS LONG-HORIZON INTERRUPTION, not prefill: at 200K the agent's
+// compaction fired at 150K (0.75 × 200K) and a long task crossed that waterline
+// repeatedly, so the conversation was cut again and again — measured on the
+// operator's own chat session, "removed 3 oldest message(s) … 150913 → 140429
+// tokens" mid-task. Every compaction is a discontinuity the model must absorb
+// (its recent reasoning is deleted and only the [IMPORTANT] notes survive), so
+// the CONFIGURED WINDOW is the knob an operator turns to trade prefill cost
+// against how often a long task is interrupted. It is configuration, never a
+// product constant: GOPI_CONTEXT_WINDOW / context_window / --context-window
+// each override it (CONFIG.md), and the send-time ceiling derives from it (see
+// RequestTokensCap) rather than restating a second number.
+//
+// HOW THE NUMBER MOVED, so a reader can judge the trade:
+//   - 900000 was the original default (1M minus completion headroom). Under it
+//     trimming fired at 540K, and a 290K-token prefill measured ~16s
+//     (internal/deepseek/client.go) — 15-30s per round late in a long task, too
+//     slow for interactive round times (devdoc/perf-vs-claude-fix-plan.md).
+//   - 200000 was the deployed window for that reason: it kept a late-task round
+//     responsive at the price of compacting early and often.
+//   - 400000 is the operator's correction after measuring the OTHER side of that
+//     trade: an interruption costs a whole round of re-orientation, and on a long
+//     task that cost repeats, while prefill cost is paid once per round and the
+//     prompt cache absorbs most of it. The compaction trigger moves from 150K to
+//     300K, so a session that used to be cut several times is not cut at all.
+//
+// DeepSeek V4 advertises a 1M-token context, so 400K still leaves the provider's
+// own limit far away; the constraint here remains prefill latency and cost, not a
+// hard model ceiling.
+const DefaultContextWindow = 400000
 
 // DefaultCompactTriggerRatio is the fraction of the context window at which the
 // ONE compression runs (context_compress.go). Below it the history is
@@ -62,12 +86,14 @@ const compactKeepRecentTokenCapDivisor = 4
 // results grow without bound — which is the same defect in the other direction.
 //
 // The value is a quarter of DefaultContextWindow, stated in tokens rather than
-// as a ratio of the window ON PURPOSE: the window is a deploy-time number
-// (GOPI_CONTEXT_WINDOW), and a floor that tracks it lets an operator "fix"
-// compression by enlarging the window — exactly the "turn the number up"
-// non-fix this change forbids. At the deployed 200K window the two readings
-// coincide, which is why the number is recognisable; at any other window the
-// ceiling stays the one this project measured its tail against.
+// as a ratio of the RUNTIME window ON PURPOSE: the runtime window is a
+// deploy-time number (GOPI_CONTEXT_WINDOW), and a floor that tracked it would
+// let an operator "fix" compression by enlarging the window — exactly the "turn
+// the number up" non-fix this change forbids. It is therefore derived from the
+// COMPILED-IN default (a quarter of 400000 = 100000 since the 2026-12-12 window
+// doubling; 50000 at the old 200K), never from Agent.ContextWindow, so
+// `--context-window 2000000` moves the trigger and leaves this ceiling where the
+// project measured its tail against.
 const compactKeepRecentTokensCap = DefaultContextWindow / compactKeepRecentTokenCapDivisor
 
 // Harness-injection markers. harnessMessagePrefix opens every user message the
@@ -231,6 +257,75 @@ func (c *Context) SetPromptTokens(tokens int) {
 	c.PromptTokensIndex = len(c.Messages)
 }
 
+// invalidatePromptMeasurement drops a measured prompt count whose covered RANGE
+// no longer exists in this context's message array.
+//
+// THE RANGE **IS** THE MEASUREMENT'S MEANING, not a bookkeeping detail:
+// PromptTokensIndex counts the messages the API's answer was taken over, so the
+// number is usable only while messages[0:PromptTokensIndex] are the SAME messages.
+// Every in-place mutation breaks that — a deletion, a content replacement, a slice
+// out of the middle, a prepend — and the break is SILENT: the coverage test
+// `PromptTokensIndex <= len(Messages)` self-heals by itself as soon as the tail
+// grows back to the number of messages that were removed, and the stale base is
+// then used again as though it described the current prefix.
+//
+// MEASURED (task 01a22510, session 1c314185): 46 of 3667 rows written with
+// `prediction_anchored: true` came back more than 500 tokens out — worst 24,549
+// (16.4%) — and the worst row's predicted_tokens was byte-identical to a
+// server_prompt_tokens from six requests earlier. That is not tokenizer error; it
+// is a measurement taken from a larger, different history being used as this
+// request's prefix.
+//
+// ONE writer (Rule 14): the compression, the tool-pair trim, the committed-area
+// trim and the self-record prepend all call this, so "which paths invalidate" can
+// never drift into two answers. Every path that removes or replaces covered
+// content calls it; a path that only APPENDS must not.
+func (c *Context) invalidatePromptMeasurement() {
+	c.invalidatePromptMeasurementFrom(0)
+}
+
+// invalidatePromptMeasurementFrom drops the measurement when the incoming edit
+// touches the prefix the API's count was taken over.
+//
+// lowestTouched is the LOWEST index the edit alters (deletes, rewrites, shifts
+// down, prepends). Everything at or after PromptTokensIndex is the TAIL — the
+// region the estimate re-prices on every reading — so an edit that begins there
+// leaves the measured prefix byte-identical and the anchor is still true. An edit
+// that begins before it changes the very messages the count was taken over, so
+// the number describes a history that no longer exists here.
+func (c *Context) invalidatePromptMeasurementFrom(lowestTouched int) {
+	if c == nil || c.PromptTokens == 0 {
+		return
+	}
+	if lowestTouched >= c.PromptTokensIndex {
+		return // the covered prefix is untouched: the tail change is priced anyway
+	}
+	c.PromptTokens = 0
+	c.PromptTokensIndex = 0
+}
+
+// seedMessages replaces the whole array with a caller-held history (the chat
+// surfaces re-seed from their own transcript every turn) and drops a measurement
+// the new array can no longer stand on.
+//
+// THE ONLY CONDITION THAT MATTERS HERE IS A SHRINK: a history that is at least as
+// long as the covered prefix is the previous array plus appends (the ordinary
+// turn), so the measurement still describes messages[0:PromptTokensIndex]. A
+// history SHORTER than that index means the transcript was truncated (`/clear`,
+// a resume checkpoint with a message limit) and the index now points at messages
+// that never existed — the state the coverage test heals into by itself once the
+// conversation grows back to that length, which is exactly how a stale base is
+// put back into service.
+func (c *Context) seedMessages(history []deepseek.Message) {
+	if c == nil {
+		return
+	}
+	if len(history) < c.PromptTokensIndex {
+		c.invalidatePromptMeasurement()
+	}
+	c.Messages = append([]deepseek.Message{}, history...)
+}
+
 // AddMessage appends a message to the conversation history.
 func (c *Context) AddMessage(msg deepseek.Message) {
 	c.Messages = append(c.Messages, msg)
@@ -356,6 +451,10 @@ func (c *Context) RemoveToolPair(toolUseID, replaceWith string) (removed int, re
 			// for the one-line conclusion — the dead end stays visible as a
 			// "don't retry" record, without its bulky output.
 			c.Messages[ti].Content = replaceWith
+			// The covered prefix may have just been REWRITTEN (the tool result the
+			// measurement included is no longer those bytes), so the count stops
+			// describing this array.
+			c.invalidatePromptMeasurementFrom(ti)
 			return 0, true
 		}
 		// Drop the tool result first (higher index).
@@ -364,10 +463,12 @@ func (c *Context) RemoveToolPair(toolUseID, replaceWith string) (removed int, re
 			// The assistant message held only this call and no text — remove
 			// the whole message.
 			c.Messages = append(c.Messages[:i], c.Messages[i+1:]...)
+			c.invalidatePromptMeasurementFrom(i)
 			return 2, false
 		}
 		// Keep the assistant message; drop just this one tool call.
 		asst.ToolCalls = append(asst.ToolCalls[:idx], asst.ToolCalls[idx+1:]...)
+		c.invalidatePromptMeasurementFrom(i) // the covered prefix shrank by one message at i
 		return 1, false
 	}
 	return 0, false

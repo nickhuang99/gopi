@@ -248,6 +248,7 @@ var PositionalVerbs = []string{
 	"archive",
 	"brew",
 	verbAliasBuildInfo, // (c) the `gopi version` synonym — see cli_verb_guard.go's class (c)
+	"canvas",
 	"capture",
 	"chat",
 	"checkpoint",
@@ -588,6 +589,7 @@ var aliasAddresses = map[string]string{
 	positionalVerbUnderscoreTwin(cliverbs.ScreenReplayVerb): cliverbs.ScreenReplayVerb,
 	"sandbox": "tool sandbox",
 	"tokens":  "tool tokens",
+	"canvas":  cliverbs.Tool + " " + cliverbs.Canvas,
 
 	// G group → the SPELLING twins (class (b)) whose corrected line used to be
 	// the flat word itself — which is REFUSED now (epic verb-retirement,

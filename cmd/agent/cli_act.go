@@ -25,6 +25,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -94,9 +95,44 @@ every route tried plus any live local display.
 Sub-actions:
   gopi tool act info                      Read-only readiness probe (no input).
   gopi tool act move X Y                  Warp the pointer to root coordinates.
-  gopi tool act click [--button N]        Press+release a button at the pointer.
+  gopi tool act click [--button N]        Point the input focus at the window
+                                          under the pointer, then press+release
+                                          a button there.
   gopi tool act type [--text STR]         Type text (escape sequences decoded).
   gopi tool act key [--key NAME]          Press one named key.
+
+What ` + "`click`" + ` does about the INPUT FOCUS (measured, task 01a20d23):
+  XTEST injects as a real device would, so a faked KEY goes to whichever window
+  holds the input focus — and clicking a window does not, on its own, put the
+  focus there. On a bare Xvfb the focus is usually PointerRoot (0x1), "whoever
+  the pointer is over", which HIDES that: the keys followed the pointer by
+  coincidence. The moment any client sets a focus to a specific window (our own
+  --self does; so does a click-to-focus window manager) the coincidence stops
+  and move→click→type types into the WRONG window, while the result still said
+  the click landed.
+  So ` + "`click`" + ` now states the address it implies: it resolves the child window
+  under the pointer with QueryPointer, asks the server for the input focus there
+  (XSetInputFocus), presses the button, and READS THE FOCUS BACK. The result
+  carries focus_before / focus_after / focus_target / focus_mode, so a caller
+  can tell "the keys will go where I clicked" from "they will go wherever the
+  focus already was" without a second guess. Two cases leave the focus alone and
+  say so in focus_mode: the pointer is over the ROOT window's own background
+  (there is no child to focus, and focusing None would DROP the keys), and the
+  window under the pointer cannot be resolved. It never moves the pointer —
+  ` + "`act move`" + ` owns the pointer.
+
+Who receives the keys (type and key only):
+  The recipient is resolved BEFORE a single event is injected, because XTEST
+  delivers to nobody without complaint when nothing holds the input:
+    focus is a real window   → that window receives the keys
+    focus is PointerRoot     → the window under the pointer receives them
+                               (the WM-less/Xvfb case: only the pointer decides)
+    focus is None, or
+    PointerRoot with the pointer on the root window's own background
+                             → NO window receives them, so the verb REFUSES
+                               (non-zero exit) and prints the focus, the pointer
+                               and the recipient it read. Nothing is typed.
+  The JSON carries the answer as "recipient" on a run that did inject.
 
 Addressing — --self (type and key only):
   By default the synthetic keys go wherever the server's input focus already
@@ -405,6 +441,44 @@ func decodeActHexEscape(kind byte, rest string) (rune, int, error) {
 	return r, width, nil
 }
 
+// actKeyRecipient resolves who will receive the keys BEFORE any is injected and
+// records it on the result. It is the CLI half of internal/shot's
+// keyrecipient.go gate.
+//
+// WHY IT IS HERE AS WELL AS IN THE X11 LAYER: the actuator refuses on its own
+// (defence in depth — a library caller gets the same protection), but only the
+// CLI can put the reading into the JSON evidence, and only the CLI can say which
+// VERB was refused and on which display. Two causes stay distinguishable, exactly
+// as in the X11 layer: no recipient at all (ErrNoKeyRecipient — inject nothing,
+// say who would have received them) versus "the display could not be read" (a
+// broken connection, which is a different defect).
+func actKeyRecipient(a *shot.XActuator, verb string, res *actResult) error {
+	rec, err := a.KeyRecipient()
+	if err != nil {
+		return actRecipientRefusal(err, verb)
+	}
+	res.Recipient = rec.Evidence()
+	return nil
+}
+
+// actRecipientRefusal renders the TWO causes differently, because they call for
+// different actions and a single message would hide which one happened (Rule 15):
+//
+//   - ErrNoKeyRecipient: the keys have nowhere to go. Nothing was injected, and
+//     the fix is to point at a window (or address this process's own with --self).
+//   - anything else: the display could not be READ, so this run cannot say who
+//     would have received the keys — a connection/authority defect, not a
+//     mis-targeted action.
+//
+// It wraps with %w in both arms, so a caller (and the tests) can still test the
+// sentinel after the CLI's own context is added.
+func actRecipientRefusal(err error, verb string) error {
+	if errors.Is(err, shot.ErrNoKeyRecipient) {
+		return fmt.Errorf("nothing would receive the keys, so %q injected NOTHING: %w", verb, err)
+	}
+	return fmt.Errorf("%q could not resolve who receives the keys (the display could not be read): %w", verb, err)
+}
+
 // actEnterSuffix is the JSON detail tail reporting that the returned text
 // carries the Return `--enter` appended.
 const actEnterSuffix = " + Return (--" + actFlagEnter + ")"
@@ -473,6 +547,16 @@ type actResult struct {
 	Text    string `json:"text,omitempty"`
 	Detail  string `json:"detail,omitempty"`
 	Note    string `json:"note,omitempty"`
+	// The click's focus evidence: the server's own GetInputFocus answers around
+	// the button events, the window the pointer resolved to, and which outcome
+	// actually happened. A click STATES the input address it implies, so the
+	// reader can tell "the keys will go to the window I clicked" from "they
+	// will go wherever the focus already was" without a second guess.
+	FocusBefore string `json:"focus_before,omitempty"`
+	FocusAfter  string `json:"focus_after,omitempty"`
+	FocusTarget string `json:"focus_target,omitempty"`
+	FocusMode   string `json:"focus_mode,omitempty"`
+
 	// The --self addressing evidence: which window was addressed, the route
 	// that resolved it (the same label `gopi tool capture --self` prints), the
 	// focus readback around the request, and which leg was relied on. These are
@@ -484,6 +568,13 @@ type actResult struct {
 	WindowRoute string `json:"window_route,omitempty"`
 	SelfFocus   string `json:"self_focus,omitempty"`
 	SelfMode    string `json:"self_mode,omitempty"`
+	// Recipient is WHO actually received the injected keys — the window, the
+	// route that resolved it (the focused window, or the window under the
+	// pointer when the focus follows the pointer) and the raw GetInputFocus
+	// answer. It is resolved BEFORE injection (internal/shot's keyrecipient.go)
+	// and omitted on the verbs that inject no key, so a reader can tell "keys
+	// were delivered here" from "no keys were involved".
+	Recipient string `json:"recipient,omitempty"`
 }
 
 // runActSubcommand executes the act subcommand.
@@ -497,6 +588,11 @@ func runActSubcommand(args []string) {
 		fmt.Fprintf(os.Stderr, "gopi %s: %v\n", CliVerbAct, err)
 		os.Exit(1)
 	}
+	// ADVISORY FIRST (cli_x11residue.go): an injection into a display holding a
+	// left-over input-only full-screen window lands on a window whose client is
+	// gone — the action "succeeds" and changes nothing. Warn before injecting,
+	// never refuse: the residue is the operator's display state, not this run's.
+	warnX11ResidueBeforeDisplayUse(req.display)
 	out, err := runAct(req)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gopi %s: %v\n", CliVerbAct, err)
@@ -575,15 +671,37 @@ func runAct(req actRequest) (string, error) {
 			}
 			res.Detail = fmt.Sprintf("moved pointer to %d,%d", req.x, req.y)
 		case actActionClick:
-			if err := a.Click(req.button); err != nil {
+			// The click POINTS the input at the window under the pointer before
+			// pressing the button (internal/shot/clickfocus.go): "I clicked
+			// there" must also mean "the keys I type next go there". --self is
+			// not accepted on this verb (see the parser), so there is no second,
+			// more specific address to defer to.
+			cf, err := a.ClickWithFocus(req.button)
+			if err != nil {
 				return "", err
 			}
+			res.FocusBefore = shot.FocusSentinelLabel(cf.Before)
+			res.FocusAfter = shot.FocusSentinelLabel(cf.After)
+			if cf.Target != 0 {
+				res.FocusTarget = shot.FocusSentinelLabel(cf.Target)
+			}
+			res.FocusMode = cf.Mode
 			res.Detail = fmt.Sprintf("clicked button %d at the pointer", req.button)
 		case actActionType:
+			// Resolve the recipient BEFORE the first keystroke: on a display
+			// with no window manager and nothing focused the keys go to
+			// nobody, and claiming "typed N character(s)" there was a measured
+			// false success (keyrecipient.go's header).
+			if err := actKeyRecipient(a, req.action, &res); err != nil {
+				return "", err
+			}
 			if err := typeActText(a, req, &res); err != nil {
 				return "", err
 			}
 		case actActionKey:
+			if err := actKeyRecipient(a, req.action, &res); err != nil {
+				return "", err
+			}
 			if err := a.Key(req.key); err != nil {
 				return "", err
 			}

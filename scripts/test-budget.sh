@@ -36,6 +36,11 @@
 #   GOPI_TEST_TIMEOUT   per-package budget override — the ONLY reader (Rule 2).
 #   GOPI_TEST_BUDGET_STAMP  stamp file override (default: scratch queue).
 #   CGO_ENABLED         honoured if set; default 0 (matches the declared build).
+#   GOPI_SUITE_PACKAGE_LOCK_DRIVER  EXPORTED by this script (never read from a caller's
+#                       environment): "<pid>:<start ticks>" of THIS shell, so the suite's
+#                       package lock record names the process that drove it and a later
+#                       take can reclaim a lock whose driver died. See the block above the
+#                       `go test` launch. internal/testutil is its ONE reader.
 #
 # Exit codes (a timeout is NEVER 1):
 #   0  green
@@ -162,6 +167,22 @@ esac
 default_package="./..."
 slowest_report_n=15
 budget_subdir="test-budget"
+# The e2e-deferral record: this run's file naming the packages the DERIVED
+# default scope dropped because they are the end-to-end tree (see
+# gopi_e2e_scope_drop). Named after the run tag like every artifact here, so two
+# concurrent runs never share it. Declared as a constant because the reader (the
+# summary header, the run's own stderr block) and the writer must spell ONE name
+# (Rule 1a/13).
+e2e_deferred_suffix="-e2e-deferred.txt"
+# The MEASURED cost, quoted in the deferral note so a reader of the omission
+# sees why it exists without opening a document (Rule 38: the figure names the
+# host it was taken on and the row that measured it).
+e2e_scope_note="860s wall / 169 tests, task 01a1e602 on this host"
+# The deferral count for a run that never went through the derivation (an
+# EXPLICIT scope): zero, and it is stated in the header rather than left absent,
+# so "no line here" cannot be read as "nothing was deferred" (Rule 15).
+e2e_deferred_count=0
+e2e_deferred_file=""
 # THIS run's stream. The name carries the start epoch AND the pid: the epoch
 # alone is only second-granular, and two budget runs launched inside the same
 # second would then share a file and interleave into it — the very defect this
@@ -296,7 +317,7 @@ stream_failures_lib="scripts/lib/stream-failures.sh"
 # events") because that is the whole difference from the text harvest, and the
 # gate pins both so a reword cannot quietly drop the report.
 failures_heading='--- failures (from this run'"'"'s own events: Action=="fail"; the budget did NOT trip) ---'
-package_failures_heading="--- package-level failures (build/panic — no test to name) ---"
+package_failures_heading="--- package-level failures (build/crash — no test to name) ---"
 # The SIGNAL-interruption section: a third, distinct verdict shape, never folded
 # into the heading above.
 #
@@ -326,6 +347,86 @@ signal_failures_note2="    signal, so the tests that never reported a verdict di
 # under a claim reads like a bug in the report.
 signal_evidence_absent="      (the stream carries no 'signal: ' row for this package — the interruption is"
 signal_evidence_absent2="       classified from the package's failing verdict; its own evidence is absent)"
+# The CLOSE-OUT verdict's line, and the sentences its causes carry. Its own
+# section is not a separate block: the close-out verdict IS a package-level one,
+# so it stays under the package-level heading — what changes is that the sentence
+# beside it now names what actually happened.
+#
+# WHY IT EXISTS (measured 2026-12-02, bug row 01a232b6). The line under this one
+# used to read "(a package-level verdict — a panic or a TestMain exit; no test to
+# name)" for EVERY nameless verdict, and a `cmd/agent` budget run printed it
+# directly above its own evidence that neither was true:
+#
+#	PACKAGE FAILED: github.com/nickhuang99/gopi/cmd/agent (a package-level verdict — a
+#	  panic or a TestMain exit; no test to name)
+#	  PASS
+#	  SUITE CALLER-HEAD GUARD: HEAD moved 27a89088… → 2958c1c5e… — a case in this
+#	    package moved the checkout this suite runs in, …
+#
+# The package's TestMain sets `code = 1` from three close-out guards AFTER
+# `m.Run()` returned (cmd/agent/testmain_test.go:139/:163/:206) and `go test`
+# records that as a Test-less `Action=="fail"` with no other trace — so the
+# report guessed from the KIND and told a reader to go looking for a stack trace
+# that is not in the stream, while the guard's own sentence sat four lines below
+# (Rule 15: the failure is reported, its attribution is false — the same defect
+# bug row 01a164f6 removed for a killed binary).
+#
+# The cause sentences are per-CLASS because the classes send a reader to
+# different places: a moved checkout is somebody else's commit landing under this
+# run, a leaked child is a test that started a process and never reaped it, a
+# parked goroutine is a reader or server still holding the binary open.
+#
+# TWO VERDICT SENTENCES, split on `executed:` — and the split is the fix for the
+# SIXTH cause below (bug row 01a268bf, measured 2026-12-12). The sentence here is
+# TRUE of a close-out guard and FALSE of a suite that never reached `m.Run()`: a
+# package-lock refusal exits from TestMain BEFORE any test runs, so "the package
+# finished its tests" described a run that executed ZERO tests, and the report's
+# own `executed: 0` line stood four lines above it. A sentence that its own
+# report refutes is the defect this row removes, so the reader's `executed` count
+# decides which sentence is printable.
+closeout_verdict_fmt="  CLOSE-OUT GUARD: %s — the package finished its tests and then set a non-zero exit itself: no test failed and nothing crashed, so the cause is in the guard's own words quoted under this line"
+# Printed when `executed: 0`: nothing finished, so nothing can have "set a code
+# after m.Run()". What the evidence says is that the package-scoped exit came
+# from BEFORE the tests — TestMain (or the suite's own bootstrap) refused.
+closeout_verdict_norun_fmt="  CLOSE-OUT GUARD: %s — NO TEST WAS EXECUTED: the package's non-zero exit came from BEFORE any test ran (its own bootstrap, not a guard that runs after m.Run()), so nothing here passed and nothing here failed — the evidence is quoted under this line"
+closeout_cause_checkout_moved="the checkout this suite runs in MOVED under the run — a case in this package moved it, so the tree under test and the tested binary no longer agree"
+closeout_cause_checkout_dirty="the caller's checkout was clean before this package ran and was DIRTY at close-out — a case in this package wrote into it"
+closeout_cause_leaked_child="a test leaked a LIVE CHILD PROCESS past close-out (the suite swept it, and the sweep's own line is quoted below)"
+closeout_cause_parked_goroutines="a repository GOROUTINE was still parked at close-out — a reader or server a test started and never ended"
+closeout_cause_unverified_e2e="e2e guards ABSTAINED because the checkout moved: those e2e paths are UNVERIFIED in this run, not passing (this is an environment fact — it did NOT set the exit code)"
+# THE SIXTH CAUSE (bug row 01a268bf): a package-lock COLLISION, not a guard. It is
+# the one cause whose two facts are the opposite of a close-out's — zero tests ran,
+# and the exit code came from before `m.Run()` — so it gets a sentence that sends a
+# reader to the run's concurrency, not to their checkout or their tests.
+# The VERDICT line the busy cause prints: its own label, because "CLOSE-OUT GUARD"
+# would name a mechanism that did not run (the suite refuses before m.Run()).
+busy_verdict_fmt="  PACKAGE LOCK CONTENTION: %s — the suite REFUSED TO START, so NOT ONE test was executed (testutil.SuiteBusyExitCode=99): another whole-suite run of this SAME package is in flight on this host, and two of them share state outside either clone. This is a fact about the RUN, not about this package's code"
+closeout_cause_suite_busy="ANOTHER RUN OF THIS SAME PACKAGE IS IN FLIGHT on this host (testutil.SuiteBusyExitCode=99): this suite refused to start at all rather than interleave two whole-suite runs that share the scratch home, the machine's TCP surface and the operator's ledger"
+# The line above that cause's evidence: the three facts an operator acts on are
+# the lock, the holder and the refusal's own FIX, and they are quoted VERBATIM.
+closeout_cause_suite_busy_lead="      the refusal's own words, verbatim from the stream (the lock, the holder, the fix):"
+closeout_cause_suite_busy_next="      → the fix is in the refusal's own FIX line above: wait for that holder, or re-run with GOPI_SUITE_PACKAGE_LOCK=0 once you have decided the overlap is acceptable"
+# Printed when the stream says `closeout` but carries no guard line for it. A
+# DIFFERENT claim from "the cause is known", and it must not share a rendering
+# with it (Rule 15).
+closeout_cause_absent="      (this report recognizes no cause here: no close-out guard line for this package"
+closeout_cause_absent2="       matched, nor a package-lock refusal — so the non-zero exit is unattributed HERE."
+closeout_cause_absent3="       That is a defect in this reader, never proof the stream is silent: read the"
+closeout_cause_absent4="       package's own output quoted below before concluding anything about the cause.)"
+closeout_evidence_lead="      the guard's own words, verbatim from the stream:"
+# The sentence that closes the close-out section: what a reader should DO. It is
+# the whole point of the classification — the twelve tests that passed are green,
+# and the reason the PACKAGE is red is a property of the RUN.
+closeout_note="  ^ nothing in this package's tests failed: 'go test' records the close-out code as a"
+closeout_note2="    package-level verdict with no test to name, which is why 'failing tests: 0' arrives beside it."
+# And the note for `executed: 0`, where the sentence above is a MISREADING: '0
+# failed' out of '0 ran' is not a pass, and the report must not let a green reading
+# stand beside a red package (bug row 01a268bf).
+closeout_note_norun="  ^ NO TEST WAS EXECUTED in this run, so 'failing tests: 0' means 'none failed' out of"
+closeout_note_norun2="    'none ran' — NOT a pass. The package is red for the reason quoted above."
+# The same disclaimer on the `failing tests: 0` line itself, where a reader who
+# stops after the count will meet it. Printed only when NOTHING executed.
+failures_zero_executed_note="  (0 is the count of tests that FAILED out of the 0 that RAN — a run that executed nothing is not a pass; see the package-level block below)"
 # The failures block's third heading half: the package-level VERDICTS go's own
 # stream recorded (every package that ended in `Action=="fail"`), so a reader
 # sees which packages failed and not only which tests. It is the other half of
@@ -722,6 +823,56 @@ case "${!heartbeat_interval_env:-}" in
         ;;
 esac
 
+# THE GRACE PERIOD a caught signal gets before the suite is addressed as a GROUP.
+# A budget run is not lazily long: 10 s is an order of magnitude inside the 45 m
+# `-timeout` the survivor would otherwise spend holding the lock.
+suite_signal_grace_sec="10"
+
+# terminate_suite_on_signal ends the suite THIS SCRIPT CREATED, when a signal reaches
+# the script itself (SIGTERM/SIGINT/SIGHUP — the graceful paths; SIGKILL cannot be
+# trapped, which is exactly why the driver identity above exists).
+#
+# RULE 42 IS SATISFIED BY OWNERSHIP, NOT BY THE RECORD: the pid addressed here is the
+# child THIS shell started one line below (`go_test_pid`), and the group addressed in
+# the fallback is re-measured at signal time (`pgid == the child's own pid`, which
+# setsid guarantees) and compared against this shell's own group before it is used.
+# Nothing is ever addressed by a number read out of a lock record.
+terminate_suite_on_signal() {
+    local sig="${1:?terminate_suite_on_signal needs the signal name}"
+    local child_pgid self_pgid waited
+    echo "test-budget: caught SIG${sig} — ending the suite THIS script started (pid ${go_test_pid:-none}):" >&2
+    echo "test-budget:       it is a child this shell created and still holds, so signalling it is this shell's own call (Rule 42)." >&2
+    if [ -n "${go_test_pid:-}" ] && kill -0 "$go_test_pid" 2>/dev/null; then
+        kill -TERM "$go_test_pid" 2>/dev/null || true
+        waited=0
+        while [ "$waited" -lt "$suite_signal_grace_sec" ]; do
+            kill -0 "$go_test_pid" 2>/dev/null || break
+            sleep 1
+            waited=$((waited + 1))
+        done
+        if kill -0 "$go_test_pid" 2>/dev/null; then
+            child_pgid="$(ps -o pgid= -p "$go_test_pid" 2>/dev/null | tr -d ' ')"
+            self_pgid="$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')"
+            if [ -n "$child_pgid" ] && [ "$child_pgid" = "$go_test_pid" ] && [ "$child_pgid" != "$self_pgid" ]; then
+                echo "test-budget: pid $go_test_pid outlived SIGTERM — addressing the process GROUP it leads (pgid $child_pgid = its own pid, measured; not this shell's group $self_pgid)." >&2
+                kill -TERM "-$child_pgid" 2>/dev/null || true
+            else
+                echo "test-budget: pid $go_test_pid outlived SIGTERM and its group could not be shown to be one this shell" >&2
+                echo "test-budget:       created (pgid='${child_pgid:-unmeasured}', this shell's group='${self_pgid:-unmeasured}') — NOT addressing it by number (Rule 42)." >&2
+            fi
+        fi
+    else
+        echo "test-budget: no suite child is in flight — go test has not been launched yet, or it has already" >&2
+        echo "test-budget:       returned. Nothing to end; a suite that is gone has released the package lock with it." >&2
+        echo "test-budget:       (bash defers a trap until the foreground command it is waiting on returns, so a signal" >&2
+        echo "test-budget:       that arrives during a foreground step is handled here, after that step.)" >&2
+    fi
+    exit $((128 + $(kill -l "$sig" 2>/dev/null || echo 15)))
+}
+trap 'terminate_suite_on_signal TERM' TERM
+trap 'terminate_suite_on_signal INT' INT
+trap 'terminate_suite_on_signal HUP' HUP
+
 start_epoch="$(date +%s)"
 start_iso="$(date -Is)"
 
@@ -885,6 +1036,11 @@ report_run_header() {
     echo "scope:    ${scope_paths:-<none resolved>}"
     echo "budget:   $test_budget per package (scripts/test-budget.sh test_budget; override GOPI_TEST_TIMEOUT)"
     echo "host:     load $load_start  cores $cores"
+    if [ "$e2e_deferred_count" -gt 0 ]; then
+        echo "deferred: $e2e_deferred_count package(s) in the e2e tree ($heavy_e2e_package) — this run was NOT asked for them; run 'make $heavy_e2e_make_target' to run them"
+    else
+        echo "deferred: none — this run's scope asked for every e2e package it names (the e2e tree is only ever deferred from a DERIVED default scope)"
+    fi
     echo "raw json: $raw_json"
     echo "          (THIS run's stream only; ${latest_link_name} is a pointer to the newest completed run)"
     echo "$heartbeat_label: every ${heartbeat_interval_sec}s while go test runs (${heartbeat_interval_env} overrides)"
@@ -1477,6 +1633,12 @@ report_failures() {
     fi
     echo "$failures_heading"
     echo "  failing tests: $n"
+    # `0 failed` beside `0 executed` reads as a green run, which is the misreading
+    # bug row 01a268bf was filed for. The disclaimer sits ON the count line,
+    # because a reader who stops after the number never reaches the block below.
+    if [ "$n" -eq 0 ] && [ "${executed_tests:-0}" -eq 0 ]; then
+        echo "$failures_zero_executed_note"
+    fi
     if [ "$n" -gt 0 ]; then
         # THE CONCLUSION BEFORE THE LIST, when this run has refusals: the rows
         # under it are marked individually (list_failure_tests) AND counted here,
@@ -2105,7 +2267,8 @@ report_signal_interruptions() {
 }
 
 report_package_failures() {
-    local rows kind pkg listed=0 own
+    local rows kind pkg listed=0 own causes saw_build=0 saw_closeout=0 saw_busy=0
+    local saw_closeout_norun=0
     rows="$(gopi_stream_package_failures "$raw_json")"
     [ -n "$rows" ] || return 0
     echo "$package_failures_heading"
@@ -2125,6 +2288,7 @@ report_package_failures() {
         listed=1
         case "$kind" in
             build)
+                saw_build=1
                 echo "  BUILD FAILED: $pkg (the package never compiled — its tests did not run)"
                 own="$(gopi_stream_build_output_for "$raw_json" "$pkg")"
                 if [ -z "$own" ]; then
@@ -2133,6 +2297,94 @@ report_package_failures() {
                 fi
                 awk -v n="$build_output_report_n" -v indent="$failure_body_indent" \
                     'NR <= n { print indent $0 }' <<<"$own"
+                ;;
+            "$stream_kind_closeout")
+                # THE CLOSE-OUT ARM (bug row 01a232b6). The exit code was set by
+                # the suite AFTER its last test finished, so the sentence below
+                # names which guard did it and quotes that guard's own line. The
+                # package-level block's "a panic or a TestMain exit" is NOT
+                # printed: the classifier only reaches this kind when the
+                # package's own output carries neither Go's panic header nor
+                # os/exec's `exit status N`, which is what makes the sentence
+                # false rather than merely unhelpful.
+                # THE CAUSES ARE READ BEFORE THE VERDICT SENTENCE, because one of
+                # them IS a different verdict: a package-lock refusal exits before
+                # `m.Run()`, so it can neither be described as a close-out guard
+                # nor left to a sentence that says "finished its tests" (bug row
+                # 01a268bf, measured twice on this host 2026-12-12).
+                causes="$(gopi_stream_closeout_guard_rows "$raw_json" "$pkg")"
+                case "$causes" in
+                    *"$stream_closeout_cause_suite_busy"*)
+                        # A LOCK COLLISION IS NOT A CLOSE-OUT: `saw_closeout` stays 0
+                        # so the close-out note ("nothing in this package's TESTS
+                        # failed") is not printed over a run whose tests never ran
+                        # (bug row 01a268bf); the zero-execution note takes its
+                        # place, below.
+                        printf "$busy_verdict_fmt\n" "$pkg"
+                        saw_busy=1
+                        saw_closeout_norun=1
+                        ;;
+                    *)
+                        # WHICH SENTENCE (bug row 01a268bf): `executed: 0` means no
+                        # test finished, so no guard can have set a code "after the
+                        # tests" — the exit came from the bootstrap. The count is
+                        # read once, above, from the same stream this block quotes.
+                        saw_closeout=1
+                        if [ "${executed_tests:-0}" -eq 0 ]; then
+                            printf "$closeout_verdict_norun_fmt\n" "$pkg"
+                            saw_closeout_norun=1
+                        else
+                            printf "$closeout_verdict_fmt\n" "$pkg"
+                        fi
+                        ;;
+                esac
+                if [ -z "$causes" ]; then
+                    # The OLD sentence here said "the cause is not in this stream",
+                    # which its own report refuted (bug row 01a268bf: the FATAL
+                    # refusal sat in the stream, twelve lines of it). A reader that
+                    # recognizes nothing now says exactly that — its own
+                    # blindness — instead of claiming the stream is silent.
+                    echo "$closeout_cause_absent"
+                    echo "$closeout_cause_absent2"
+                    echo "$closeout_cause_absent3"
+                    echo "$closeout_cause_absent4"
+                else
+                    local cause line guard_lead=0
+                    while IFS="$stream_col_sep" read -r cause line; do
+                        [ -n "$cause" ] || continue
+                        # THE EVIDENCE CARRIES ITS OWN LINE first: every cause is
+                        # followed by the verbatim stream row it was read from, so
+                        # the sentence never has to be trusted on its own (Rule 15).
+                        printf "$failure_body_indent%s\n" "$line"
+                        case "$cause" in
+                            # The guard lead is printed once, above the FIRST guard
+                            # cause — a busy cause does not print it, because that
+                            # sentence names the guard and there is no guard here.
+                            "$stream_closeout_cause_checkout_moved"|"$stream_closeout_cause_checkout_dirty"|"$stream_closeout_cause_leaked_child"|"$stream_closeout_cause_parked_goroutines"|"$stream_closeout_cause_unverified_e2e")
+                                if [ "$guard_lead" -eq 0 ]; then
+                                    echo "$closeout_evidence_lead"
+                                    guard_lead=1
+                                fi
+                                case "$cause" in
+                                    "$stream_closeout_cause_checkout_moved") echo "        → $closeout_cause_checkout_moved" ;;
+                                    "$stream_closeout_cause_checkout_dirty") echo "        → $closeout_cause_checkout_dirty" ;;
+                                    "$stream_closeout_cause_leaked_child") echo "        → $closeout_cause_leaked_child" ;;
+                                    "$stream_closeout_cause_parked_goroutines") echo "        → $closeout_cause_parked_goroutines" ;;
+                                    "$stream_closeout_cause_unverified_e2e") echo "        → $closeout_cause_unverified_e2e" ;;
+                                esac
+                                ;;
+                            "$stream_closeout_cause_suite_busy")
+                                echo "        → $closeout_cause_suite_busy"
+                                echo "$closeout_cause_suite_busy_lead"
+                                saw_busy=1
+                                ;;
+                            "$stream_closeout_cause_suite_busy_detail")
+                                # EVIDENCE rows: nothing to add — the line above IS
+                                # the evidence (lock / holder / ownership / FIX).
+                                ;;
+                        esac
+                    done <<<"$causes"
+                fi
                 ;;
             *)
                 echo "  PACKAGE FAILED: $pkg (a package-level verdict — a panic or a TestMain exit; no test to name)"
@@ -2147,8 +2399,27 @@ report_package_failures() {
         esac
     done <<<"$rows"
     [ "$listed" -eq 1 ] || return 0
-    echo "  (a failed package is not a failed test: 'go test' prints one verdict"
-    echo "   per package, and the tests inside a package that never built never ran)"
+    # The closing note is per-KIND: a build failure is "this package's tests never
+    # ran", a close-out is "this package's tests all ran and the RUN left it red".
+    # Two different facts, so they do not share a sentence (Rule 15).
+    if [ "$saw_build" -eq 1 ]; then
+        echo "  (a failed package is not a failed test: 'go test' prints one verdict"
+        echo "   per package, and the tests inside a package that never built never ran)"
+    fi
+    # WHICH NOTE, by the same split as the verdict sentence: with zero tests
+    # executed the close-out note would bless a green reading of a red package
+    # (bug row 01a268bf). A lock collision sets `saw_closeout_norun` and NOT
+    # `saw_closeout`, so it lands here too — the note is about the RUN.
+    if [ "$saw_closeout_norun" -eq 1 ]; then
+        echo "$closeout_note_norun"
+        echo "$closeout_note_norun2"
+    elif [ "$saw_closeout" -eq 1 ]; then
+        echo "$closeout_note"
+        echo "$closeout_note2"
+    fi
+    if [ "$saw_busy" -eq 1 ]; then
+        echo "$closeout_cause_suite_busy_next"
+    fi
 }
 
 # fan_out_packages lists the packages present in the stream — the context for
@@ -2311,15 +2582,85 @@ gopi_changed_packages() {
     done <<<"$files" | sort -u
 }
 
+# gopi_e2e_scope_drop — remove the e2e tree from a DERIVED default scope, NAME
+# the omission, and make it COUNTABLE in this run's own artifact directory.
+#
+# WHY IT IS NOT A SILENT DROP (Rule 15). A run that quietly skipped the package
+# its diff touched would be the "silent skip = a deleted test wearing a green"
+# defect this repo already fought once (internal/heavytest's ledger). So the
+# omission is three things at once: a line on stderr, a count in the run's
+# summary header, and a file under the run's own artifact directory naming what
+# was deferred and the ONE command that runs it.
+#
+# WHAT IT DOES NOT TOUCH: an EXPLICIT request. The function is only reached from
+# the no-argument branch, so `scripts/test-budget.sh ./testsuite/` (or the
+# Makefile's named opt-in) runs the tree exactly as it always did — the drop is
+# a property of the DERIVATION, never of the package.
+gopi_e2e_scope_drop() {
+    local pkg dir
+    e2e_kept_pkgs=""
+    e2e_deferred_count=0
+    e2e_deferred_file=""
+    # A HERE-STRING, never `... | fn`: a pipeline runs this loop in a SUBSHELL,
+    # so the counters below would be set in a process that exits immediately and
+    # the caller would read 0 — measured on the first draft of this function,
+    # where the deferral was announced and then the next line reported "nothing
+    # to test" as though the diff had been empty.
+    while IFS= read -r pkg; do
+        [ -n "$pkg" ] || continue
+        # Normalise the pattern to its directory: "./testsuite/" and
+        # "./testsuite/..." name the same tree as "./testsuite".
+        dir="${pkg#./}"
+        dir="${dir%/}"
+        dir="${dir%...}"
+        dir="${dir%/}"
+        if [ "$dir" = "$heavy_e2e_package" ]; then
+            e2e_deferred_count=$((e2e_deferred_count + 1))
+            e2e_deferred_list="${e2e_deferred_list}${e2e_deferred_list:+$'\n'}$pkg"
+        else
+            e2e_kept_pkgs="${e2e_kept_pkgs}${e2e_kept_pkgs:+$'\n'}$pkg"
+        fi
+    done <<<"$1"
+    [ "$e2e_deferred_count" -gt 0 ] || return 0
+    # The countable artifact: this run's OWN file, named after the run tag like
+    # every other artifact here, so two concurrent runs never share it.
+    e2e_deferred_file="$budget_dir/$run_tag$e2e_deferred_suffix"
+    if ! printf '%s\n' "$e2e_deferred_list" >"$e2e_deferred_file"; then
+        e2e_deferred_file=""
+        echo "test-budget: could not write the e2e-deferral record under $budget_dir —" >&2
+        echo "test-budget:       the omission below is still NAMED here, it is just not on disk (Rule 15b)." >&2
+    fi
+    echo "test-budget: the default scope DROPS the e2e tree ($heavy_e2e_package):" >&2
+    while IFS= read -r pkg; do
+        [ -n "$pkg" ] || continue
+        echo "test-budget:   deferred: $pkg (this checkout's diff touched it)" >&2
+    done <<<"$e2e_deferred_list"
+    echo "test-budget: WHY: it is an end-to-end suite whose cost is per PACKAGE SELECTION, not per test" >&2
+    echo "test-budget:      (measured: $heavy_e2e_package/ = $e2e_scope_note on this host)." >&2
+    echo "test-budget: TO RUN IT, ASK FOR IT BY NAME:  make $heavy_e2e_make_target" >&2
+    [ -z "$e2e_deferred_file" ] || echo "test-budget: record of this deferral: $e2e_deferred_file" >&2
+    return 0
+}
+
 if [ "${#args[@]}" -eq 0 ]; then
     scope_base="$scope_default_base"
     if ! git -C "$root" rev-parse --verify --quiet "$scope_base" >/dev/null 2>&1; then
         scope_base="$scope_default_base_fallback"
     fi
     if changed_pkgs="$(gopi_changed_packages "$scope_base")"; then
+        e2e_deferred_count=0
+        e2e_deferred_file=""
+        e2e_deferred_list=""
+        gopi_e2e_scope_drop "$changed_pkgs"
+        changed_pkgs="$e2e_kept_pkgs"
         if [ -z "$changed_pkgs" ]; then
-            echo "test-budget: nothing to test — no .go file differs from $scope_base in this checkout." >&2
-            echo "test-budget: a documentation-only change needs no test run; use 'make test-all' to run the whole module anyway." >&2
+            if [ "$e2e_deferred_count" -gt 0 ]; then
+                echo "test-budget: nothing to test — every package this checkout touched is in the e2e tree," >&2
+                echo "test-budget:       which the default scope DEFERS (named above). Run 'make $heavy_e2e_make_target' to run it." >&2
+            else
+                echo "test-budget: nothing to test — no .go file differs from $scope_base in this checkout." >&2
+                echo "test-budget: a documentation-only change needs no test run; use 'make test-all' to run the whole module anyway." >&2
+            fi
             exit 0
         fi
         mapfile -t args <<<"$changed_pkgs"
@@ -2491,6 +2832,41 @@ else
     echo "test-budget: setsid(1) not found — the suite runs in THIS shell's process group," >&2
     echo "test-budget:       so a group-addressed signal sent by a test can reach the caller's session (reported, not swallowed)." >&2
 fi
+
+# THE SUITE IS DRIVEN BY THIS SHELL, AND THE LOCK RECORD SAYS SO.
+#
+# THE DEFECT THIS CLOSES (measured on this host, bug row family of 01a1d278). A
+# foreground `make test-budget` was killed by the bash tool's 120 s idle net —
+# SIGKILL, so this shell had no chance to clean up. `setsid` (above) is Rule 42's
+# containment and is deliberately kept, so `go test` SURVIVED its launcher and went
+# on holding the per-package lock of the package it was running. Every later run of
+# that package then exited SuiteBusyExitCode (99) until the survivor's own
+# `-timeout` (45m) fired — and Rule 42 forbids anybody from signalling the survivor,
+# which is a process nobody alive still holds a handle to.
+#
+# So the take is given the identity of the process that DRIVES it: this shell. The
+# suite records it in the lock record, and the NEXT take can then tell "a sibling
+# run is in flight" (driver alive — refuse, exactly as before) from "the launcher
+# died and left this lock behind" (driver gone or its pid recycled — reclaim, and
+# SAY what it measured). The reader is internal/testutil (the ONE reader, Rule 2);
+# the judgement is internal/scratch's, over the existing /proc identity ladder.
+#
+# A shell whose own start ticks cannot be read exports NOTHING and says so: an
+# invented driver identity would be a fabricated death, and "unknown" must never
+# turn into "gone" (Rule 15a).
+test_budget_driver_ticks=""
+if [ -r "/proc/$$/stat" ]; then
+    test_budget_driver_ticks="$(awk '{ for (i = 1; i <= NF; i++) if ($i ~ /\)$/) { print $(i + 20); exit } }' "/proc/$$/stat" 2>/dev/null)"
+fi
+if [ -n "$test_budget_driver_ticks" ]; then
+    export GOPI_SUITE_PACKAGE_LOCK_DRIVER="$$:$test_budget_driver_ticks"
+else
+    unset GOPI_SUITE_PACKAGE_LOCK_DRIVER
+    echo "test-budget: could not read this shell's start ticks from /proc/$$/stat — the suite is launched with NO" >&2
+    echo "test-budget:       driver identity, so a package lock it leaves behind can only be judged by its holder (Rule 15)." >&2
+fi
+
+
 "${test_budget_launcher[@]}" go test -count=1 -timeout "$test_budget" -json "${args[@]}" >"$raw_json" 2>&1 &
 go_test_pid=$!
 heartbeat_while_running "$go_test_pid"

@@ -739,7 +739,7 @@ func sessionRowText(raw []byte) string {
 	return strings.Join(parts, " · ")
 }
 
-// sessionRowTextKeys are the two wire keys whose string values ARE the session's
+// sessionRowTextKeys are the wire keys whose string values ARE the session's
 // words. Named here so the vocabulary is stated once (Rule 1) rather than typed
 // inline in the walk below.
 var sessionRowTextKeys = map[string]bool{
@@ -747,10 +747,55 @@ var sessionRowTextKeys = map[string]bool{
 	"text":    true,
 }
 
+// sessionRowArgumentContainer is the ONE wire key whose NESTED strings are the
+// row's words WHATEVER their own key is: a `tool_use` block's `input` holds the
+// tool's ARGUMENTS, and a tool_use row's words ARE its arguments — there is no
+// `text` and no `content` on such a row at all.
+//
+// THIS IS A MEASURED DEFECT, not a refinement. Collected against the real corpus
+// on this host (2026-11-27, one 21640-row session): 13549 rows (62.6%) rendered
+// `—`, 6872 of them assistant rows (96.6% of all assistant rows) — and 3350 of
+// those carried a non-empty `command`, i.e. the row's ENTIRE content, discarded
+// because `command` was not one of the two keys above. A query that matched a
+// bash tool_use came back as a hit whose snippet said nothing, which is worse
+// than not finding it: the reader is told the row matched and shown an empty
+// window.
+//
+// The argument NAMES are deliberately NOT enumerated. They are each tool's own
+// vocabulary (`command`, `path`, `query`, `old_string`, …) and a fixed list would
+// be a list of every tool's parameters — the vocabulary that changes with every
+// tool. A tool_use's `input` is the one place where the key is the tool's
+// business and the VALUE is the row's words, so this is stated as a container
+// rather than as another entry in the list above.
+var sessionRowArgumentContainer = "input"
+
+// sessionRowArgumentMetaKeys are the keys INSIDE a tool_use `input` that are NOT
+// words: `name` and `type` are the block's own envelope, restated inside the
+// arguments by some encoders. Named so the exclusion is explicit rather than an
+// accident of the walk.
+var sessionRowArgumentMetaKeys = map[string]bool{
+	"name": true,
+	"type": true,
+}
+
 func collectRowText(v interface{}, key string, out *[]string) {
+	collectRowTextIn(v, key, false, out)
+}
+
+// collectRowTextIn walks one decoded row. inArguments is true once the walk has
+// entered a tool_use's `input`, where EVERY string value is a word (see
+// sessionRowArgumentContainer).
+func collectRowTextIn(v interface{}, key string, inArguments bool, out *[]string) {
 	switch t := v.(type) {
 	case string:
-		if sessionRowTextKeys[key] && strings.TrimSpace(t) != "" {
+		if strings.TrimSpace(t) == "" {
+			return
+		}
+		if inArguments && !sessionRowArgumentMetaKeys[key] {
+			*out = append(*out, t)
+			return
+		}
+		if sessionRowTextKeys[key] {
 			*out = append(*out, t)
 		}
 	case []interface{}:
@@ -759,11 +804,20 @@ func collectRowText(v interface{}, key string, out *[]string) {
 			// message.content is still "content" for this purpose, which is what
 			// makes a nested tool_result body collect the same way a text block
 			// does.
-			collectRowText(e, key, out)
+			collectRowTextIn(e, key, inArguments, out)
 		}
 	case map[string]interface{}:
-		for k, e := range t {
-			collectRowText(e, k, out)
+		// SORTED, because a map's iteration order is randomised in Go and an
+		// unsorted walk would render the same row's arguments in a different
+		// order on every call — the same query would produce a different snippet
+		// each time, which is neither reproducible for the reader nor testable.
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			collectRowTextIn(t[k], k, inArguments || k == sessionRowArgumentContainer, out)
 		}
 	}
 }

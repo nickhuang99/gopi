@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/nickhuang99/gopi/internal/lineedit"
-	"golang.org/x/sys/unix"
 )
 
 // Named bounds (Rule 1) for the text-surface path.
@@ -209,7 +208,7 @@ func CaptureTextSurface(ctx context.Context, opts TextCaptureOptions) (*TextCapt
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	// Setsid + Setctty: the child owns the pty as its controlling terminal, so
 	// the TUI's raw-mode/termios path runs exactly as it does for a user.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
+	cmd.SysProcAttr = textChildSysProcAttr()
 	if err := cmd.Start(); err != nil {
 		slave.Close() //stylegate:ignore teardown on the error path below
 		return nil, fmt.Errorf("shot: text surface: start %s: %w", argv[0], err)
@@ -558,7 +557,7 @@ func readPty(master *os.File, chunks chan<- []byte, readErr chan<- error) {
 // isPtyEOF reports whether a pty read error is the ordinary end of a session
 // (EIO once the last slave handle is gone) rather than a real failure.
 func isPtyEOF(err error) bool {
-	return errors.Is(err, os.ErrClosed) || errors.Is(err, syscall.EIO) || errors.Is(err, unix.EIO)
+	return errIsPtyEIO(err)
 }
 
 // killSession ends the child and its process group (Setsid made it a session
@@ -575,12 +574,12 @@ func killSession(w *childWait, waitForExit bool) {
 		return
 	}
 	//stylegate:ignore the group kill is best effort; the direct kill below is authoritative
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	_ = killGroup(pid, syscall.SIGTERM)
 	time.Sleep(textKillGrace) //stylegate:allow-sleep gives the UI a moment to unwind before SIGKILL
 	//stylegate:ignore as above — a process already gone is not an error here
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	_ = killGroup(pid, syscall.SIGKILL)
 	//stylegate:ignore reaping a child that already exited reports ECHILD, which is fine
-	_ = syscall.Kill(pid, syscall.SIGKILL)
+	_ = killPID(pid, syscall.SIGKILL)
 	w.block(textWaitGrace)
 }
 
@@ -639,15 +638,6 @@ func openPtyPair() (*os.File, string, error) {
 		return nil, "", fmt.Errorf("shot: text surface: TIOCSPTLCK unavailable on %s: %w", ptyMasterPath, err)
 	}
 	return master, fmt.Sprintf("%s/%d", ptySlaveDir, n), nil
-}
-
-// setPtyWinsize installs the capture geometry on the pty, which is also how the
-// child learns its terminal size (the kernel reports it on TIOCGWINSZ).
-func setPtyWinsize(fd, cols, rows int) error {
-	if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: uint16(cols), Row: uint16(rows)}); err != nil {
-		return fmt.Errorf("shot: text surface: set pty winsize %dx%d: %w", cols, rows, err)
-	}
-	return nil
 }
 
 // cliVerbChat is the chat subcommand's verb, read here for the default TUI argv.

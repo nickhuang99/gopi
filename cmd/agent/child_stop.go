@@ -210,7 +210,7 @@ const (
 // answers (it exists until reaped), which is the honest answer here: the stop
 // path is about a process that has not been waited on.
 func childAlive(pid int) bool {
-	return syscall.Kill(pid, 0) == nil
+	return probePID(pid) == nil
 }
 
 // signalChild delivers sig to a child's process group (preferred: it is what
@@ -223,8 +223,8 @@ func signalChild(pid, groupPID int, sig syscall.Signal) {
 	//stylegate:ignore best-effort stop of a child we are abandoning; ESRCH
 	// (already gone) is the expected benign error and the caller's wait is the
 	// real check.
-	if err := syscall.Kill(target, sig); err != nil && target != pid {
-		_ = syscall.Kill(pid, sig) //stylegate:ignore pid fallback after a failed group signal
+	if err := killTarget(target, sig); err != nil && target != pid {
+		_ = killPID(pid, sig) //stylegate:ignore pid fallback after a failed group signal
 	}
 }
 
@@ -240,7 +240,7 @@ func signalChildOnly(pid int, sig syscall.Signal) {
 	//stylegate:ignore best-effort stop of a child whose start already failed;
 	// ESRCH is the expected benign error and the caller's bounded wait is the
 	// real check.
-	_ = syscall.Kill(pid, sig)
+	_ = killPID(pid, sig)
 }
 
 // waitChildExitGone adapts an exit channel into the predicate

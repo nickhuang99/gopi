@@ -44,6 +44,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/nickhuang99/gopi/internal/cliverbs"
 )
 
 const (
@@ -228,6 +230,44 @@ const (
 	// statements (deliverySiblingRowGroundFmt / …ScratchFmt / …BaseReachableFmt),
 	// all of them facts this file measured — see deliveryEmptySibling.
 	deliveryEmptySiblingFmt = " (measured now: %s carries %s with %d commit(s) ahead — %s)"
+
+	// deliveryAnchorLinkedRecordFmt is the NAMED CLASSIFICATION of the state this
+	// gate meets now that the clone channel is the only ground shape
+	// (e81ee889, 2026-12-07): the row still RECORDS a pre-created linked
+	// worktree (the HOMM3 shape — the deliverable committed on the `feat/*`
+	// branch it holds), while this attempt publishes from the run's own clone
+	// under the workspace root. Refusing is CORRECT there and stays: the
+	// recorded directory is where the only commits past the base live, and the
+	// publish directory carries none. What was missing is the CLASS: the same
+	// sentence covered both "the ground produced nothing" and "the record names
+	// a different repository's work", so an operator could not tell which
+	// repair applies. `%s` order: the measured ground model of the recorded
+	// directory, and the `.git` entry name the model was read from.
+	deliveryAnchorLinkedRecordFmt = "; the recorded directory is a %s (%s is a FILE naming another repository's " +
+		"gitdir), so the commits it carries belong to that repository's branch, not to the clone this attempt " +
+		"publishes from — the record is the stale half, and a clone ground cannot reach those commits"
+	// deliveryAnchorRepairFmt is the REPAIR clause of the anchor refusal: the
+	// exact two recorded commands that move the row onto the directory this
+	// attempt actually publishes from, appended after the measurement.
+	//
+	// WHY THE REFUSAL MUST CARRY IT (task 01a24e03, briefing item 3: "对旧形态
+	// 记录给出可读的迁移语句 — Rule 15: 不许静默忽略一个对不上的记录"). The
+	// classification clause above already tells an operator WHICH side is stale
+	// and was added for exactly that reason — and a reader who learns the record
+	// is stale still has to invent the door. Measured on the refusal every run of
+	// this shape prints (`grep -c "task update" internal/devworkspace/
+	// delivery_anchor.go` answered 0): the sentence named no command at all, so
+	// the two-step move the tools layer already implements
+	// (tools.TaskClearDeliverableGround then `--repo`) was reachable only by
+	// reading the source. `%s` order: the row id, the row id.
+	//
+	// BOTH SPILLINGS COME FROM THE CONSTANTS (Rules 1b/13/14), never a literal:
+	// the writer that performs each step and the refusal that recommends it must
+	// name one command, or the recommendation drifts from the door.
+	deliveryAnchorRepairFmt = "; to move the row onto the directory this attempt publishes from, do it in TWO recorded steps: " +
+		"(1) clear the stale claim — `" + cliverbs.Program + " " + cliverbs.Task + " update %s " + cliverbs.TaskClearGroundFlag + " " +
+		cliverbs.TaskReasonFlag + " \"<why the record moved>\"`, then (2) stamp the new ground — `" + cliverbs.Program + " " +
+		cliverbs.Task + " update %s " + cliverbs.TaskRepoFlag + " %s`"
 
 	// deliveryAnchorRecordStaleFmt is the report for the ONE disagreement the
 	// gate ALLOWS: the publish directory DOES carry the commits and the row's
@@ -501,7 +541,7 @@ func deliveryHeadDirGate(ctx context.Context, cfg Config, dir string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf(CloneChannelPrefix + deliveryHeadElsewhereFmt,
+	return fmt.Errorf(CloneChannelPrefix+deliveryHeadElsewhereFmt,
 		dir, head, deliveryTopLevelVerb, deliveryTopLevelFlag, dir, head)
 }
 
@@ -755,7 +795,7 @@ func deliveryBaseTip(ctx context.Context, dir, base, ground string) (tip, integr
 	ground = strings.TrimSpace(ground)
 	base = strings.TrimSpace(base)
 	if base == "" || base == ground {
-		return "", "", fmt.Errorf(CloneChannelPrefix + "the integration base of %s is %q, which cannot be "+
+		return "", "", fmt.Errorf(CloneChannelPrefix+"the integration base of %s is %q, which cannot be "+
 			"measured (a ground branch is never its own base)", dir, base)
 	}
 	ref := deliveryFullRef(base)
@@ -767,7 +807,7 @@ func deliveryBaseTip(ctx context.Context, dir, base, ground string) (tip, integr
 	// spelling with the tip it resolved to.
 	out, err := runCommand(ctx, dir, gitBinary, gateTipVerb, "--verify", "--quiet", base)
 	if err != nil {
-		return "", "", fmt.Errorf(CloneChannelPrefix + "the integration base %s cannot be resolved in %s "+
+		return "", "", fmt.Errorf(CloneChannelPrefix+"the integration base %s cannot be resolved in %s "+
 			"(neither %s nor %q): %w (output: %s)", base, dir, ref, base, err, tail(out))
 	}
 	return strings.TrimSpace(out), base, nil
@@ -857,12 +897,12 @@ func deliveryOutstanding(ctx context.Context, dir, tip, baseTip string) (int, er
 	out, err := runCommand(ctx, dir, gitBinary, deliveryRevListVerb, deliveryCountFlag, tip,
 		deliveryNotFlag, baseTip)
 	if err != nil {
-		return 0, fmt.Errorf(CloneChannelPrefix + "count the commits %s carries against %s in %s: %w (output: %s)",
+		return 0, fmt.Errorf(CloneChannelPrefix+"count the commits %s carries against %s in %s: %w (output: %s)",
 			tip, baseTip, dir, err, tail(out))
 	}
 	n, perr := strconv.Atoi(strings.TrimSpace(out))
 	if perr != nil {
-		return 0, fmt.Errorf(CloneChannelPrefix + "`%s` printed %q, which is not a commit count: %w",
+		return 0, fmt.Errorf(CloneChannelPrefix+"`%s` printed %q, which is not a commit count: %w",
 			deliveryRevListVerb+" "+deliveryCountFlag+" "+tip+" "+deliveryNotFlag+" "+baseTip,
 			strings.TrimSpace(out), perr)
 	}
@@ -944,7 +984,7 @@ func deliveryAnchorGate(ctx context.Context, cfg Config, dir, base string) error
 	if here == "" || there == "" {
 		// Unmeasurable is not a pass: name the side that could not be resolved
 		// instead of publishing from a directory nobody could identify.
-		return fmt.Errorf(CloneChannelPrefix + "cannot decide whether %q is the directory this row's deliverable lives in "+
+		return fmt.Errorf(CloneChannelPrefix+"cannot decide whether %q is the directory this row's deliverable lives in "+
 			"(%q): one side resolves to no path; refusing to publish from %q", dir, recorded, dir)
 	}
 	if here == there {
@@ -962,14 +1002,32 @@ func deliveryAnchorGate(ctx context.Context, cfg Config, dir, base string) error
 	}
 	switch {
 	case recAhead > 0 && pubAhead > 0:
-		return fmt.Errorf(CloneChannelPrefix + deliveryAnchorRefusalFmt,
+		return fmt.Errorf(CloneChannelPrefix+deliveryAnchorRefusalFmt,
 			recorded, dir,
 			fmt.Sprintf(deliveryAnchorBothFmt, deliveryOriginPrefix+base, recAhead, pubAhead))
 	case recAhead > 0:
-		return fmt.Errorf(CloneChannelPrefix + deliveryAnchorRefusalFmt,
-			recorded, dir,
-			fmt.Sprintf("%d commit(s) ahead of %s live there; this directory carries %d",
-				recAhead, deliveryIntegrationFmt, pubAhead))
+		// THE INTEGRATION REF IS RESOLVED, NOT SPELLED (measured defect on this
+		// tree, 2026-12-07): the clause used to pass `deliveryIntegrationFmt`
+		// ("origin/%s") as the VALUE of `%s`, so the refusal every run of this
+		// shape printed named a literal `origin/%s` — a sentence that cannot be
+		// copied into a command and does not say which ref the count was taken
+		// against (Rule 15: a refusal names its own cause). One Sprintf, so the
+		// spelling and the value cannot drift apart again.
+		reason := fmt.Sprintf("%d commit(s) ahead of %s live there; this directory carries %d",
+			recAhead, fmt.Sprintf(deliveryIntegrationFmt, base), pubAhead)
+		// THE CLASS, when the recorded side is a linked worktree: a different
+		// fact from "the ground produced nothing", with a different repair.
+		if model := GroundModelOf(recorded); model == GroundModelLinkedWorktree {
+			reason += fmt.Sprintf(deliveryAnchorLinkedRecordFmt, model, GroundGitEntryName)
+			// THE REPAIR, in the same sentence (task 01a24e03, briefing item 3).
+			// It is appended ONLY here, on the class whose record is the stale
+			// half: the other two shapes' repairs are their own sentences, and a
+			// door recommended to a reader whose row does not need it is noise on
+			// the one line they read. `%s` order: the row id, the row id, the
+			// directory this attempt publishes from (the value to stamp).
+			reason += fmt.Sprintf(deliveryAnchorRepairFmt, cfg.TaskID, cfg.TaskID, dir)
+		}
+		return fmt.Errorf(CloneChannelPrefix+deliveryAnchorRefusalFmt, recorded, dir, reason)
 	case pubAhead > 0:
 		// THE STALE-STAMP ARM: the commits are HERE, so the delivery proceeds —
 		// loudly, because the row's record and the measurement disagree.

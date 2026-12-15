@@ -2,7 +2,7 @@
 // how big it is, whether the filesystem holding it has headroom, and how it is
 // brought back under a bound WITHOUT deleting the operator's cache.
 //
-// WHY THIS FILE EXISTS (measured on nick-HP-Laptop, 2026-10-12):
+// WHY THIS FILE EXISTS (measured on this host, 2026-10-12):
 //
 //	/dev/nvme0n1p7  (66309, /home)   458G, 416G used, 19G free  — 96% FULL
 //	/dev/nvme0n1p5  (66307, /)       183G,  43G used, 131G free — 25%
@@ -59,7 +59,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -395,7 +394,7 @@ const toolchainCacheGoEnvName = "GOCACHE"
 //  3. GOCACHE in the go env file (<home>/.config/go/env)          the file `go env -w` writes
 //  4. <user cache dir>/go-build                                  the toolchain's built-in default
 //
-// WHY CHANNEL 3 EXISTS, and the measured defect it repairs (the host,
+// WHY CHANNEL 3 EXISTS, and the measured defect it repairs (this host,
 // 2026-11-01): the Go toolchain persists `go env -w KEY=VALUE` in the go env
 // FILE, not in any shell profile, so on a host that pinned its cache with
 // `go env -w GOCACHE=/home/user/workspace/.gocache` the variable is EMPTY in the
@@ -954,11 +953,11 @@ func verifyCacheEntryAtDelete(dir string, entry ToolchainCacheEntry, cutoff time
 // carry meaning), and an unknown magic is reported by its number rather than
 // guessed (Rule 15).
 func FilesystemTypeName(path string) (string, error) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(path, &st); err != nil {
-		return "", fmt.Errorf("statfs(%s): %w", path, err)
+	f, err := statfsAt(path)
+	if err != nil {
+		return "", err
 	}
-	magic := uint64(st.Type)
+	magic := uint64(uint32(f.fsType))
 	switch magic {
 	case TmpfsMagic:
 		return "tmpfs", nil
@@ -1000,14 +999,14 @@ func FilesystemCapacity(path string) (uint64, uint64, error) {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != "" {
 		target = resolved
 	}
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(target, &st); err != nil {
-		return 0, 0, fmt.Errorf("statfs(%s): %w", target, err)
+	f, err := statfsAt(target)
+	if err != nil {
+		return 0, 0, err
 	}
-	if st.Bsize <= 0 {
-		return 0, 0, fmt.Errorf("statfs(%s): implausible block size %d", target, st.Bsize)
+	if f.bsize <= 0 {
+		return 0, 0, fmt.Errorf("statfs(%s): implausible block size %d", target, f.bsize)
 	}
-	return uint64(st.Blocks) * uint64(st.Bsize), uint64(st.Bavail) * uint64(st.Bsize), nil
+	return f.blocks * uint64(f.bsize), f.bavail * uint64(f.bsize), nil
 }
 
 // PathDeviceNumber reports the STAT(2) device number of the filesystem holding
@@ -1024,11 +1023,7 @@ func PathDeviceNumber(path string) (uint64, error) {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != "" {
 		target = resolved
 	}
-	var st syscall.Stat_t
-	if err := syscall.Stat(target, &st); err != nil {
-		return 0, fmt.Errorf("stat(%s): %w", target, err)
-	}
-	return uint64(st.Dev), nil
+	return statDeviceOf(target)
 }
 
 // ErrToolchainCacheRefused is the sentinel a caller can match with errors.Is when

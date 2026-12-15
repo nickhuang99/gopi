@@ -35,13 +35,28 @@ import (
 // count plus a recorded-measurement prefix), and a reader must not fold them
 // together just because both say "tokenizer" now.
 
-// RequestTokensCap is the ceiling on a request's prompt-side token count: a
-// request counted above it is NOT sent.
+// RequestTokensCap is the DEFAULT ceiling on a request's prompt-side token count:
+// a request counted above it is NOT sent.
 //
-// 200000 is the model's context window, and it is the number the ceiling is
-// about: past it the provider refuses the request anyway, so sending it buys
-// nothing but a wasted round trip and an opaque provider-side error.
-const RequestTokensCap = 200000
+// IT IS DERIVED FROM THE WINDOW, NOT RESTATED (the defect this closes). This
+// constant used to be a second hardcoded 200000 beside DefaultContextWindow's
+// own 200000, so the two agreed only by coincidence — and the coincidence was
+// load-bearing: an operator who raised GOPI_CONTEXT_WINDOW to 400000 got a
+// 400K compaction window and a 200K SEND ceiling, so a conversation that grew
+// past 200K was refused by the gate no matter what the window said. That is the
+// worst of both arrangements: the trigger stops compacting early (as asked) and
+// the send path then refuses the very growth the window was raised to allow.
+// Deriving the ceiling from the window keeps ONE number to configure.
+//
+// THE MARGIN IS ZERO ON PURPOSE. The ceiling's job is "do not send what the
+// endpoint will refuse"; it is not a second, quieter compaction policy. A
+// ceiling BELOW the window would re-introduce exactly the split above (the
+// window says grow, the gate says stop), and a ceiling ABOVE it buys nothing —
+// the compaction trigger at 0.75 × window fires well before either. So the
+// default ceiling IS the window, and the operator who wants them apart sets
+// GOPI_REQUEST_TOKEN_CAP explicitly (the send ceiling is the one knob that may
+// be tighter than the window — a per-run choice, never the default).
+const RequestTokensCap = DefaultContextWindow
 
 // ErrRequestTokensOverCap is the sentinel a caller matches with errors.Is to
 // tell "the prompt does not fit" apart from any other send failure.
@@ -52,20 +67,44 @@ var ErrRequestTokensOverCap = errors.New("request over the token cap")
 // be decided by two different readers disagreeing (PROJECT.md Rule 2).
 const RequestTokenCapEnv = "GOPI_REQUEST_TOKEN_CAP"
 
-// requestTokensCap returns the ceiling in force: RequestTokensCap unless
-// RequestTokenCapEnv names a positive integer. A value that is not a positive
-// integer is IGNORED (the default stands) rather than turning the gate off —
-// an unreadable ceiling must not silently mean "no ceiling" (Rule 15).
-func requestTokensCap() int {
-	v := os.Getenv(RequestTokenCapEnv)
-	if v == "" {
-		return RequestTokensCap
+// requestTokensCap returns the ceiling in force. Three readings, in order:
+//
+//  1. RequestTokenCapEnv, when it names a positive integer — AN EXPLICIT VALUE
+//     ALWAYS WINS, even when it is TIGHTER than the window. "Send less than you
+//     let the history grow to" is a legitimate per-run choice, and it is the
+//     escape hatch for a run that must prove the over-cap path.
+//  2. Otherwise the LARGER of the compiled-in default and the window this run is
+//     compacting against. This is what makes GOPI_CONTEXT_WINDOW /
+//     --context-window a SINGLE knob: raising the window raises the ceiling with
+//     it, so `--context-window 400000` no longer leaves the send gate parked at
+//     200000 (the split this change closes — the trigger stopped compacting
+//     early as asked, then the gate refused the very growth the raised window
+//     allowed).
+//  3. Otherwise the compiled-in default.
+//
+// WHY "LARGER OF", NOT "THE WINDOW ITSELF" — a measured regression, fixed here.
+// Deriving the ceiling DOWNWARD from the window makes a small window inert in a
+// way nothing asked for: a 1000-token window becomes a 1000-token ceiling, so
+// the gate refuses every real prompt — including the ~45k-token system prompt
+// alone — before the turn can reach the compaction trigger the small window was
+// set to exercise. `TestWebWarningFrameCarriesContextPressure` is exactly that
+// run (window 1000, one message, expecting "compression could not shorten" and
+// an answer) and it went red: `counted=8801 cap=1000`. A ceiling whose job is
+// "do not send what the endpoint will refuse" must never sit BELOW the
+// compaction trigger of the window it is supposed to serve, and 0.75 × any
+// window is always below that window. So the window can only RAISE the ceiling,
+// never lower it; a run that genuinely wants a tighter one says so in the env.
+func requestTokensCap(floor int) int {
+	if n, err := strconv.Atoi(os.Getenv(RequestTokenCapEnv)); err == nil && n > 0 {
+		return n
 	}
-	n, err := strconv.Atoi(v)
-	if err != nil || n <= 0 {
-		return RequestTokensCap
+	// An unreadable override is IGNORED (the default stands) rather than turning
+	// the gate off — an unreadable ceiling must not silently mean "no ceiling"
+	// (Rule 15).
+	if floor > RequestTokensCap {
+		return floor
 	}
-	return n
+	return RequestTokensCap
 }
 
 // requestTokenExceeded reports the ONE decision this file makes: may a request
@@ -263,12 +302,23 @@ func requestPromptOptions(req *deepseek.ClaudeRequest) tokenizer.PromptOptions {
 // counts the request, compares the count against the ceiling in force, and
 // returns the reading. ON A READ IT IS PURE — it sends nothing.
 func (a *Agent) checkRequestTokens(req *deepseek.ClaudeRequest) (RequestTokenCount, error) {
-	cap := requestTokensCap()
+	cap := a.requestTokensCap()
 	counted, err := countRequestTokens(req)
 	if err != nil {
 		return RequestTokenCount{Cap: cap}, err
 	}
 	return RequestTokenCount{Counted: counted, Cap: cap, Over: requestTokenExceeded(counted, cap)}, nil
+}
+
+// requestTokensCap is the Agent-level reading: the ceiling follows THIS run's
+// window when the operator set no explicit override, so `--context-window X`
+// and `GOPI_CONTEXT_WINDOW=X` move the send gate with the compaction trigger
+// instead of leaving it parked at the compiled-in default.
+func (a *Agent) requestTokensCap() int {
+	if a == nil {
+		return requestTokensCap(0)
+	}
+	return requestTokensCap(a.ContextWindow)
 }
 
 // requestBuilder builds the request one round would send. It is a function,

@@ -142,7 +142,7 @@ func runTaskPublished(opts *tasksOptions) {
 		// A MISSING REQUIRED FIELD (or a directory that is not a repository):
 		// a usage error, printed with the page's synopsis so the reader sees
 		// the shape rather than only the complaint.
-		fmt.Fprintf(os.Stderr, "%s: %v\n\n%s\n", taskPublishedProg, err, taskPublishedUsageBlock)
+		fmt.Fprintf(os.Stderr, "%s: %v\n\n%s\n", taskPublishedProg, err, taskPublishedSynopsis())
 		os.Exit(taskPublishedExitUsage)
 	}
 
@@ -198,11 +198,21 @@ func taskPublishedShortID(id string) string {
 	return id[:tools.PublishedBlobShortIDLen]
 }
 
-// taskPublishedUsageBlock is this verb's OWN synopsis, composed from the same
-// flag-name constants the parser reads (Rules 1/13/14), so the page cannot
-// advertise a spelling the parser refuses. It is printed by the family page and
-// by a usage error, both from this ONE string.
-const taskPublishedUsageBlock = `  gopi task published --ref R --path P [--remote NAME] [--branch B] [--repo DIR] [--json]
+// taskPublishedSynopsis is this verb's OWN synopsis, composed from the same
+// flag-name constants the parser reads (Rules 1/13/14), so no page can
+// advertise a spelling the parser refuses. It is what a usage error prints.
+//
+// It is a FUNCTION and not a const spliced into the family page on purpose: the
+// family page's own gate (`internal/taskverbs/ceiling_test.go`,
+// TestTaskVerbCeiling) proves reachability by scanning the RAW STRING LITERAL
+// `cmd/agent/cli_tasks.go` carries, so an entry assembled at runtime by
+// concatenation is invisible to it — measured here, that gate went red with
+// "`published` is in FamilyVerbs/SyncVerbs but the `gopi task` help page carries
+// no `gopi task published` entry". The family page therefore carries the entry
+// INLINE and this function carries the long form the refusal prints.
+func taskPublishedSynopsis() string {
+	return `  gopi task published --ref R --path P [--remote NAME] [--branch B]
+                   [--repo DIR] [--json]
       Does the PUBLIC branch actually serve this local ref's content? It asks
       the public side (` + "`git ls-remote`" + `) for the tip, then compares the git
       OBJECT ID of P on both sides byte for byte — the only witness that cannot
@@ -218,3 +228,4 @@ const taskPublishedUsageBlock = `  gopi task published --ref R --path P [--remot
       --repo DIR     the clone the read-only git commands run in (default: cwd)
       --json         machine-readable answer (both blob ids and sizes, the tip,
                      whether a fetch happened)`
+}

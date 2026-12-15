@@ -1,3 +1,10 @@
+//go:build !windows
+
+// procstat_unix.go is the POSIX half of Alive(): the file is split by GOOS so a
+// target without kill(2) gets a file of its OWN (procstat_windows.go, the named
+// degradation) rather than a tagged-out hole. Linux and darwin both take this
+// file, unchanged — the tag names the ONE platform that cannot answer, which is
+// the same shape internal/sigsource/install_linux_*.go uses.
 package procstat
 
 import (
@@ -6,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"syscall"
 )
 
 // procfs layout, named once (Rule 1/13: no bare literals for a path or a state
@@ -37,13 +43,13 @@ const (
 // a signal. ESRCH ("no such process") is the ONLY answer that proves the
 // process is gone; EPERM ("exists, but not ours") proves it is still alive.
 //
-// Deliberately build-tag-free: syscall.Kill exists on every unix-like
-// target GoPi is built for, and adding a build tag here would silently
-// degrade a tagged build to "no probe at all" — an unknown verdict for
-// every session, which is a correctness regression dressed as portability
-// (a tagged build would need its own file returning VerdictUnknown).
+// This function is PORTABLE on purpose: it is the decision layer, and the one
+// kernel call underneath it is behind probeProcess (procstat_probe_unix.go /
+// procstat_probe_windows.go). A build tag here would hide alive on the tagged
+// platform instead of giving it an unknown verdict — the caller in procstat.go
+// would not compile.
 func alive(pid int) Verdict {
-	err := syscall.Kill(pid, 0)
+	err := probeProcess(pid)
 	if err != nil {
 		return verdictForKillErr(err)
 	}
@@ -77,9 +83,9 @@ func alive(pid int) Verdict {
 //	                            error, a bad pid shape): never a death proof
 func verdictForKillErr(err error) Verdict {
 	switch {
-	case errors.Is(err, syscall.EPERM):
+	case errors.Is(err, errPermission):
 		return VerdictAlive
-	case errors.Is(err, syscall.ESRCH):
+	case errors.Is(err, errNoProcess):
 		return VerdictGone
 	default:
 		return VerdictUnknown

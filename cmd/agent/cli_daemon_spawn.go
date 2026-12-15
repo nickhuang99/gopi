@@ -54,7 +54,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/nickhuang99/gopi/internal/borrowedfd"
@@ -570,7 +569,7 @@ func daemonSpawn(spec daemonSpec, args []string) (reused bool, err error) {
 	// process in its own right (it is NOT session-leader-safe to setsid the
 	// wrapper), so Setsid applies to the direct-exec paths only.
 	if scope.mode != daemonScopeModeSysd {
-		child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		child.SysProcAttr = daemonSetsidSysProcAttr()
 	}
 
 	fmt.Fprintf(os.Stderr, daemonStartNote, spec.prog, spec.component, spec.startDetail(args))

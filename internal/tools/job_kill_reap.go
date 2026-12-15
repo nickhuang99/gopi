@@ -44,6 +44,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/nickhuang99/gopi/internal/joborphan"
 )
 
 const (
@@ -51,7 +53,14 @@ const (
 	// job's child. It is the job's OWN lineage record — the one fact that
 	// survives setsid, setpgid and reparenting — and it is per-job (see
 	// jobKillMarkerFor), so two jobs can never reach each other's processes.
-	jobDescendantMarkerEnv = "GOPI_JOB_DESCENDANT"
+	//
+	// THE DEFINITION LIVES IN internal/joborphan, and this is an ALIAS, not a
+	// second spelling (Rules 13/14): the census that reads this marker from
+	// OUTSIDE the process that wrote it must agree with the writer byte for
+	// byte, and the only way to be sure is for both to name one constant. A
+	// test (job_orphan_signal_test.go) asserts the alias still resolves to the
+	// value the census filters on.
+	jobDescendantMarkerEnv = joborphan.MarkerEnvName
 	// jobKillSettleStep is the interval the read-back sleeps between marker
 	// censuses while waiting for the tree to disappear.
 	jobKillSettleStep = 25 * time.Millisecond
@@ -150,7 +159,7 @@ func jobKillDescendants(marker string) jobKillReapResult {
 	res.Unmeasurable = !measurable
 	for _, pid := range targets {
 		ticks := ProcessIncarnationOf(pid)
-		outcome, sigErr := SignalIfSameIncarnation(pid, ticks, syscall.SIGKILL, nil, syscall.Kill)
+		outcome, sigErr := SignalIfSameIncarnation(pid, ticks, syscall.SIGKILL, nil, killPID)
 		switch {
 		case outcome == SignalDelivered:
 			// Only a DELIVERED outcome is a kill this job may claim — the

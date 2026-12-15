@@ -34,7 +34,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/nickhuang99/gopi/internal/borrowedfd"
@@ -656,9 +655,9 @@ func workerDaemonInheritLockAt(fd int) (*os.File, error) {
 	}
 	deadline := time.Now().Add(workerDaemonLockWait)
 	for {
-		err := syscall.Flock(int(inherited.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err := lockFileTryFD(inherited.Fd())
 		if err == nil {
-			syscall.CloseOnExec(int(inherited.Fd()))
+			closeOnExecFD(inherited.Fd())
 			return inherited, nil
 		}
 		if time.Now().After(deadline) {

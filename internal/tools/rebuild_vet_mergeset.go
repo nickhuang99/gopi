@@ -754,7 +754,7 @@ func mergesetGateExecute(dir string, argv []string, spec mergesetGateSpec) vetGa
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
 	cmd.Env = mergeBuildGateEnv(spec.GoCacheDir, spec.ModCacheDir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = childGroupSysProcAttr()
 	cmd.WaitDelay = mergeBuildGateWaitDelay
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout

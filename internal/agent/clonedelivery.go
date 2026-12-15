@@ -66,6 +66,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -464,6 +465,16 @@ func (a *Agent) finishCloneDelivery(rowStatus string) cloneDeliveryOutcome {
 // that was never owed (Rule 15 is satisfied by the other two: neither is a
 // swallow — a run that closed no row still says so out loud).
 func (a *Agent) reportCloneNothingToDeliver(taskID, rowStatus string, log io.Writer, reason string) {
+	// THE ZERO CLAIM IS NOT MADE UNTIL THE THIRD QUESTION IS ASKED (row
+	// 01a20aa1-eee3, measured 2026-11-24). `reason` says the GROUND carries no
+	// commit to deliver — a fact about ONE directory, and the run may have
+	// committed into another repository this host declares (that row's
+	// 061b18aa, with its own `task:` trailer, landed in the export repo while
+	// the row's result column claimed "nothing to deliver"). The probe measures
+	// the trailer; `none` leaves this sentence VERBATIM (the true-zero shape,
+	// bug 01a182a8's contract), `found` names the repository and the commit, and
+	// `undetermined` says so rather than claiming a zero (Rule 15).
+	reason = tools.TaskForeignDeliveryZeroClaim(taskID, reason)
 	if log != nil {
 		fmt.Fprintf(log, "%s\n", reason)
 	}
@@ -554,10 +565,11 @@ func (a *Agent) reportCloneDelivery(taskID, rowStatus string, log io.Writer, lin
 // `repos` table declares for that repository.
 //
 // The build is NOT discovered and NOT defaulted here: a repository that declares
-// no command leaves cfg.Build empty on purpose, so AttemptDelivery refuses with
-// its own sentence ("no build command is declared for this repo") and the
-// outcome is a BROKEN verdict. That keeps ONE spelling of the refusal in the
-// channel, and it keeps this leg from inventing a build.
+// no command leaves cfg.Build empty on purpose, and AttemptDelivery then SKIPS
+// the build and records it (BuildNotDeclaredRecord) — an undeclared build means
+// "this project has no build step" (operator ruling, 2026-11-30; the merge side
+// has always read the same answer that way). That keeps ONE spelling of the skip
+// in the channel, and it keeps this leg from inventing a build.
 func (a *Agent) cloneDeliveryConfig(taskID, workspace, branch string) (devworkspace.Config, error) {
 	devRepo, _, err := config.DevRepoConfigured()
 	if err != nil {
@@ -571,7 +583,15 @@ func (a *Agent) cloneDeliveryConfig(taskID, workspace, branch string) (devworksp
 	// (Rule 13/14 — a delivery that dialled a different repository than the one
 	// the ground was cloned from would publish this row's commits somewhere the
 	// row never named; measured 2026-11-22, row 01a20059-fc11).
-	cloneSrc := devworkspace.ResolveCloneSource(tools.TaskDeliverableRepoFor(taskID), root, devRepo)
+	cloneSrc := devworkspace.ResolveCloneSource(tools.TaskDeliverableRepoFor(taskID), root, devRepo, taskID)
+	// A REFUSED CONTRACT NEVER BECOMES A CONFIG. The delivery leg dials the SAME
+	// resolver as the spawn leg, so it inherits the same refusal: a row whose
+	// deliverable.repo cannot receive this push has no correct destination, and
+	// publishing to the host's dev_repo would move this row's commits into a
+	// repository the row never named (rows 01a20059-6103 / -b318 / -d6c4 / -fc11).
+	if cloneSrc.Refuse {
+		return devworkspace.Config{}, errors.New(cloneSrc.RefuseReason)
+	}
 	cfg := devworkspace.Config{
 		TaskID:  taskID,
 		DevRepo: cloneSrc.Repo,
@@ -620,8 +640,26 @@ func (a *Agent) cloneDeliveryConfig(taskID, workspace, branch string) (devworksp
 	// declared by the repo the row names.
 	//
 	// No hit is NOT an error: cfg.Build stays empty on purpose so
-	// AttemptDelivery refuses with its own sentence (Rule 12 — the command is
-	// declared, never discovered, never defaulted), and the outcome is BROKEN.
+	// AttemptDelivery SKIPS the build and records the skip with its own sentence
+	// (Rule 12 — the command is declared, never discovered, never defaulted), and
+	// the delivery proceeds UNBUILT instead of failing.
+	//
+	// THE DECLARED DELIVERY TARGET IS READ HERE TOO, and it is not optional
+	// (epic 01a20a61). This leg — not the spawn leg — is the one that actually
+	// PUSHES on the run-time fallback path, and it rebuilds the Config from the
+	// settings itself: a `repos.<path>.delivery` honoured only at spawn would be
+	// silently ignored exactly when a delivery is being retried. ONE resolver
+	// (devworkspace.ResolveDeclaredDelivery), so the three sites cannot drift.
+	// An empty value stays empty — deliveryPoint() then uses the clone source,
+	// which is the row's own repository — and an unreadable settings document is
+	// reported rather than treated as "none declared".
+	if target, source, derr := devworkspace.ResolveDeclaredDelivery(tools.TaskDeliverableRepoFor(taskID)); derr != nil {
+		a.logAutoTaskf(devworkspace.CloneChannelPrefix+
+			"the declared delivery target could not be read (%v) — delivering into %s instead", derr, devRepo)
+	} else if target != "" {
+		cfg.Delivery = target
+		a.logAutoTaskf(devworkspace.CloneChannelPrefix+"delivery point %s (declared by %s)", target, source)
+	}
 	var looked []string
 	if display, derr := devworkspace.SourceRepoDisplayPath(devRepo); derr == nil && strings.TrimSpace(display) != "" {
 		looked = append(looked, display)

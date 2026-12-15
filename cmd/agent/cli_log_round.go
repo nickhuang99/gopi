@@ -22,12 +22,20 @@ import (
 // rounds. The pairing is gopilog's own resolver (never a second answer to
 // "which raw log belongs to this session?"), and the missing/gone cases are
 // reported by the same helpers `gopi session raw` uses.
+// The rounds it returns are DIGEST summaries (gopilog.RoundSummaries): the pairing
+// table and the header's cross-reference need each round's ordinal, span, response
+// kind/count and usage tokens — all of which a digest carries — and NOT one byte of
+// any body. That distinction is what makes `gopi session log <id>` usable on a
+// session whose raw log is measured in gigabytes (the payload-detail scan this
+// replaced died of `runtime: out of memory` at ~11.47 GB RSS on a 4.78 GiB log).
+// A caller that needs one round's BYTES asks for that round (printRawRoundAt →
+// gopilog.ParseHTTPRoundAt), never for the file.
 func rawRoundsForSession(sessionPath string) (string, []gopilog.HTTPRound, error) {
 	rawLog, err := gopilog.ResolveRawLogForSession(sessionPath)
 	if err != nil {
 		return "", nil, err
 	}
-	rounds, err := gopilog.ParseHTTPRounds(rawLog)
+	rounds, err := gopilog.RoundSummaries(rawLog)
 	if err != nil {
 		return rawLog, nil, err
 	}

@@ -84,24 +84,42 @@ type cloneRunState struct {
 // taskRunCloneChannelFor answers the channel question for taskID and, when the
 // clone channel is ON, opens (or reuses) the task's workspace and resolves it
 // into a ground. It returns cloneRun == nil when the clone channel is OFF, and
-// that nil is the ONLY thing that makes the run take today's path.
+// THE CLONE CHANNEL IS THE ONLY REPO-AWARE GROUND (operator ruling, 2026-12-07).
 //
-// An ERROR means "the channel is on but the run cannot start": a settings file
-// that cannot be read, a repo with no declared build command (Rule 12 — the
-// command is never discovered), a clone that failed. The caller refuses the run
-// loudly instead of silently falling back to the worktree channel — a silent
-// channel switch would put the run in a workspace nobody declared (Rule 15).
+// There is no second ground channel. A row that names a repository — or a host
+// that declares one — is CLONED from that repository and its commits are pushed
+// back to the same place. Nothing is ever minted: no linked `git worktree`, no
+// `task/<id>` branch. A row that names no repository and runs on a host that
+// declares none is the repo-less shape: it works in the workspace it was
+// started in and commits nothing anywhere.
+//
+// WHAT THIS FUNCTION RETURNS:
+//
+//	nil, nil, nil   → NO ground to open: the row names no repository AND the
+//	                  host declares no dev_repo. The caller keeps the launch
+//	                  directory (repo-less work, no git at all).
+//	state, ground   → the clone channel is ON for this row; the workspace is
+//	                  open (or reused) and resolved into a ground.
+//	nil, {}, error  → "the channel applies but the run cannot start": a
+//	                  settings file that cannot be read, a row whose repository
+//	                  cannot receive this run's push, a clone that failed. The
+//	                  caller refuses the run loudly. NEVER a silent fallback —
+//	                  a silent channel switch would put the run in a workspace
+//	                  nobody declared (Rule 15).
 func taskRunCloneChannelFor(taskID string, log io.Writer) (*cloneRunState, tools.TaskGroundResolution, error) {
-	on, source, err := config.CloneChannelConfigured()
+	devRepo, source, err := config.DevRepoConfigured()
 	if err != nil {
 		return nil, tools.TaskGroundResolution{}, fmt.Errorf(devworkspace.CloneChannelPrefix+"%s unreadable: %w", config.DevRepoSettingsKey, err)
 	}
-	if !on {
+	repo := tools.TaskDeliverableRepoFor(taskID)
+	// THE REPO-LESS SHAPE, AND WHICH SIDE DECIDES IT. `dev_repo` used to be the
+	// only switch, so a host that declared one forced EVERY row — including a
+	// row that names no repository at all — through a clone of somebody else's
+	// tree. The question the run actually has is "is there a repository to
+	// clone from", answered by the ONE resolver below; a host-level declaration
+	// is one of the two answers, never a blanket yes.
+	if strings.TrimSpace(repo) == "" && strings.TrimSpace(devRepo) == "" {
 		return nil, tools.TaskGroundResolution{}, nil
-	}
-	devRepo, _, err := config.DevRepoConfigured()
-	if err != nil {
-		return nil, tools.TaskGroundResolution{}, fmt.Errorf(devworkspace.CloneChannelPrefix+"%s unreadable: %w", config.DevRepoSettingsKey, err)
 	}
 	root, rootSource, err := config.WorkspaceRootConfigured()
 	if err != nil {
@@ -120,7 +138,6 @@ func taskRunCloneChannelFor(taskID string, log io.Writer) (*cloneRunState, tools
 	// refuses with the SAME sentence as before. The fallback never fires for a
 	// repo outside the workspace root, so a normal repo's log and git calls are
 	// untouched, and it caches nothing: the refusal re-asks every time.
-	repo := tools.TaskDeliverableRepoFor(taskID)
 	// WHICH REPOSITORY DOES *THIS ROW* CLONE FROM? The row's own
 	// deliverable.repo when it is a usable work tree of its own, else the host's
 	// dev_repo (internal/devworkspace.ResolveCloneSource — ONE resolver, so this
@@ -131,10 +148,36 @@ func taskRunCloneChannelFor(taskID string, log io.Writer) (*cloneRunState, tools
 	// was /home/user/work/sudoku got a ground holding the GOPI tree — the work it
 	// was asked to do could not be written there, and the delivery loop would
 	// have pushed gopi's master onto gopi's server.
-	cloneSrc := devworkspace.ResolveCloneSource(repo, root, devRepo)
+	cloneSrc := devworkspace.ResolveCloneSource(repo, root, devRepo, taskID)
 	if cloneSrc.Note != "" {
 		fmt.Fprintf(log, "task %s: %s\n", taskID, cloneSrc.Note)
 	}
+	// A DECLARED CONTRACT THAT CANNOT BE HONOURED STOPS THE RUN HERE.
+	//
+	// The row named a repository as its deliverable, and that repository cannot
+	// receive this run's push. Cloning the host's dev_repo instead would produce a
+	// ground holding none of the code the row is about — and the measured outcome
+	// of that (rows 01a20059-6103 / -b318 / -d6c4 / -fc11 on this host) is a row
+	// that closes `completed` with its product sitting untracked in the wrong
+	// checkout. So the run refuses at claim time, naming the cause and both
+	// repairs (devworkspace.CloneSourceRefusalFmt), and the operator decides which
+	// declaration changes — this run must not change either one for them.
+	if cloneSrc.Refuse {
+		return nil, tools.TaskGroundResolution{}, errors.New(cloneSrc.RefuseReason)
+	}
+	// THE INTEGRATION BRANCH IS MEASURED FROM THE SOURCE, NOT ASSUMED.
+	//
+	// `master` used to be the constant this channel stood on, and that was
+	// invisible while a row with no dev_repo never reached this channel at all
+	// (the worktree channel answered instead). Now that the row's OWN repository
+	// is the clone source (operator ruling, 2026-12-07) every repo-shaped row
+	// comes through here, and a project that integrates into `main` would be
+	// refused with "the workspace … cannot stand on master: pathspec 'master'
+	// did not match" — a refusal about a name nobody in that project uses.
+	// tools.IntegrationBranchForRepo is the ONE resolver the landing paths already
+	// use (Rules 13/14), so the clone, its rebase point, the push destination and
+	// the delivery point's probe cannot disagree about it.
+	base := tools.IntegrationBranchForRepo(cloneSrc.Repo)
 	state := &cloneRunState{cfg: devworkspace.Config{
 		TaskID:  taskID,
 		DevRepo: cloneSrc.Repo,
@@ -163,7 +206,7 @@ func taskRunCloneChannelFor(taskID string, log io.Writer) (*cloneRunState, tools
 		//
 		// BaseBranch stays: it is the integration point this workspace rebases
 		// onto before every delivery AND the one destination its push moves.
-		BaseBranch: devworkspace.DefaultBranch,
+		BaseBranch: base,
 		RootSource: rootSource,
 		Log:        log,
 	}}
@@ -209,15 +252,45 @@ func taskRunCloneChannelFor(taskID string, log io.Writer) (*cloneRunState, tools
 	// `updateInstead` there) are configuration changes this run must not make for
 	// them (PROJECT.md Rule 15 names the cause; Rule 35 forbids a new dependency
 	// to carry the message).
+	//
+	// AND THE PROBE ASKS THE DELIVERY POINT, not the clone source (epic 01a20a61):
+	// on a project that declares `repos.<path>.delivery` the two are different
+	// repositories, and asking the clone source would be asking about the wrong
+	// one. `cfg.deliveryPoint()` is the ONE resolver both this line and the
+	// delivery leg read, so the warning printed here is about the destination the
+	// push will actually address.
+	deliveryPoint := cloneSrc.Repo
+	if declared, source, derr := devworkspace.ResolveDeclaredDelivery(repo); derr != nil {
+		// An unreadable settings document is reported and the row's own
+		// repository is measured instead — never a silent substitution with an
+		// unstated source (Rule 15).
+		fmt.Fprintf(log, "task %s: the declared delivery target for %s could not be read (%v) — measuring %s\n",
+			taskID, repo, derr, cloneSrc.Repo)
+	} else if declared != "" {
+		deliveryPoint = declared
+		fmt.Fprintf(log, "task %s: delivery point %s (declared by %s; the work is cloned from %s)\n",
+			taskID, declared, source, cloneSrc.Repo)
+	}
+	state.cfg.Delivery = deliveryPoint
 	if acceptance := devworkspace.ProbePushTargetAcceptance(
-		context.Background(), cloneSrc.Repo, devworkspace.DefaultBranch); acceptance.RejectsPush {
-		fmt.Fprintf(log, "%s\n", devworkspace.PushTargetWarning(cloneSrc.Repo, acceptance))
+		context.Background(), deliveryPoint, base); acceptance.RejectsPush {
+		fmt.Fprintf(log, "%s\n", devworkspace.PushTargetWarning(deliveryPoint, acceptance))
 	} else if acceptance.Probed {
 		fmt.Fprintf(log, "task %s: the delivery point accepts a push of %s — %s\n",
-			taskID, devworkspace.DefaultBranch, acceptance.Note)
+			taskID, base, acceptance.Note)
 	} else {
 		fmt.Fprintf(log, "task %s: the delivery point was NOT asked — %s\n", taskID, acceptance.Note)
 	}
+	// THE SHAPE IS DECLARED HERE, BEFORE ANY WORK, because the answer decides
+	// WHERE THE MERGE HAPPENS — the one thing an operator has to know up front
+	// and the one thing that differs between a project with a server and one
+	// without (delivery_destination.go: class ② is normal, and its merge stays on
+	// this machine). It costs the same probe the delivery leg runs, and the two
+	// answers are printed side by side so a reader cannot be told two shapes.
+	spawnShape := devworkspace.ResolveDeliveryDestination(
+		context.Background(), deliveryPoint, base, taskID)
+	fmt.Fprintf(log, "task %s: delivery shape %s — %s\n", taskID, spawnShape.Shape, spawnShape.Why)
+
 	opened, err := devworkspace.Open(context.Background(), state.cfg)
 	if err != nil {
 		return state, tools.TaskGroundResolution{}, err
@@ -390,6 +463,30 @@ func (s *cloneRunState) finish(log io.Writer) (devworkspace.Result, error) {
 		return s.exhausted(log, last, blocker)
 	}
 	fmt.Fprintf(log, "task %s: %s (delivery attempt %d/%d)\n", s.cfg.TaskID, last.Detail, s.rounds, devworkspace.MaxDeliveryRounds)
+	// CLASS ②'S OTHER HALF (epic 01a2291f). A local-shape delivery pushed the
+	// run's OWN branch (`task/<id>`) because the destination cannot take a push
+	// of its integration branch. Until this arm existed NOTHING on that machine
+	// merged it: measured 2026-11-30 on HP's suyu, row 01a228f4 closed
+	// `completed` with a 6359-byte report while `master` still stood at the seed
+	// commit and the work sat on `task/01a228f474a070a6b9492dc234df0aaa` — three
+	// green ends, and no channel said anything. The landing goes through
+	// tools.TaskMerge (the ONE engine: checkout/gate/build/manifest/anchor arms,
+	// then `git merge`), never a second merge implementation, and the leg PROVES
+	// the trunk moved before it lets the run claim success.
+	//
+	// IT RUNS BEFORE THE RECORDS AND THE RECLAIM below for the same reason they
+	// are ordered that way: the ledger must carry what actually happened, and the
+	// directory this leg reads (the pushed tip) is deleted by the reclaim.
+	if last.PushedShape == devworkspace.DeliveryShapeLocal {
+		landed, lerr := s.landPushedTaskBranch(log, last)
+		if lerr != nil {
+			// A REFUSED LANDING IS THE ROW'S FAILURE, not a completed row with a
+			// remark: the work exists and the trunk does not have it, which is
+			// exactly the state the epic forbids anyone from calling done.
+			return last, lerr
+		}
+		last = landed
+	}
 	// THE LANDED RECORD, WRITTEN BEFORE THE WORKSPACE GOES (2026-10-27). The
 	// push moved origin and the delivery proof that follows finds the tip by
 	// ancestry in the ordinary case — but a `pull --rebase` REWRITES the run's
@@ -1427,40 +1524,60 @@ const decisiveLineBriefingSep = " ; "
 // that really exists and is really declared nowhere.
 const RepoRefusalDeadPathFmt = devworkspace.CloneChannelPrefix + "repo %q is not usable: %s"
 
-// resolveCloneChannelBuild answers THE ONE QUESTION the channel asks before it
-// may clone anything: which DECLARED build command does this row's repo run?
-// (Rule 12 — the command is never discovered, and Rule 13 — one reader, so the
-// refusal sentence and the fallback can never disagree.)
+// THE PROVENANCE REFUSAL THAT USED TO LIVE HERE IS GONE, and its removal is the
+// same ruling as the build gate's (2026-11-30): it refused every repo that was
+// "declared nowhere in settings `repos` and outside the workspace root", which is
+// EXACTLY the shape of a legitimate pure-local project — a freshly `git init`-ed
+// repository that the ROW itself names as its deliverable (epic 01a20aae, row
+// 01a20aac: that refusal killed the row at claim time with zero product, and the
+// row was the one filed to repair the defect). The sentence's own premise —
+// "this channel cannot establish where that checkout came from" — was FALSE
+// there: the row declares it, and `ResolveCloneSource` measures it.
+//
+// PROVENANCE HAS ONE OWNER AND IT IS NOT THIS FUNCTION (Rules 13/14):
+// `devworkspace.ResolveCloneSource` refuses the shapes it must refuse
+// (CloneSourceRefusedLineFmt / CloneSourceContractUnprobed and friends) and
+// returns every other shape with the arm that decided it. A second provenance
+// criterion here would be the "two readers, two opposite verdicts on one fact"
+// defect this whole change exists to remove.
+
+// resolveCloneChannelBuild answers which DECLARED build command this row's repo
+// runs — and, when none is declared, whether the channel may proceed at all.
+//
+// THE ONE RULE (Rule 12, kept): a build command is never discovered, never
+// guessed, never defaulted. If settings do not declare one, NO BUILD RUNS.
+//
+// WHAT CHANGED (operator ruling, 2026-11-30 — "what the configuration does not
+// mention runs by its default"): an undeclared build used to be a REFUSAL here
+// (and again in AttemptDelivery), so a project with genuinely no build step — a
+// data repo, a docs repo, a pure-script repo — could not be delivered at all and
+// the only way through was to declare a FAKE command that makes the gate green
+// while building nothing. The MERGE side has always read the same
+// `ResolveRepoBuild` answer as a legitimate skip (serveRebuild). This function
+// now agrees with it, and the skip is recorded by the delivery itself
+// (devworkspace.BuildNotDeclaredRecord) so "delivered unbuilt" can never be read
+// as "built".
 //
 // WHAT IT MUST NOT DO, and does not:
 //   - it never guesses a command;
-//   - it never lets a run through when no declaration was found;
 //   - it never repairs silently: the source trace prints its own line whether it
-//     hits or misses;
+//     hits or misses, and a miss now RETURNS NO BUILD rather than a refusal;
 //   - it caches nothing: every call re-reads settings and re-asks the checkout.
 func resolveCloneChannelBuild(cfg devworkspace.Config, repo string) (config.RepoConfig, error) {
-	refusal := func() error {
-		return fmt.Errorf(
-			devworkspace.CloneChannelPrefix+"repo %q declares no build command in settings %s → %s.build — "+
-				"refusing to push a workspace that was never built (declare the command; it is never guessed)",
-			repo, config.ReposSettingsKey, repo)
-	}
-	// WHICH QUESTION IS TRUE? (epic 01a15629.) The sentence above is the answer
-	// to exactly ONE question — "this repository declares nothing" — and it was
-	// being returned for a different fact: a row naming a directory that a
-	// previous run's workspace reclamation DELETED (rows 01a154de, 01a1510e,
-	// 01a1513b). A path with nothing on it declares nothing for the trivial
-	// reason that it is gone; saying so sends the operator to the settings file
-	// for a repair that lives on the row.
+	// WHICH QUESTION IS TRUE? (epic 01a15629.) The probe is a STAT, so a live
+	// repository costs no git process and no extra read: `readable` is true for
+	// every normal run and this branch is never taken.
 	//
-	// The probe is a STAT, so a live repository costs no git process and no
-	// extra read: `readable` is true for every normal run and this branch is
-	// never taken.
+	// A row naming a directory a previous run's workspace reclamation DELETED
+	// (rows 01a154de, 01a1510e, 01a1513b) must hear THAT fact — a path with
+	// nothing on it declares nothing for the trivial reason that it is gone, and
+	// sending the operator to the settings file for a repair that lives on the
+	// row is the defect this arm repairs.
 	if readable, why := devworkspace.RepoPathReadable(repo); !readable {
 		fmt.Fprintf(cfg.Log, RepoRefusalDeadPathFmt+"\n", repo, why)
 		return config.RepoConfig{}, fmt.Errorf(
-			RepoRefusalDeadPathFmt+" — refusing to push a workspace that cannot be built "+
-				"(re-point the row at a live git work tree: %s)",
+			RepoRefusalDeadPathFmt+" — refusing to clone from, and push back to, a path that is not a "+
+				"git work tree at all (re-point the row at a live git work tree: %s)",
 			repo, why, tools.TaskRepoRepairVerb)
 	}
 	rc, ok, err := config.ResolveRepoBuild(repo)
@@ -1473,17 +1590,29 @@ func resolveCloneChannelBuild(cfg devworkspace.Config, repo string) (config.Repo
 		// byte-identical to before the fallback existed.
 		return rc, nil
 	}
-	// UNDECLARED. A repo inside the channel's own workspace root is a checkout
-	// this channel made (a plain clone at <root>/<task-id>, a repository of its
-	// own) — the one shape worth asking about provenance. Everything else is
-	// REFUSED with the sentence it has always had.
+	// UNDECLARED: the run continues with NO BUILD (the merge side's reading of
+	// the same answer), and the one remaining question is whether the SOURCE
+	// repository — the checkout this channel made — declares a build the run must
+	// honour.
+	//
+	// ONLY a repo inside the channel's own workspace root is traced: that is the
+	// checkout this channel made (a plain clone at <root>/<task-id>, a repository
+	// of its own), and `git remote get-url origin` is how its source is found. A
+	// repo outside the root is a project the ROW named (the pure-local shape,
+	// class ②/④) — its provenance was already decided by ResolveCloneSource, and
+	// tracing it would ask a question this function has no business asking.
 	if repo == "" || !worktreeroots.Within(repo, cfg.Root) {
-		return config.RepoConfig{}, refusal()
+		fmt.Fprintf(cfg.Log, devworkspace.BuildNotDeclaredFmt+"\n", repo)
+		return config.RepoConfig{}, nil
 	}
 	tracedRC, tr, hit := devworkspace.TraceToSource(context.Background(), cfg, repo)
 	if !hit {
+		// TRACED AND NOTHING DECLARED: the source repository has no build step
+		// either, so the run proceeds UNBUILT — the miss is printed (Rule 15) and
+		// the delivery records the skip itself (BuildNotDeclaredRecord).
 		fmt.Fprintf(cfg.Log, devworkspace.TraceOutcomeMissFmt+"\n", repo, traceErrText(tr.Err), config.ReposSettingsKey)
-		return config.RepoConfig{}, refusal()
+		fmt.Fprintf(cfg.Log, devworkspace.BuildNotDeclaredFmt+"\n", repo)
+		return config.RepoConfig{}, nil
 	}
 	return tracedRC, nil
 }
@@ -1529,3 +1658,141 @@ func landedRecordBranchOf(cfg devworkspace.Config, res devworkspace.Result) stri
 	}
 	return baseBranchOfCloneRun(cfg)
 }
+
+// landPushedTaskBranch is CLASS ②'s other half: the branch this delivery just
+// pushed is merged into the destination's OWN integration branch, and the run is
+// told whether the trunk actually moved.
+//
+// THE DEFECT IT CLOSES (epic 01a2291f, measured 2026-11-30 on HP's suyu). A
+// purely local project cannot take a push of its integration branch, so the
+// delivery correctly pushes the run's own `task/<id>` ref — and NOTHING on that
+// machine ever merges it. Row 01a228f4-74a0-70a6-b949-2dc234df0aaa closed
+// `completed` (elapsed 25m4s, a complete 6359-byte report) while:
+//
+//	git -C /home/user/work/suyu log --oneline -1 master             → 944d0fa   (the seed)
+//	git -C /home/user/work/suyu log --oneline -1 task/<the row id> → the work
+//
+// Three green ends and no sentence anywhere: the row said done, the channel said
+// delivered, and the project did not have the work. THE OPERATOR'S RULING is
+// that no merge may be left to a human — the landing is this leg's job.
+//
+// WHY THE ENGINE AND NOT A `git merge` (this epic's hard constraint): the landing
+// goes through tools.TaskMerge, the ONE implementation, so a local project gets
+// the same checkout guard, archive/graveyard refusal, CLI-contract gate, BUILD
+// GATE (Rule 12: a branch that does not compile must never land), manifest-union
+// and published-anchor gates that a server project's landing gets. A hand-rolled
+// `git merge` here would be a second merge implementation that skips every gate
+// the first one spent five incidents acquiring.
+//
+// WHAT IT ADDS AROUND THE ENGINE is the one thing the engine deliberately does
+// not do: measure the trunk before AND after, and refuse to call the run
+// delivered when the tip did not move. "The engine reported merged" is a claim;
+// "master is a different commit and it contains what we pushed" is evidence —
+// and that distinction is the `push accepted ≠ delivered` lesson (row 01a1a647)
+// one level up.
+//
+// A REFUSED LANDING IS AN ERROR, which the close-out turns into the row's
+// `failed` with the engine's own words and a pasteable remedy. It is never a
+// completed row carrying a remark: the work exists and the trunk does not have
+// it, which is exactly the state that must not be called done.
+func (s *cloneRunState) landPushedTaskBranch(log io.Writer, last devworkspace.Result) (devworkspace.Result, error) {
+	// THE DESTINATION IS THE ONE THE PUSH LEG USED, asked through the SAME
+	// resolver (devworkspace.Config.DeliveryPoint — Rule 13/14). A leg that
+	// re-derived it could merge into a different repository than the delivery
+	// pushed into, which is the redirect rows 01a20059 / 01a200a0 / 01a20a3e
+	// were filed for.
+	point := s.cfg.DeliveryPoint()
+	branch := strings.TrimSpace(last.PushedRef)
+	if branch == "" {
+		// An empty ref here is a CONTRACT breach, not an unknown: AttemptDelivery
+		// records the shape and the ref together on every push it makes, so a
+		// local-shape result with no ref means the leg that pushed is not the leg
+		// this code is reading from.
+		return last, fmt.Errorf(devworkspace.CloneChannelPrefix+
+			"this delivery reported shape %s but named no pushed ref, so the branch to merge is unknown "+
+			"and the work would stay on a ref nothing merges (delivery point %s)",
+			last.PushedShape, point)
+	}
+	integration := baseBranchOfCloneRun(s.cfg)
+	// THE SINGLE-INSTANCE LOCK, TAKEN BY THE ENGINE'S OWN RULE. tools.TaskMerge
+	// is the merge engine, and every face that drives it holds the flock while it
+	// writes refs (`gopi task merge`, `merge-execute`, `merged-cleanup`,
+	// `adopt`, `sweep-worktrees` — cmd/agent's mergerWorkLock). This leg drives
+	// the SAME engine from a worker, so it must take the SAME lock: two writers
+	// merging into one repository is the double-merge that lock exists to
+	// prevent. It is acquired through the one funnel (acquireServeLock), which
+	// already admits this process when the worker itself is the holder
+	// (serveLockSelfHeld) and refuses with the live holder named when somebody
+	// else is.
+	lock, lerr := acquireServeLock()
+	if lerr != nil {
+		said := cloneChannelReason(fmt.Sprintf(
+			"the class ② landing in %s could not take the single-instance merge lock, so this run will "+
+				"NOT merge behind another writer's back and the work stays on %s: %v",
+			point, branch, lerr))
+		if s.cfg.Log != nil {
+			fmt.Fprintf(s.cfg.Log, "%s\n", said)
+		}
+		fmt.Fprintf(log, "task %s: %s\n", s.cfg.TaskID, said)
+		fmt.Fprintf(os.Stderr, "%s\n", said)
+		return last, errors.New(said)
+	}
+	if lock != nil {
+		//stylegate:ignore the landing's window is this function; the process exits or the run continues without the merge
+		defer func() { _ = lock.Close() }()
+	}
+	landing, err := tools.LandDeliveredTaskBranch(point, branch, integration)
+	if err != nil {
+		said := cloneChannelReason(err.Error())
+		if s.cfg.Log != nil {
+			fmt.Fprintf(s.cfg.Log, "%s\n", said)
+		}
+		fmt.Fprintf(log, "task %s: %s\n", s.cfg.TaskID, said)
+		fmt.Fprintf(os.Stderr, "%s\n", said)
+		return last, errors.New(said)
+	}
+	// THE DETAIL GAINS THE LANDING, so the row's record answers "is the work on
+	// the project's trunk?" without a reader having to re-measure. The pushed
+	// sentence is KEPT verbatim: it is the push's own account, and replacing it
+	// would hide which ref the delivery created.
+	last.Detail = fmt.Sprintf("%s — AND MERGED into %s (%s: %s → %s, engine action %q)",
+		last.Detail, landing.Integration, point, landing.BeforeTip, landing.AfterTip, landing.Action)
+	// THE ROW'S DURABLE RECORD, written by the close-out path: the landed tip is
+	// the commit now on the trunk, which is what the delivery proof reads.
+	last.Pushed = true
+	// THE RUN'S OWN RECORD IS `cfg.Log`, NOT THE `log` PARAMETER — the same
+	// distinction `recordLandedDelivery` above carries, and the half of the
+	// landing that was missing here. The caller passes `os.Stdout` as `log`
+	// (cli_tasks.go's `cloneRun.finish(os.Stdout)`), which is the OPERATOR's
+	// terminal, while the run's output.log is what `cfg.Log` is bound to
+	// (`execRunFacts`). A landing sentence written only to the parameter is
+	// invisible to the reader who asks the row's log "did this worker merge into
+	// the trunk?", which is the question this leg exists to answer — measured on
+	// five completed rows of this shape: output.log not empty (57 KB–387 KB),
+	// `grep -c 'class ② landing'` 0 on every one.
+	//
+	// ONE SENTENCE ADDED, NOT THE WRITER SWAPPED: the loop's own narration
+	// ("delivery attempt N/M", the reclaim notice) stays on the parameter, because
+	// re-pointing `log` at `cfg.Log` would move every terminal line of a delivery
+	// run into the run's record and bury the lines a reader greps for.
+	if s.cfg.Log != nil {
+		fmt.Fprintf(s.cfg.Log, cloneLandingLineFmt,
+			s.cfg.TaskID, branch, landing.Integration, point, landing.BeforeTip, landing.AfterTip)
+	}
+	fmt.Fprintf(log, cloneLandingLineFmt,
+		s.cfg.TaskID, branch, landing.Integration, point, landing.BeforeTip, landing.AfterTip)
+	return last, nil
+}
+
+// cloneLandingLineFmt is the class ② landing's success sentence, and it is ONE
+// constant because two readers need the same spelling (Rules 1/13/14): the
+// writer below, and the test that pins WHICH writer receives it. A reader greps
+// a run's output.log for this line to answer "did this worker merge its branch
+// into the trunk?", so a re-typed copy would make the answer a guess.
+const cloneLandingLineFmt = "task %s: class ② landing — %s was merged into %s on %s (%s → %s)\n"
+
+// cloneLandingLineMarker is the phrase in cloneLandingLineFmt that is present
+// whatever the row, the branch or the tips are. It is the string a READER greps
+// a run's output.log for, and the string the writer-pinning test asserts on, so
+// it is spelled once here (Rule 14) rather than re-typed at each reader.
+const cloneLandingLineMarker = "class ② landing — "

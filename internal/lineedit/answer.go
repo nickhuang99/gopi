@@ -100,25 +100,29 @@ const (
 	// column whether the line is the model thinking or the model answering, and
 	// the glyph (rather than the column) says which one it is.
 	ThinkingGutter = "· "
-	// NoteContinuation is the gutter a NOTE row carries when it CONTINUES the
-	// note row above it (a tool-activity row wider than the band). It is exactly
-	// as wide as every other gutter — the note glyph column is one column down
-	// the whole activity block — and the glyph is what separates a continuation
-	// from a fresh row: `⚙ call bash …` that runs off the terminal is followed by
-	// `↳ rest of the command`, so a reader (and a copy-paste) can see at a glance
-	// that the second row is the same command's tail rather than a second call.
+	// NoteContinuation is the gutter a NOTE row carries when it answers the note
+	// above it — the RESULT marker (`↳ result bash ok`), the sibling of ToolGlyph
+	// (`⚙ call …`). It is exactly as wide as every other gutter, so the activity
+	// block keeps one left edge.
 	//
-	// Why the marker exists at all: the wrap is only HALF the defect. The other
-	// half is that the continued row looked exactly like any other note row, so
-	// the transcript's record of "what ran" was ambiguous even when the text
-	// itself was whole (the operator's dump: the continuation of a long bash row
-	// began with the same blank two-cell indent as the next `⚙` row).
+	// IT IS A MARK OF KIND, NOT OF CONTINUATION (measured 2026-11-27, task
+	// 01a21a06). This constant USED to be drawn on a WRAPPED row too — the tail of
+	// a command wider than the band — and that was the defect: the glyph was
+	// written into the command's own cells, so a reader selecting a wrapped note
+	// off the screen copied U+21B3 into their shell. A break landing after a
+	// reserved word did not even parse:
+	//
+	//	for i in 1 2 3; do echo "$i"; ↳done      →  bash -n: syntax error: unexpected end of file
+	//	for i in 1 2 3; do echo "$i";   done      →  bash -n: (clean)
+	//
+	// A wrapped row's gutter is now NoteWrapIndent (note_continuation.go): the
+	// same two cells, BLANK, plus the palette's NoteIndent emphasis — the indent
+	// still separates a tail from a fresh row (no note row opens on a blank cell)
+	// and a selection joins back into a command that runs.
 	//
 	// IT IS DOCUMENTED, NOT INVENTED. `↳` is one row of NoteRowLegend, the
 	// activity block's own glyph table below — the enumeration a reader (and the
-	// operator filing a defect against it) can consult. `↳` rather than `…`
-	// because the row is NOT short: it is the same command continued, and `…`
-	// already means "cells were dropped" one line up in NoteCutMarker.
+	// operator filing a defect against it) can consult.
 	NoteContinuation = "↳ "
 	// TurnRuleGlyph is the glyph the between-turns rule is drawn from.
 	TurnRuleGlyph = "─"
@@ -262,8 +266,8 @@ const (
 
 // statusEllipsis marks a status field the row had to cut short. It is the
 // difference between "the terminal is narrow" and "this is corrupted data":
-// "⚙ read /home/user/work/GoPi/interna" reads as a broken path, while
-// "⚙ read /home/user/work/GoPi/interna…" reads as a field that continues. It is
+// "⚙ read /home/user/work/gopi/interna" reads as a broken path, while
+// "⚙ read /home/user/work/gopi/interna…" reads as a field that continues. It is
 // one display cell wide — a hard requirement, because the row's one-screen-row
 // guarantee is arithmetic on cell widths (see fitField).
 const statusEllipsis = "…"
@@ -279,8 +283,8 @@ const statusEllipsis = "…"
 // IT IS NO LONGER A NOTE-ROW GLYPH, and the removal is deliberate rather than a
 // loss of vocabulary. A status field is one screen row by construction and DROPS
 // its tail (fitField), so its marker stands for text that is gone. A note row does
-// not drop anything — the tail continues on the next row, which carries
-// NoteContinuation — so a marker here was drawn INSIDE the note's own cells while
+// not drop anything — the tail continues on the next row, which carries the blank
+// NoteWrapIndent gutter — so a marker here was drawn INSIDE the note's own cells while
 // standing for nothing, and a reader selecting those cells copied it into the
 // command (the 112-column grid: `… && find . -ma…` | `xdepth 2 …`, which pastes as
 // `-ma…xdepth`). The grid is the artifact, so the note path stopped drawing it —
@@ -323,9 +327,10 @@ const StatusEllipsis = statusEllipsis
 // send the reader looking for a mark the fix removed.
 const NoteRowLegend = "" +
 	ToolGlyph + "  a fresh tool-activity row: the call STARTED here.\n" +
-	NoteContinuation + "  this row CONTINUES the note row above it (that row was wider than the band);\n" +
-	"     the rest of the same command or path is on this row — so a note's rows\n" +
-	"     join back into the whole command, with nothing missing and nothing added.\n" +
+	NoteContinuation + "  this row ANSWERS the note above it (a tool's result). It is NOT a wrap\n" +
+	"     marker: a wrapped note row carries two BLANK cells under the palette's\n" +
+	"     NoteIndent emphasis instead — so selecting a wrapped command copies the\n" +
+	"     command and not a glyph, and the rows join back byte for byte.\n" +
 	NoteCutMarker + "  the STATUS row's marker, and NOT a note row's: a status field is one\n" +
 	"     screen row, so the field's tail is dropped. A note row never carries it —\n" +
 	"     its tail is on the row below (previous glyph), and a marker here would be a\n" +
@@ -892,7 +897,7 @@ type AnswerRenderer struct {
 	noting bool
 	// noteContinuing is true while drainNotes is committing the rows a SINGLE
 	// note was split into (see writeNote). It only ever moves lineGutter from ""
-	// to NoteContinuation, so no existing row shifts by a cell: the turn body,
+	// to NoteWrapIndent, so no existing row shifts by a cell: the turn body,
 	// the answer, the thinking gutter and the first row of a note are all drawn
 	// exactly as they were, and the gutter appears on rows this defect itself
 	// created.
@@ -2459,8 +2464,8 @@ func (r *AnswerRenderer) decideLine(line string) Style {
 //     one row. There is no character loss and no ellipsis: the tail continues on
 //     the next row in full, which is the difference from the status row, whose
 //     one-screen-row invariant forces it to DROP the tail (fitField).
-//   - the next row opens with NoteContinuation (lineGutter), which is what makes
-//     a continued row readable as one.
+//   - the next row opens with the continuation gutter, NoteWrapIndent
+//     (lineGutter), which is what makes a continued row readable as one.
 //   - the gutter's two cells are reserved BEFORE the boundary search, so a row
 //     that needs the gutter can never end up two cells over the band.
 //   - a head that still cuts a token carries NO marker: it is a plain PREFIX of
@@ -2571,7 +2576,7 @@ func (r *AnswerRenderer) writeNoteRunRow(runs []NoteRun, offset int, head string
 		out = head
 	}
 	// THE CONTINUATION COLUMN IS OPENED HERE, exactly as writeRow opens it: a row
-	// that continues the note above carries NoteContinuation at column 0 and its
+	// that continues the note above carries NoteWrapIndent at column 0 and its
 	// text begins after it, so the block keeps ONE left edge and a wrapped call
 	// is distinguishable from a second one. cutNoteRow has already reserved the
 	// marker's cells from this row's budget (see its `room`), so the head fits.
@@ -2587,7 +2592,7 @@ func (r *AnswerRenderer) writeNoteRunRow(runs []NoteRun, offset int, head string
 // cutNoteRow answers how much of a note's text its next band row may carry: the
 // prefix that fits (the continuation marker included, and never past r.cols) and
 // the untouched remainder — plus whether the row it describes is a CONTINUATION
-// (the caller then opens it with NoteContinuation, whose cells this function has
+// (the caller then opens it with NoteWrapIndent, whose cells this function has
 // already reserved).
 //
 // A note's continuation gutter is what the row's text is measured against, so the
@@ -2623,7 +2628,7 @@ func (r *AnswerRenderer) cutNoteRowCopied(text string, first, copied bool) (cont
 	// continue), so it gets the band's own width — exactly what writeRow's
 	// liveCol arithmetic gave it before, and therefore no reflow of any existing
 	// transcript.
-	cont = !first && displayWidth(NoteContinuation) < r.cols
+	cont = !first && NoteIndentCell < r.cols
 	if fitsOnWidth(text, r.cols) {
 		// The WHOLE remaining note fits the band on one row: no boundary search is
 		// needed, and the row is the caller's text unchanged — this is the common
@@ -2638,7 +2643,11 @@ func (r *AnswerRenderer) cutNoteRowCopied(text string, first, copied bool) (cont
 	}
 	room := r.cols
 	if cont {
-		room = r.cols - displayWidth(NoteContinuation)
+		// The reservation is the INDENT's width — the same two cells the glyph
+		// spent — so no existing row moves and no cell is lost: what changed is
+		// that those two cells are spaces a shell ignores, not a character the
+		// reader pastes (note_continuation.go).
+		room = r.cols - NoteIndentCell
 	}
 	head, rest := cutAtBoundary(text, room)
 	return cont, head, noteTail(text, rest)
@@ -2759,7 +2768,7 @@ func cutAtBoundary(text string, width int) (head string, rest int) {
 	// reach (a long hash, a URL path segment, a token with no punctuation). There
 	// is no boundary to take, so the head is the word's cut PREFIX and the rest of
 	// that word opens the next row: the row stops where its cells run out and the
-	// next row is marked as a continuation (NoteContinuation), which is the whole
+	// next row is marked as a continuation (NoteWrapIndent), which is the whole
 	// signal the reader gets — and the whole signal they need.
 	//
 	// IT CARRIES NO GLYPH, AND THAT IS THE MEASURED DEFECT THIS ARM USED TO HAVE.
@@ -2780,8 +2789,9 @@ func cutAtBoundary(text string, width int) (head string, rest int) {
 	// The grid IS the artifact (there is no export step between the screen and the
 	// clipboard — copied_text_test.go), so the marker has to leave the cells, and
 	// the continuation gutter is all the reader needs to know the row was cut:
-	// `↳` already means "this row continues the one above", while `…` means the
-	// opposite (something was thrown away) — see NoteContinuation's own comment.
+	// the continuation gutter already means "this row continues the one above",
+	// while `…` means the opposite (something was thrown away) — see
+	// note_continuation.go's own comment.
 	return fit, end
 }
 
@@ -3482,6 +3492,17 @@ func (r *AnswerRenderer) writeGutter(g string, glyph bool) {
 	text := g
 	if !glyph {
 		text = strings.Repeat(" ", displayWidth(g))
+	}
+	// THE NOTE CONTINUATION GUTTER IS BLANK CELLS UNDER AN EMPHASIS, not a glyph
+	// (note_continuation.go). `g` is NoteWrapIndent exactly when this row
+	// continues a note, and no OTHER gutter is spelled as two blanks — the turn's
+	// markers are `▌ `, `· ` and `↳ `, so this comparison cannot catch one of
+	// them by accident. The emphasis is the palette's NoteIndent field, which is
+	// what makes the indent read as quieter than the command it introduces, and
+	// displayWidth ignores the sequence, so the column arithmetic below is
+	// unchanged.
+	if r.noting && r.noteContinuing && g == NoteWrapIndent {
+		text = noteIndentCells(r.pal)
 	}
 	r.placeAndWrite(r.liveRow, 0, text)
 	// The gutter is NOT added to liveText, which is defined as "what this row's
@@ -5301,10 +5322,18 @@ func (r *AnswerRenderer) lineGutter() string {
 		// of them would under-reserve every note row by the difference.
 		if r.noteContinuing {
 			// …except a row that CONTINUES the note above it, which carries the
-			// continuation marker: same two cells, a different glyph, so the
-			// activity block keeps one left edge and a continued command is
-			// distinguishable from a fresh one (see NoteContinuation).
-			return NoteContinuation
+			// continuation gutter: the same two cells every gutter occupies, but
+			// BLANK plus the palette's NoteIndent emphasis rather than a glyph.
+			//
+			// WHY IT IS NO LONGER `↳ ` (measured 2026-11-27, task 01a21a06): the
+			// glyph was written into cells, so a reader selecting a wrapped
+			// command copied U+21B3 into their shell and the paste did not run —
+			// and a break after a reserved word (`for i in 1 2 3; do echo; ↳done`)
+			// did not even PARSE. The indent still distinguishes a tail from a
+			// fresh row (no note row opens on a blank cell), and the cells are
+			// spaces, so a selection joins back into the command (see
+			// note_continuation.go for the whole argument).
+			return NoteWrapIndent
 		}
 		return ""
 	}
@@ -5362,7 +5391,7 @@ func isWrapSpace(r rune) bool { return r == ' ' }
 // 2026-09-27 on master: `cols=60 burst=7: body row 18 opens at cell 3, want the
 // block's column 2`. The same arithmetic is what leaves a row opening OUTSIDE
 // the column entirely on the operator's dump (`tatus ==="; git status -sb`
-// beneath `▌ cd /home/user/work/GoPi; … git branch -vv`).
+// beneath `▌ cd /home/user/work/gopi; … git branch -vv`).
 //
 // It is applied ONLY to a CONTINUATION row — one the renderer opens with the
 // blank gutter because the line it belongs to is still being drawn — and only to

@@ -250,6 +250,24 @@ var workerCtx workerDaemonCtx
 // scripted one. It is mutually exclusive with `--once` (both were refused
 // together at the argv scan, where both words are visible).
 func runTaskWorker(once bool, explicit string, opts *tasksOptions) {
+	// SELF-IDENTITY (task_status_event_who_self.go, 2026-12-01). A worker is the
+	// process that turns rows into `failed`, and until this call it had no way to
+	// say so: the ledger's who slot had one discriminator (an AGENT session's
+	// handle), which a worker main process does not carry, so every status it
+	// wrote was attributed to the operator — measured: 1171 such rows in this
+	// profile, one of them naming the true culprit (`pid=160382`, a live worker)
+	// in the very same detail. The export lands HERE, before any face can write
+	// a status, so the identity is in force for the loop, the named row and the
+	// daemon child alike (the daemon re-execs this same verb, so it re-exports
+	// its OWN pid rather than inheriting the parent's — which is why the spawn
+	// seam also strips the name from the child's environment).
+	//
+	// A failure is REPORTED, never swallowed (Rule 15): a worker that cannot read
+	// its own /proc row writes `who=unknown` for the rest of its life, and the
+	// operator is owed the reason while there is still a terminal to print it on.
+	if err := tools.ExportTaskProcessIdentity(); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", workerProgTopLevel, err)
+	}
 	// LIFETIME BINDING (opt-in, and it belongs to the VERB, not to one face).
 	//
 	// When a harness handed this process the read end of a death pipe, a
@@ -782,7 +800,7 @@ func runTaskWorkerLoop(once bool) {
 		// advances this host's integration ref (refs/heads/master) to the peer's
 		// tip, and until now it was reached only from the serve tick and the
 		// merger pass — on a CLIENT host that keeps a worker and no serve and no
-		// merger, nobody advanced it at all. Measured 2026-10-13 on the host:
+		// merger, nobody advanced it at all. Measured 2026-10-13 on this host:
 		// the local ref was 141 commits behind the peer's tip and a purely
 		// ancestor of it, so every statement of the form "gate X is red on
 		// master" was unrecheckable and already-fixed defects read as still red
@@ -885,6 +903,14 @@ func runTaskWorkerLoop(once bool) {
 		// was a WRITE to another ledger reached from a claim loop; the
 		// transfer itself is still available, by name, as
 		// `gopi task receive --takeover`.
+		// THE PENDING CENSUS, read at the drained verdict and BEFORE every exit
+		// below prints its line (cli_tasks_worker_drained.go). It answers the
+		// question the drained sentence cannot: were there rows queued that this
+		// dispatch gate refused? A genuinely empty queue yields NOTHING (the
+		// existing sentence is already complete), so the two worlds differ by
+		// whether the census lines are there — never by a number that is 0 in
+		// both.
+		drainedSkips := workerDrainedSkipLines(workerExcludedTags)
 		if once {
 			// M4.20-D drained-exit semantics: always exit 0 (a drained queue
 			// is SUCCESS for a worker — not an error). The line tells ops
@@ -895,6 +921,7 @@ func runTaskWorkerLoop(once bool) {
 			} else {
 				hostLifecyclePrintln("worker: queue drained — exiting")
 			}
+			workerPrintDrainedSkips(drainedSkips)
 			return
 		}
 		// Long-running face: nothing claimable across the settled re-check —
@@ -909,6 +936,7 @@ func runTaskWorkerLoop(once bool) {
 			} else {
 				hostLifecyclePrint("worker: %d idle round(s) with no new task — exiting 0\n", idleStreak)
 			}
+			workerPrintDrainedSkips(drainedSkips)
 			return
 		}
 		if idleExits == 0 {
@@ -921,11 +949,13 @@ func runTaskWorkerLoop(once bool) {
 			// second door (`worker --stop`). Both must wake this wait.
 			workerCtx.setIdle(fmt.Sprintf("queue drained — waiting %s", workerIdleInterval()))
 			hostLifecyclePrint("worker: queue drained — waiting %s (new tasks picked up next tick; kill to stop)\n", workerIdleInterval())
+			workerPrintDrainedSkips(drainedSkips)
 			workerIdleDrainedWait(workerIdleInterval())
 			continue
 		}
 		workerCtx.setIdle(fmt.Sprintf("queue drained (%d/%d idle rounds)", idleStreak, idleExits))
 		hostLifecyclePrint("worker: queue drained (%d/%d idle rounds) — waiting %s (new tasks picked up next tick)\n", idleStreak, idleExits, workerIdleInterval())
+		workerPrintDrainedSkips(drainedSkips)
 		// The verdict is banked and its line is out — announce it BEFORE the
 		// wait, so an armed observer seeds its next-round task while this
 		// round is still sleeping (the hook exists so the idle tests need no

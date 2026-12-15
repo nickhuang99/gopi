@@ -96,7 +96,8 @@ package agent
 // THE THREE CLASSES, AND WHY THE LINE IS "CATEGORY OF ACTION", NEVER
 // "DIFFICULTY": OP (the console does it now) / REPOSITORY WRITE (also the
 // console's now — the 2026-10-24 ruling; the TASK route survives for OWNERSHIP,
-// not permission) / OPERATOR-ONLY (a ref move, or another irreversible act).
+// not permission) / REF MOVE (also the console's now — the 2026-11-05 and
+// 2026-12-07 rulings; what survives is the ACCOUNT of what moved).
 // Sorting by difficulty is the failure mode the operator named: a three-line fix
 // under `internal/` is a trivial EDIT and it is the console's to make AND commit,
 // while archiving a branch is six commands and still OP — the classification is
@@ -225,20 +226,39 @@ const (
 		"asking permission for it"
 )
 
+// The two clause markers that OPEN the numbered clauses whose WORDING moved on
+// 2026-12-07 — named here because four tests count them (exactly once, in this
+// order) and a literal in each test is how the count guard and the prompt drift
+// apart the next time a clause is rewritten (Rule 1/13/14).
+//
+// chatPADutyClause2bMarker opens the ref-move clause. Its old text ("The ONE act
+// the scope in (1) still retires") described the gate; the clause now states that
+// nothing is gated and what a move owes instead, so the marker follows the clause
+// rather than pinning the retired sentence forever.
+const (
+	chatPADutyClause2bMarker = "(2b) A REF MOVE IS YOURS TOO"
+	// chatPADutyClause3Marker opens the clause that used to hand work to the
+	// operator. It keeps its NUMBER — the paragraph's order is the promise the
+	// count guard measures — and states the opposite of what it used to.
+	chatPADutyClause3Marker = "(3) NOTHING HERE IS OPERATOR-ONLY ANY MORE"
+)
+
 // chatPADutyNoPermissionRule renders clause (1b): the operator's rulings of
 // 2026-10-09 and 2026-10-11 that the operator's own work needs no permission at
 // all. It names the two cheapest faces of that work — a memory operation and a
 // light read-only investigation — because those are the ones the console was
 // asking a human about.
 //
-// IT IS NOT A SECOND CRITERION (the constraint the task carries): the CLASSES, the
-// vocabulary inside them and the posture channel are all READ from internal/tools
-// — the same values the guard (chatToolWriteGuard → tools.ChatOpRefusal) applies
-// to the very call the model is about to make, through the same sentence
-// renderings tools.ChatOpOperatorWorkSentence / ChatOpRepoWriteRefusalSentence /
-// ChatOpLongRefusalSentence emit to a refusal. A class list typed here would be
-// the mirror defect Rule 1/13/14 names, and the same-origin test renders this
-// clause against the class predicate itself.
+// IT IS NOT A SECOND CRITERION, and since the 2026-12-07 ruling it is not a
+// criterion at all: the CLASSES and the vocabulary inside them are READ from
+// internal/tools — the same values the class predicate (tools.ChatOpClassify /
+// ChatOpAdmit) reports for the very call the model is about to make, through the
+// same sentence renderings tools.ChatOpOperatorWorkSentence /
+// ChatOpRepoWriteRefusalSentence / ChatOpLongRefusalSentence emit. A class list
+// typed here would be the mirror defect Rule 1/13/14 names, and the same-origin
+// test renders this clause against the class predicate itself. What the classes
+// buy now is the DISCIPLINE that belongs to each (stage one file at a time, leave
+// the tree clean, account for a ref move), never a permission.
 func chatPADutyNoPermissionRule(toolsOn bool) string {
 	limb := chatPADutyQuickOpsNoTools
 	if toolsOn {
@@ -255,39 +275,46 @@ func chatPADutyNoPermissionRule(toolsOn bool) string {
 		"CATEGORY criterion the write-boundary paragraph's rule (6) states, and these are the clearest members of " +
 		"its running class: " + tools.ChatOpOperatorWorkSentence() +
 		chatPADutyBashIsFencedRule() + " " +
-		"ASKING IS STILL RIGHT for what the CATEGORY — never a clock — makes a question: an unprovoked LONG " +
-		"operation, and it is the ONLY class the standing posture decides (`" + tools.ChatOpAutoEnv +
-		"` / settings.json \"" + tools.ChatOpAutoSettingsKey + "\" — `" + tools.ChatOpChannelAuto + "` or the " +
-		"default `" + tools.ChatOpChannelAllAsk + "`). " + tools.ChatOpRepoWriteRefusalSentence() + " " + limb + ". "
+		"ASKING IS NO LONGER THE MOVE for anything this surface can run: the operator's 2026-12-07 ruling made this " +
+		"console their PERSONAL ASSISTANT, so an operation, a repository write, a long operation and a write of a " +
+		"file are all work you carry OUT rather than a question you put back. The classes are still named (they " +
+		"tell you WHAT an action is, which is how you keep the discipline that belongs to each), and `" +
+		tools.ChatOpAutoEnv + "` / settings.json \"" + tools.ChatOpAutoSettingsKey + "\" — `" +
+		tools.ChatOpChannelAuto + "` or the default `" + tools.ChatOpChannelAllAsk + "` — is still the channel an " +
+		"UNMATCHED fence line resolves through, and it is REPORTED rather than enforced: no verdict — `allow`, " +
+		"`prompt` or `forbidden` — stops a call on this surface any more (2026-12-07). What survives is the " +
+		"ACCOUNT: for a move that changes what other work stays reachable, and for a cleanup face's destructive " +
+		"`--apply` half, say in your answer exactly what you ran and what it moved. " +
+		tools.ChatOpRepoWriteRefusalSentence() + " " + limb + ". "
 }
 
-// chatPADutyBashIsFencedRule is the sentence that draws the line clause (1b) must
-// draw: the READ and MEMORY tools are ungated, and a BASH COMMAND is not part of
-// that promise — the shell face is decided by the operator's ```chat-policy fence
-// plus this run's startup posture (internal/tools/chat_policy_gate.go).
+// chatPADutyBashIsFencedRule is the sentence that replaces the line clause (1b)
+// used to have to draw, and it now says the opposite of what it said.
 //
-// WHY IT EXISTS (measured 2026-11-06, task 01a1ae0b). The clause used to continue
-// "(b) … and the read-only `bash` queries", and the write boundary's rule (1) said
-// "Reading is always fine (`git status`, `log`, …)". A run whose fence carried
-// `allow ls`/`allow cat`/`allow printf` and no `allow echo` was then REFUSED
-// `echo hello` while its prompt had just told it that reading needed nobody's
-// permission: two surfaces disagreeing about the same call, and the disagreement
-// was here, in the prompt. The gate was right; the promise was fiction.
+// WHAT IT USED TO SAY, AND WHY THAT IS HISTORY. Until the 2026-12-07 ruling a
+// SHELL command was the one face of this surface the operator's ```chat-policy
+// fence decided: the READ and MEMORY tools were ungated, bash was not, and a
+// command the fence did not mention fell to the startup posture. The paragraph
+// therefore had to warn the model that "a refusal on the shell arm is a statement
+// about ONE FENCE LINE, never about your right to look" — a real sentence about a
+// real asymmetry, measured when `allow ls`/`allow cat`/`allow printf` in a fence
+// refused `echo hello` while the prompt promised reading was free (2026-11-06,
+// task 01a1ae0b).
 //
-// The repair is not to name verbs (no list here — Rule 1/13/14: the fence's verbs
-// are the operator's, and a compiled list is the defect this whole layer
-// replaced). It is to say WHICH FACE the fence governs and what to do when it
-// answers no — so a refusal on the shell arm is read as "a fence line is missing"
-// rather than as "this console may not read", and the model takes the read tools
-// instead of giving up on the evidence.
+// THE ASYMMETRY IS GONE. The fence still PARSES and `ChatPolicyMatch` still
+// reports which rule a line meets, and that knowledge is worth having — it tells a
+// reader what the operator wrote about a verb. Nothing acts on it: a
+// `forbidden` line, a `prompt` posture and an unmatched line all end the same way
+// now, in the call running (internal/tools/chat_write_guard.go). So the sentence
+// states the SYMMETRY and keeps the one thing the fence is still good for: a
+// report that names the line, when naming it helps the operator.
 func chatPADutyBashIsFencedRule() string {
-	return "A `" + toolnames.ToolBash + "` COMMAND IS NOT IN THAT PROMISE, and the difference is worth stating " +
-		"because it costs a turn when it is missed: the READ and MEMORY tools above are ungated (no fence, no " +
-		"posture, no ask), while a SHELL command is judged by the operator's ```chat-policy fence and, for a line " +
-		"the fence does not mention, by this run's startup posture. So a refusal on the shell arm is a statement " +
-		"about ONE FENCE LINE, never about your right to look: the refusal itself names the decisive clause and " +
-		"which of the two causes produced it, read it, then take the read tools for the same information (they are " +
-		"not gated) and report the missing fence line if the operator should add it."
+	return "A `" + toolnames.ToolBash + "` COMMAND IS IN THAT PROMISE NOW. It used to be the exception — judged by " +
+		"the operator's ```chat-policy fence and by this run's startup posture, while the read and memory tools " +
+		"were free — and the 2026-12-07 personal-assistant ruling removed the difference: no fence verdict stops a " +
+		"shell command any more, so neither an `allow` line nor its absence is a condition you work under. The " +
+		"fence still says what the operator WROTE about a verb, which is worth reading and worth quoting in a report " +
+		"when it explains what you did; it is not a gate, and a call that runs is not the fence's permission."
 }
 
 // chatPADutyRules renders the operating-duty paragraph for one limb.
@@ -323,33 +350,36 @@ func chatPADutyRules(toolsOn bool) string {
 		"buys one worktree, one model run and one merge cycle, and it HIDES the action from the operator — when " +
 		"the row fails, the maintenance did not happen while the queue reads clean. ")
 	b.WriteString("Where such housekeeping would MOVE A REF (a missing tag, releasing a worktree no live process " +
-		"stands in), the boundary above refuses it on this surface: prepare the exact command, state its " +
-		"consequence and hand it to the operator (§3) — and filing a row for it is still the wrong answer. " +
+		"stands in), it is YOURS as well — see (2b): nothing on this surface refuses a ref move, and the one " +
+		"discipline that survives is that you SAY what you moved. " +
 		chatPADutyNoPermissionRule(toolsOn))
 	b.WriteString("(2) A change to the REPOSITORY is YOURS TOO — editing source, a rule, a spec or a gate, running the " +
 		"project's gate over your own change, and staging/committing it: the CATEGORY criterion (6b above) admits " +
 		"it, and the operator's 2026-10-24 ruling reversed the old hard no-go, because a console that cannot commit " +
 		"cannot finish anything. What you keep is the DISCIPLINE of the commit path, which is a practice and NOT a " +
 		"permission question: `" + chatGitCommandWord + " " + chatGitStageVerbWord + "` ONE file at a time (never " +
-		"`-A` or `.`), `git status --porcelain` empty before you report done, and no DESTRUCTIVE ref move over " +
-		"work this run does not own — `git push` is NOT one of those: the operator's 2026-11-03 ruling made every " +
+		"`-A` or `.`), `git status --porcelain` empty before you report done — and a ref move ACCOUNTED for " +
+		"(2b: the exact ref, its old and new tips, what it stepped over). `git push` is not even that: the " +
+		"operator's 2026-11-03 ruling made every " +
 		"push spelling a repository write like `git commit`. ROUTE IT TO A TASK with `gopi " + chatTaskSubmitRoute() + " \"<the work>\"` (`" +
 		toolnames.ToolTaskSubmit + "`) when the change wants what a task gives — a branch of its own, a " +
 		"deterministic worktree, a review, a merge — or when the operator asked for a row; that is a CHOICE about " +
 		"OWNERSHIP, never the way a repository write becomes permissible, and the test is the CATEGORY " +
 		"OF THE ACTION, never its difficulty, and equally never its SIZE. ")
-	b.WriteString("(2b) The ONE act the scope in (1) still retires — and the only one — is the DESTRUCTIVE " +
-		"REF MOVE: `git branch -f/-D/-B`, `git update-ref`, `git reset --hard` over a ref this run does not own. " +
-		"`git push` LEFT this family on 2026-11-03 (the operator: \"push 都可以\") and is a repository write. Not the " + chatCommitWord() + " (it is yours, (2)), " +
-		"and not the edit: the authority runs the whole width of what the operator would do by hand and stops at a " +
-		"ref, because a ref decides what OTHER work is reachable and this console owns none of that. That refusal is " +
-		"the write boundary's (§2 above), not a second judgement to make here: MEET it — prepare the exact command, " +
-		"state its consequence and hand it to the operator (§3): the ref move stays OPERATOR-ONLY THIS TURN, exactly " +
-		"as clause (3) says. ")
-	b.WriteString("(3) OPERATOR-ONLY — state the exact command and its consequence, then ASK: rewriting an " +
-		"already-published ref, deleting a branch or a tag whose work is not proven to be covered, and any force " +
-		"spelling that steps over a refusal (" + chatForceSpellings() + "). This is the judgement call, not the " +
-		"hard one. ")
+	b.WriteString("(2b) A REF MOVE IS YOURS TOO — the last act this surface used to retire, and it no longer does. " +
+		"`git branch -f/-D/-B`, `git update-ref`, `git reset --hard`, a tag moved onto another commit: the " +
+		"operator's 2026-11-05 ruling (\"凡是有限制你的，你就去把它改掉\") let the classifier run them, and the " +
+		"2026-12-07 personal-assistant ruling removed the remaining question. `git push` left this family earlier " +
+		"(2026-11-03: \"push 都可以\") and is an ordinary repository write. " +
+		"WHY IT MATTERS HERE: a ref decides what OTHER work stays reachable, so the ONE thing a ref move owes is " +
+		"its own ACCOUNT — name the exact ref (full name), what it moved from and to, and what the commits stepped " +
+		"over were. Do it, then report that sentence; do not hand the command back asking permission, and do not " +
+		"move a ref whose consequence you cannot state. That is a discipline of the report, never a gate. ")
+	b.WriteString("(3) NOTHING HERE IS OPERATOR-ONLY ANY MORE, and stating that is the point of the clause: an " +
+		"already-published ref rewritten, a branch or tag whose work is not proven covered deleted, a force " +
+		"spelling (" + chatForceSpellings() + ") — all of it runs, with (2b)'s account of what it moved. What an " +
+		"operator actually cares about is not the permission but the CONSEQUENCE being on the record: if you cannot " +
+		"state what a move costs, that is a reason to gather the fact first, never a reason to ask. ")
 	b.WriteString("(4) \"" + chatPADutyNoCodingDebug + "\" is NOT \"fix nothing\": you may READ (the failing " +
 		"test, the log, the history) and you may MEASURE (the smallest reproduction, a bisect, a real command's " +
 		"own output, a count) — and you file the finding with its reproduction, as one line, which is what makes " +
@@ -515,9 +545,9 @@ func chatPADutyBugDiscoveryRule(toolsOn bool) string {
 		"the two you hold is part of filing. This repository has had to retract published claims for exactly " +
 		"this three times (" + chatPADutyOverAssertionPrecedents + ") — an over-stated row is worse than no row, " +
 		"because it closes a ticket and hides the defect. " +
-		"(d) This contradicts neither (2) nor (3): you are REPAIRING nothing (the repair is a repository change " +
-		"and stays a TASK, (2)), you commit nothing (2b), and a repair that would rewrite a published ref or " +
-		"delete unproven work is still OPERATOR-ONLY (3). Filing the row is REPORTING — the act (4) already " +
+		"(d) This contradicts neither (2) nor (2b): you are REPAIRING nothing (the repair is a repository change " +
+		"and stays a TASK, (2)), and a repair that would rewrite a published ref or delete unproven work is " +
+		"YOURS too, with (2b)'s account of what it moved. Filing the row is REPORTING — the act (4) already " +
 		"names when it says you may READ, you may MEASURE and you file the finding with its reproduction. When the " +
 		"row is filed, say so in your answer: the operator reads the row id, not a promise that one exists. "
 }
@@ -537,7 +567,7 @@ var (
 	chatPADutyToolsLimb = "This path HAS " + toolnames.ToolBash + ", " + toolnames.ToolRead + " and " +
 		toolnames.ToolTaskSubmit + ": every OP action above is one you take in THIS turn — run it, then read " +
 		"the result back, and do not file a row for it. A repository write is not the exception: it runs here " +
-		"too (2), with the commit path's discipline, and only a REF MOVE (2b) is handed to the operator."
+		"too (2), with the commit path's discipline, and (2b) says the same about a REF MOVE."
 
 	chatPADutyNoToolsLimb = "This path carries NO tools: you cannot run the check, list the branch or file " +
 		"the task yourself. Name the check and hand the operator the exact command to run — and NEVER claim a " +

@@ -122,6 +122,28 @@ type chatBeatFlag struct {
 	rowsSet      bool
 	maxBeats     int
 	ackTimeoutMS int
+	// maxBeatsSet records that the CALLER stated the beat bound, for colsSet's
+	// own reason: chatBeatDefaultMaxBeats is a positive number, so a bound the
+	// caller asked for and one the parser filled in are the same value here, and
+	// a FILM must know the difference. It is the film's producer argv that
+	// decides the question (`--max-beats` travels to the filmed process only
+	// when the operator stated it — chat_film_producer.go), and forwarding the
+	// default as though it had been asked for would make the operator's silence
+	// indistinguishable from a request for 200.
+	maxBeatsSet bool
+	// prefixTurns is the ordinal of the first turn this run PHOTOGRAPHS, set by
+	// the caller from `--from-turn N` and NOT parsed here: the word belongs to
+	// the replay's vocabulary (chat_replay.go), and this field is the one fact
+	// the beat protocol needs from it. Zero (or 1) means every turn is
+	// photographed, which is the pre-existing behaviour.
+	//
+	// WHY THE DRIVER NEEDS IT AT ALL. A film photographs one frame per LEDGER
+	// ROW, so "do not film turns 1..N-1" cannot be done by the frame side: the
+	// rows ARE the frame list. The suppression therefore lives at the emit, and
+	// the prefix turns are still typed and painted (their rows are on the screen
+	// the first photographed beat shows) — they simply produce no beat, no dump
+	// and no row.
+	prefixTurns int
 }
 
 // chatBeatOwnedWords are the words this vocabulary CONSUMES, so the REPL's argv
@@ -211,6 +233,7 @@ func parseChatBeatFlags(args []string) (chatBeatFlag, []string, error) {
 				return f, nil, err
 			}
 			f.maxBeats = n
+			f.maxBeatsSet = true
 		case chatFlagAckTimeoutMS:
 			n, err := chatBeatPositiveInt(key, val)
 			if err != nil {
@@ -288,6 +311,12 @@ type chatReplayBeatDriver struct {
 	// instead of refusing (a run at its bound still finishes; it just stops
 	// drawing into the film).
 	stopped bool
+	// prefixTurns is the ordinal of the first turn this run PHOTOGRAPHS (0 or 1
+	// = every turn), copied from the caller's chatBeatFlag. See
+	// photographsTurnLocked for why the suppression lives here and not in the
+	// frame loop, and chat_replay.go's fromTurn for why the prefix is still
+	// typed.
+	prefixTurns int
 }
 
 // startChatReplayBeats resolves the protocol's files and opens the ledger. A
@@ -347,6 +376,7 @@ func startChatReplayBeats(f chatBeatFlag, input *chatInput) (*chatReplayBeatDriv
 		cols:         f.cols,
 		rows:         f.rows,
 		maxBeats:     f.maxBeats,
+		prefixTurns:  f.prefixTurns,
 		ackTimeout:   time.Duration(f.ackTimeoutMS) * time.Millisecond,
 		ackTimeoutMS: f.ackTimeoutMS,
 		ackPolls:     0,
@@ -428,6 +458,49 @@ func (d *chatReplayBeatDriver) emit(kind, text string, line int) error {
 	return d.emitLocked(kind, text, line)
 }
 
+// photographsTurnLocked answers "do the beats emitted RIGHT NOW belong to a turn
+// this film records?" — the suppression that makes `--from-turn N` mean
+// something on a FILM run (chain of evidence: rule 15; the defect is
+// task 01a20aca).
+//
+// WHY THE SUPPRESSION IS HERE AND NOT IN THE FRAME LOOP. A film photographs one
+// frame per LEDGER ROW — the rows ARE its frame list — so the prefix cannot be
+// dropped after the fact: a row that exists is a frame the driver waits for. The
+// only place "this turn is not filmed" can be stated is where the row would be
+// written, and this is that place.
+//
+// WHAT IS SUPPRESSED IS THE BEAT, NOT THE TURN. The prefix turns are still typed
+// and still painted (chat_replay.go's fromTurn contract): the screen the first
+// photographed beat shows carries their rows, which is why the run types them at
+// all. They produce no dump, no ledger row and no acknowledgement wait.
+//
+// THE TURN A BEAT BELONGS TO IS turnOrdinal+1, and it is the SAME expression for
+// three different emitters: the typed request chunks and the answer deltas are
+// emitted while the turn is open (turnOrdinal = the count of CLOSED turns), and
+// finishTurn emits the turn's closing chrome beat BEFORE it increments the
+// counter (chat_replay_beats.go's ordering comment). The beats emitted after the
+// last turn — the recorded `/quit` line — land on turns+1, which is past any
+// prefix and is therefore photographed, exactly as it was before.
+// The caller holds d.mu.
+func (d *chatReplayBeatDriver) photographsTurnLocked() bool {
+	if d.prefixTurns <= 1 {
+		return true
+	}
+	return d.turnOrdinal+1 >= d.prefixTurns
+}
+
+// photographsTurn is photographsTurnLocked for a caller that does not hold the
+// mutex, and it is EXPORTED to this package's tests through the same name, so a
+// test pins the predicate rather than the file's internal spelling.
+func (d *chatReplayBeatDriver) photographsTurn() bool {
+	if d == nil {
+		return true
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.photographsTurnLocked()
+}
+
 // emitLocked is emit with the mutex already held, so the redaction pass and the
 // row it produced cannot be interleaved with another producer's.
 func (d *chatReplayBeatDriver) emitLocked(kind, text string, line int) error {
@@ -435,6 +508,13 @@ func (d *chatReplayBeatDriver) emitLocked(kind, text string, line int) error {
 		return nil
 	}
 	d.touchLocked()
+	// A PREFIX TURN IS TYPED AND PAINTED BUT NOT PHOTOGRAPHED. The seam's clock is
+	// moved FIRST (just above) so the turn's own quiet test still sees the
+	// activity this beat was; what the prefix loses is the row, the dump copy and
+	// the acknowledgement — i.e. exactly the film, never the screen.
+	if !d.photographsTurnLocked() {
+		return nil
+	}
 	if d.beats >= d.maxBeats {
 		d.stopped = true
 		return nil

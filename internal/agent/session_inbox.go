@@ -105,8 +105,38 @@ func (a *Agent) loadSessionInbox() {
 		return
 	}
 	if _, err := tools.SessionInboxLoad(dir); err != nil {
-		fmt.Fprintf(os.Stderr, "[gopi] session inbox: %v\n", err)
+		a.reportInboxFailure(err)
 	}
+}
+
+// reportInboxFailure states, on the operator's console, that the inbox could not
+// be read. It is the ONE route for both reporting sites below.
+//
+// WHY IT IS NOT `fmt.Fprintf(os.Stderr, …)` — measured on the live chat
+// f8a1a660 (99x22, 2026-12-13 07:58, artifact status_bar.png). With the reserved
+// layout installed the cursor is parked on the EDITING row and the terminal is
+// inside the scroll region, so a bare stderr write lands ON that row and its
+// wrapped remainder flows onto the STATUS row. The screen read, row by row:
+//
+//	20|you> [gopi] session inbox: /home/user/.gopi/sessions/f8a1a660-…/messages/…
+//	21|value {inbox: unreadable record after 0 good one(s): invalid character '«' …
+//
+// — the prompt spliced into the notice, and the status row (model, turn, tokens)
+// replaced by its tail. This is the SAME tear class chat_flow_seam.go and
+// WriteNotice were built to remove, one call site that fix missed: the seam
+// re-points `a.Logger` at the layout's single writer and this site did not use
+// the logger, so its bytes took the private path to the terminal.
+//
+// A nil Logger is the cooked path (a hand-built Agent{} in a test, a run whose
+// logging failed): the historic stderr bytes are then exactly right, because no
+// layout can be installed there. The TEXT is one definition for both routes —
+// the logger supplies the `[gopi] ` tag and the newline, so the bytes match.
+func (a *Agent) reportInboxFailure(err error) {
+	if a.Logger != nil {
+		a.Logger.Printf("session inbox: %v", err)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "[gopi] session inbox: %v\n", err)
 }
 
 // sessionInboxIdleWake is the IDLE EDGE: the in-process signal that says "the
@@ -178,8 +208,10 @@ func (a *Agent) SessionInboxIdleLoad() bool {
 		// A damaged record is reported here as well as at the boundary: on an
 		// idle console this is the ONLY place the operator could learn that a
 		// delivery arrived unreadable, and silence would be the failure Rule 15
-		// forbids.
-		fmt.Fprintf(os.Stderr, "[gopi] session inbox: %v\n", err)
+		// forbids. THE ROUTE MATTERS MORE HERE THAN ANYWHERE: this site runs on
+		// a ticker, so a bare stderr write repeats it every
+		// sessionInboxIdleLoadInterval and paints the same row again and again.
+		a.reportInboxFailure(err)
 	}
 	if !tools.JobNoticePending() {
 		return false

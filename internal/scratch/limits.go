@@ -42,7 +42,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
 )
 
 const (
@@ -162,8 +161,19 @@ func ChildLimitPreamble() string {
 	if !ok {
 		return ""
 	}
+	// A target with no rlimit to lower gets NO preamble at all, rather than a
+	// `ulimit` line that cannot work: the preamble is prepended to a real
+	// command, so emitting it on such a host would turn every child into a shell
+	// syntax error. The absence is NAMED by LimitReport() (Rule 15), never
+	// silent — see platform_notunix.go for what the clamp would need there.
+	if !rlimitClampSupported() {
+		return ""
+	}
 	var parts []string
-	if v, apply := clampToParent(syscall.RLIMIT_AS, maxAS); apply {
+	// The address-space knob goes through its own primitive: a target may have
+	// the rlimit interface and still lack THIS resource (openbsd), and the knob
+	// must then be skipped rather than read against a number that means nothing.
+	if v, apply := clampAddressSpace(maxAS); apply {
 		parts = append(parts, "-v "+strconv.FormatUint(kibRoundedUp(v), 10))
 	}
 	if v, apply := clampToParent(rlimitProcResource, maxProcs); apply {
@@ -183,23 +193,6 @@ func kibRoundedUp(bytes uint64) uint64 {
 	return (bytes + bytesPerKiB - 1) / bytesPerKiB
 }
 
-// clampToParent returns the value the child may actually be given: the policy
-// value, or the inherited HARD limit when that is lower. apply=false means "do
-// not touch this knob" — either the knob is off (want == 0) or the inherited
-// ceiling is already at or below the policy (nothing left to tighten).
-func clampToParent(resource int, want uint64) (uint64, bool) {
-	if want == 0 {
-		return 0, false
-	}
-	var current syscall.Rlimit
-	if err := syscall.Getrlimit(resource, &current); err == nil {
-		if current.Max != rlimitInfinity && current.Max <= want {
-			return 0, false // already at least as strict: never RAISE a limit
-		}
-	}
-	return want, true
-}
-
 // LimitReport renders the resolved clamp for an operator-facing line (a startup
 // banner, an acceptance script). It names the env source of each value so a
 // reader can tell a defaulted knob from a declared one (Rule 15: name the
@@ -209,7 +202,21 @@ func LimitReport() string {
 	if !ok {
 		return "child limits: OFF (" + ChildMemLimitEnvName + "=0 and " + ChildProcLimitEnvName + "=0)"
 	}
-	return "child limits: AS=" + strconv.FormatUint(maxAS/bytesPerMiB, 10) + "MiB" +
+	body := "child limits: AS=" + strconv.FormatUint(maxAS/bytesPerMiB, 10) + "MiB" +
 		" NPROC=" + strconv.FormatUint(maxProcs, 10) +
 		" (" + ChildMemLimitEnvName + "/" + ChildProcLimitEnvName + ")"
+	if reason := rlimitUnsupportedReason(); reason != "" {
+		// DECLARED BUT NOT ENFORCED is a different fact from OFF, and printing
+		// the numbers alone would read as "in force" on a host that cannot
+		// lower a limit at all (Rule 15: a limit that is not stated reads as a
+		// guarantee).
+		return body + " — NOT ENFORCED on this host: " + reason
+	}
+	if reason := rlimitAddressSpaceUnsupportedReason(); reason != "" {
+		// HALF-SUPPORTED is a third fact, distinct from both OFF and
+		// NOT ENFORCED: the process-count knob IS in force here, so returning
+		// the body alone would read as if the memory knob were too.
+		return body + " — the memory knob is NOT ENFORCED on this host: " + reason
+	}
+	return body
 }

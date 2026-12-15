@@ -201,6 +201,11 @@ var toolLeafCommands = []toolLeafCommand{
 		desc: "Render the `知` glyph at N px and write z_<N>px.png — the pixel-level (IoU) render check.",
 	},
 	{
+		word: CliVerbCanvas,
+		form: "[--size WxH] [FILE|-]",
+		desc: "Draw a character canvas from a line-oriented script (size / layer / box / text / arrow / bar / legend) and print it.",
+	},
+	{
 		word: CliVerbTokens,
 		form: "--file <path> | --prompt '<text>' | …",
 		desc: "Count tokens: a text file, a session's verification rows, or a request against its server number.",
@@ -337,6 +342,7 @@ var toolSubcommandPredicates = map[string]func([]string) bool{
 	CliVerbProxy:                isProxySubcommand,
 	toolnames.ToolVisionAnalyze: isVisionSubcommand,
 	CliVerbText2imgVerify:       isText2imgVerifySubcommand,
+	CliVerbCanvas:               isCanvasSubcommand,
 	CliVerbLedgerWindow:         isLedgerWindowSubcommand,
 	CliVerbTokens:               isTokensSubcommand,
 	CliVerbScratchGC:            isScratchGCSubcommand,
