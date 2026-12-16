@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/nickhuang99/gopi/internal/config"
 	"github.com/nickhuang99/gopi/internal/deepseek"
 	"github.com/nickhuang99/gopi/internal/tokenizer"
 )
@@ -219,6 +221,10 @@ func countTokens(text string) int {
 	if text == "" {
 		return 0
 	}
+	if config.LowMemory() {
+		warnTokenizerUnavailable(errTokenizerLowMemory)
+		return heuristicTextTokens(text)
+	}
 	n, err := countTokensFn(text)
 	if err == nil && n >= 0 {
 		return n
@@ -309,6 +315,10 @@ func messageWireText(m deepseek.Message) string {
 		b = append(b, m.Images[i].MediaType...)
 		b = append(b, strconv.Itoa(len(m.Images[i].Data))...)
 	}
+	for i := range m.ToolResultImages {
+		b = append(b, m.ToolResultImages[i].MediaType...)
+		b = append(b, strconv.Itoa(len(m.ToolResultImages[i].Data))...)
+	}
 	return string(b)
 }
 
@@ -321,3 +331,8 @@ func stringFingerprint(s string) uint64 {
 	h.Write([]byte(s))
 	return h.Sum64()
 }
+
+// errTokenizerLowMemory is the reason the tokenizer was NOT loaded: LOW-MEMORY
+// mode skips the 35 MB embedded BPE parse and uses the chars/4 estimate (the
+// degradation is announced once through warnTokenizerUnavailable).
+var errTokenizerLowMemory = errors.New("LOW-MEMORY mode: embedded tokenizer skipped")

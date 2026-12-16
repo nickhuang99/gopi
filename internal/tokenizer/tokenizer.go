@@ -1,3 +1,5 @@
+//go:build !lean
+
 // Package tokenizer counts DeepSeek-V4.1 BPE tokens locally — no network round
 // trip, no third-party dependency.
 //
@@ -46,6 +48,14 @@ import (
 	"sort"
 	"sync"
 )
+
+// LeanBuild is false in the default build (true in the -tags lean stand-in);
+// surfaces that print which encoder answered read this instead of guessing.
+const LeanBuild = false
+
+// DatasetName names what answers a count in the default build: the embedded
+// DeepSeek-V4.1 BPE vocabulary.
+func DatasetName() string { return "deepseek-v4.1-bpe" }
 
 // ErrMaskLengthMismatch is returned by EncodeMasked when the caller's mask is
 // not exactly len(text) entries long: the mask is built beside the string it

@@ -302,14 +302,15 @@ func requestToMessages(req *deepseek.ClaudeRequest) (history []deepseek.Message,
 						history = append(history, deepseek.Message{Role: roleUserMessage, Content: b.Text})
 					}
 				case "tool_result":
-					content := ""
-					if b.Content != nil {
-						content = fmt.Sprint(b.Content)
-					}
+					// The content is either a string or a block array
+					// carrying inline image blocks (ToolResultContent's
+					// inverse) — one helper reads both back.
+					content, images := deepseek.ToolResultParts(b.Content)
 					history = append(history, deepseek.Message{
-						Role:       "tool",
-						Content:    content,
-						ToolCallID: b.ToolUseID,
+						Role:             "tool",
+						Content:          content,
+						ToolCallID:       b.ToolUseID,
+						ToolResultImages: images,
 					})
 				}
 			}

@@ -1,3 +1,5 @@
+//go:build !lean
+
 package tokenizer
 
 // bytes.go — the byte↔rune alphabet the vocabulary is written in, and the two

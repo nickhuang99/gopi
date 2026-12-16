@@ -193,6 +193,24 @@ func originURL(ctx context.Context, dir string) (string, error) {
 	return origin, nil
 }
 
+// GroundOriginDisplayPath answers the settings repos-table spelling of the
+// repository THIS workspace was cloned from: `git remote get-url origin` in
+// dir, reduced through SourceRepoDisplayPath.
+//
+// ONE reader of the ground's provenance for a build declaration (Rule 13/14):
+// the delivery legs ask the ground FIRST so a ground cloned from the row's own
+// repository resolves THAT repository's build rather than the host dev_repo's
+// (measured 2026-12-16, row 01a27cad: the run-time leg looked at dev_repo's
+// `make build` while standing in a ground cloned from a repository declaring
+// cmake, and delivery failed on `make: No rule to make target 'build'`).
+func GroundOriginDisplayPath(ctx context.Context, dir string) (string, error) {
+	origin, err := originURL(ctx, dir)
+	if err != nil {
+		return "", err
+	}
+	return SourceRepoDisplayPath(origin)
+}
+
 // SourceRepoDisplayPath renders the settings spelling of an origin URL: the
 // repos table is keyed on the LOCAL checkout path (a repo the rebuild list can
 // name), so an ssh/file URL is reduced to its path, and a relative one is

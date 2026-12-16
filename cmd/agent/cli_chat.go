@@ -2244,6 +2244,9 @@ func runChatWithInput(args []string, provided *chatInput) int {
 	// it: a replay driver is started from inside this same function and runs on
 	// its own goroutine, so a counter installed later is a counter the first
 	// turns close without (chat_replay_witness.go).
+	// Chat-startup OOM protection: a no-op unless the opt-in knob is ON (default
+	// OFF), and silent on refusal — see cmd/agent/oom_guard.go.
+	oomGuardApply()
 	sess := &chatSession{witness: &chatTurnWitness{}}
 	// replay is this run's replay driver, non-nil exactly when `--replay` named a
 	// session (chat_replay.go). It is declared HERE, before the argv walk, because
@@ -5798,8 +5801,18 @@ func runChatWithInput(args []string, provided *chatInput) int {
 			continue
 		}
 
-		// Capture the turn's accumulated context for the next turn's seed.
+		// Capture the turn's accumulated context for the next turn's seed, then
+		// enforce the LONG-SESSION CONTEXT CAP (config.ChatHistoryMaxMessages;
+		// default 0 = unlimited — a no-op unless opted in). When the cap is
+		// exceeded the oldest messages are dropped in tool_use/tool_result-
+		// consistent runs, the operator is told (soft degradation, never silent),
+		// and the transcript on disk is untouched.
 		sess.history = append([]deepseek.Message{}, ag.Ctx.Messages...)
+		if capped, dropped := agent.CapChatHistory(sess.history); dropped > 0 {
+			sess.history = capped
+			fmt.Fprintf(os.Stderr, "[gopi] chat: long-session context cap reached — dropped %d oldest message(s) (the transcript on disk is untouched); raise %s or start a new session\n",
+				dropped, config.ChatHistoryMaxMessagesFlagName)
+		}
 		// A trailing newline on stderr separates turns in the historic
 		// (buffered) layout. In the reserved layout the answer owns its band and
 		// the status row sits below it, so an extra stderr newline would push

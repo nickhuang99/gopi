@@ -569,6 +569,13 @@ func main() {
 	// (FlagOverrides handles --settings/--home itself).
 	dispatchArgs := config.BootstrapEnvFromArgs(args)
 
+	// LOW-MEMORY runtime posture: applied HERE, after the flag hoist (so
+	// `--low-memory` is in GOPI_LOW_MEMORY) and before the subcommand chain, so
+	// every verb — `gopi chat`, `gopi memory …`, a bare prompt — runs under the
+	// memory limit and GOGC the switch implies. When the switch is OFF this is
+	// a no-op: no SetMemoryLimit, no SetGCPercent (default behaviour untouched).
+	applyLowMemoryRuntime()
+
 	// §2b THE REPLY-LANGUAGE KNOB IS VALIDATED HERE — BEFORE the subcommand
 	// chain, for the reason the chain's own comment gives: every surface that
 	// exposes this knob returns from main() at that chain (`gopi -h`,

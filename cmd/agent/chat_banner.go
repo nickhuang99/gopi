@@ -319,7 +319,7 @@ const (
 	// chatBannerTipNewlineKitty is the tip when the terminal ANSWERED the
 	// keyboard-protocol query: it reports Shift+Enter as its own event, so the
 	// key the operator would reach for anyway is the key to name.
-	chatBannerTipNewlineKitty = "Shift+Enter inserts a newline"
+	chatBannerTipNewlineKitty = lineedit.KeyLabelShiftEnter + " inserts a newline"
 	// chatBannerTipNewlineFallback is the tip on a terminal that stayed SILENT —
 	// the operator's own terminal (xterm; measured 2026-10-02, see
 	// devdoc/kitty-keyboard-protocol.md). It says BOTH things on purpose: the key
@@ -327,7 +327,7 @@ const (
 	// newline" alone leaves the operator who reaches for Shift+Enter with a
 	// submitted message and no explanation, and the reason is exactly what the
 	// negotiation measured.
-	chatBannerTipNewlineFallback = "Alt+Enter inserts a newline (this terminal cannot report Shift+Enter)"
+	chatBannerTipNewlineFallback = lineedit.KeyLabelAltEnter + " inserts a newline (this terminal cannot report " + lineedit.KeyLabelShiftEnter + ")"
 )
 
 // chatBannerTipPriority ranks a MUST tip on the panel: LOWER IS EARLIER, and the
@@ -1225,10 +1225,10 @@ func chatBannerToolsOnly(spec chatBannerSpec) bool { return spec.toolsOn }
 // keyboard protocol (measured 2026-10-02; devdoc/kitty-keyboard-protocol.md).
 func chatBannerTipNewline(spec chatBannerSpec) (chatBannerTip, bool) {
 	tip := chatBannerTip{priority: chatBannerTipPriorityNewline}
-	switch spec.keyboardProtocol {
-	case lineedit.KeyboardProtocolSupported:
+	switch lineedit.NewlineKeyLabel(spec.keyboardProtocol) {
+	case lineedit.KeyLabelShiftEnter:
 		tip.text = chatBannerTipNewlineKitty
-	case lineedit.KeyboardProtocolUnsupported:
+	case lineedit.KeyLabelAltEnter:
 		tip.text = chatBannerTipNewlineFallback
 	default:
 		// Not probed: nothing measured, nothing to say (Rule 15 — advice about a
@@ -1459,7 +1459,7 @@ const (
 	// KeyNewline (lineedit/keys.go decodeEscape), which is the same key the
 	// encoder-free path depends on. It is the operator's own measured fact
 	// (2026-10-02: pressed on a real terminal, the newline went in).
-	chatBannerNewlineKey = "Alt+Enter"
+	chatBannerNewlineKey = lineedit.KeyLabelAltEnter
 	// chatBannerEnterSendsFact is the other half of the sentence, and it names
 	// only what the DECODER does: a bare CR is Enter (keys.go), so the keystroke
 	// the user already knows is the one that sends.
@@ -1472,7 +1472,7 @@ const (
 	// sibling task's own deliverable (task 01a0fadf: "应反映本终端实测的三态而非写死
 	// 文案"), so this line stays on the two facts that hold on every terminal
 	// rather than pre-empting a sentence that task owns.
-	chatBannerEnterSendsFact = "Enter sends"
+	chatBannerEnterSendsFact = lineedit.KeyLabelEnter + " sends"
 )
 
 // chatBannerRotatingTip is the rotating pool's entry: the line plus how often it

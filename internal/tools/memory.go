@@ -41,6 +41,8 @@ import (
 // (Rule 1b/13/14). The unexported tier consts below reference them, so the
 // value keeps exactly one definition.
 const (
+	lowMemorySQLiteCacheSizeKiB = -512
+
 	TierHot  = "hot"
 	TierWarm = "warm"
 	TierCold = "cold"
@@ -1240,6 +1242,14 @@ func openDB(path string, readOnly bool) (*sql.DB, error) {
 		return nil, err
 	}
 	sqldb.SetMaxOpenConns(1) // SQLite: one writer at a time; serialize access.
+	if config.LowMemory() {
+		// LOW-MEMORY: shrink the SQLite page cache (default 2 MiB -> 512 KiB) so
+		// the ledger handle holds less of the small host's RAM.
+		if _, err := sqldb.Exec("PRAGMA cache_size = " + strconv.Itoa(lowMemorySQLiteCacheSizeKiB)); err != nil {
+			sqldb.Close() //stylegate:ignore extra handle closed after its last caller finished
+			return nil, err
+		}
+	}
 	if _, err := sqldb.Exec("PRAGMA busy_timeout = " + strconv.Itoa(dbBusyTimeoutMSec)); err != nil {
 		sqldb.Close() //stylegate:ignore extra handle closed after its last caller finished
 		return nil, err
@@ -2263,6 +2273,12 @@ func openKnowledgeBaseReadOnly(path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("%s %s: %w", knowledgeBaseReadOnlyOpenErrPrefix, path, err)
 	}
 	db.SetMaxOpenConns(1) // SQLite serializes; mirror openDB's single connection
+	if config.LowMemory() {
+		if _, err := db.Exec("PRAGMA cache_size = " + strconv.Itoa(lowMemorySQLiteCacheSizeKiB)); err != nil {
+			db.Close() //stylegate:ignore handle closed after its setup failed; the caller gets the error and no handle
+			return nil, fmt.Errorf("%s %s: %w", knowledgeBaseReadOnlyOpenErrPrefix, path, err)
+		}
+	}
 	if _, err := db.Exec(ledgerReadQueryOnlyPragma); err != nil {
 		db.Close() //stylegate:ignore handle closed after its setup failed; the caller gets the error and no handle
 		return nil, fmt.Errorf("%s %s: %w", knowledgeBaseReadOnlyOpenErrPrefix, path, err)

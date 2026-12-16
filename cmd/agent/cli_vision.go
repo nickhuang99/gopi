@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/nickhuang99/gopi/internal/config"
 	"github.com/nickhuang99/gopi/internal/toolnames"
 	"github.com/nickhuang99/gopi/internal/tools"
 )
@@ -31,6 +32,15 @@ Usage:
 Flags:
   --prompt TEXT   Optional instruction for the vision model. Default:
                   描述这张图片，并识别其中的文字（如有）
+  --crop X,Y,W,H  Crop that region of the image (original-image pixels), upscale
+                  it by --zoom, send the cropped image to the model, and map any
+                  relative coordinate (0..1) in its answer back to original-image
+                  px (printed as a [vision_crop] line: crop=..., rel=...,
+                  original_px=(x,y)). Refused if the rectangle leaves the image.
+  --zoom N        Upscale factor for --crop (default 3; channel: --zoom >
+                  GOPI_VISION_CROP_ZOOM > settings "vision_crop_zoom" > 3).
+                  Refused without --crop (a zoom with nothing to crop is the
+                  silent no-op Rule 15 refuses).
 
 Supported formats: jpg, jpeg, png, gif, webp (max 32 MiB).
 Model:    GOPI_VISION_MODEL    (default deepseek-v4-flash-vision-exp)
@@ -55,6 +65,15 @@ func isVisionSubcommand(args []string) bool {
 type visionOptions struct {
 	imagePath string
 	prompt    string
+
+	// cropSet is true when --crop was given (its rectangle is in cropRaw).
+	cropSet bool
+	cropRaw string
+	zoomSet bool
+	zoomRaw string
+	// zoom is the RESOLVED upscale factor: --zoom flag, else the env/settings
+	// channels (config.ResolveVisionCropZoom), else DefaultVisionCropZoom.
+	zoom int
 }
 
 // parseVisionArgs parses args for the vision_analyze subcommand without
@@ -80,6 +99,33 @@ func parseVisionArgs(args []string) (*visionOptions, error) {
 	opts := &visionOptions{
 		imagePath: strings.TrimSpace(positionals[0]),
 		prompt:    strings.TrimSpace(fs.get("prompt")),
+		cropSet:   fs.has("crop"),
+		cropRaw:   strings.TrimSpace(fs.get("crop")),
+		zoomSet:   fs.has("zoom"),
+		zoomRaw:   strings.TrimSpace(fs.get("zoom")),
+	}
+	if opts.cropSet {
+		if opts.cropRaw == "" {
+			return nil, fmt.Errorf("--crop needs X,Y,W,H (got an empty value)")
+		}
+	}
+	if opts.zoomSet && !opts.cropSet {
+		return nil, fmt.Errorf("--zoom applies to --crop only: a zoom with nothing to crop would be a silent no-op")
+	}
+	if opts.cropSet {
+		if opts.zoomSet {
+			z, zerr := config.ParseVisionCropZoomFlag(opts.zoomRaw)
+			if zerr != nil {
+				return nil, zerr
+			}
+			opts.zoom = z
+		} else {
+			z, zerr := config.ResolveVisionCropZoom()
+			if zerr != nil {
+				return nil, zerr
+			}
+			opts.zoom = z
+		}
 	}
 
 	// Image path is required (empty-string positional counts as missing).
@@ -99,7 +145,7 @@ func parseVisionArgs(args []string) (*visionOptions, error) {
 // subcommand.
 func visionFlagMember(flag string) bool {
 	switch flag {
-	case "prompt":
+	case "prompt", "crop", "zoom":
 		return true
 	}
 	return false
@@ -123,7 +169,17 @@ func runVisionSubcommand(args []string) {
 		os.Exit(1)
 	}
 
-	out, err := tools.VisionAnalyze(opts.imagePath, opts.prompt)
+	var out string
+	if opts.cropSet {
+		crop, cerr := tools.ParseVisionCrop(opts.cropRaw)
+		if cerr != nil {
+			fmt.Fprintf(os.Stderr, "gopi tool vision_analyze: %v\n", cerr)
+			os.Exit(1)
+		}
+		out, err = tools.VisionAnalyzeCrop(opts.imagePath, opts.prompt, crop, opts.zoom)
+	} else {
+		out, err = tools.VisionAnalyze(opts.imagePath, opts.prompt)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gopi tool vision_analyze: %v\n", err)
 		os.Exit(1)

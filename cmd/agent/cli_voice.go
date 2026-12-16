@@ -533,7 +533,10 @@ Flags:
                    verbatim and is NOT submitted: no Return is pressed, so the
                    text sits in the input box for review — at CER 1.58% roughly
                    one character in sixty is wrong, and a wrong technical term
-                   costs more than a wrong character. Send it with
+                   costs more than a wrong character. An interior newline is
+                   typed as Ctrl+J (LF), which the chat editor inserts as a
+                   newline rather than submitting (a bare Return would split a
+                   segmented transcript into several turns). Send it with
                      gopi tool act key --key return --self
                    The text still goes to stdout as well, so a caller reading
                    the command's output is not deprived of it.

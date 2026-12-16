@@ -1968,7 +1968,7 @@ func claudeToolDefs() []deepseek.ClaudeToolDef {
 
 		{
 			Name:        toolnames.ToolScreenCapture,
-			Description: "Capture the LIVE X11 desktop (the real screen) into a PNG file, and return machine-readable ground truth (saved path, pixel width×height, position x/y, depth, display, PNG byte count, content sha256_16). Four shapes — pick the narrowest that answers the question: the WHOLE SCREEN (default; every window on the display), the window that HOSTS this process (`self: true` — the terminal gopi is running in, resolved by pid), the ACTIVE WINDOW (`window: true` — whatever the user last clicked, a fraction of the pixels and therefore a fraction of the context), or an ARBITRARY RECTANGLE (`area: \"WxH+X+Y\"`, e.g. \"800x600+100+50\"; offsets optional). When to use: 看屏幕 / 截图当前桌面 / 截图当前窗口 / 电脑操作 (computer use) 的第一步 — 'what is on screen right now', before and after driving the GUI. For 'where am I running' prefer `self: true` — `window: true` answers a different question and can return another application. This is the EYE of the capture→act→verify loop: call it, pass the returned path to vision_analyze to READ the screen, then act (`bash`: `gopi tool act …`), then call it again and compare sha256_16 to prove the screen changed. NOT for a web page you want rendered headlessly (use `gopi tool shot --url` via bash — that drives headless Chromium and never touches the real screen), and NOT an image-file reader (vision_analyze). Pure Go, zero-CGO, zero-dependency, no external binary: a hand-rolled X11 protocol client issues a GetImage request, so any X11 display works, local or forwarded (Xvfb included). X11 ONLY — on a Wayland session this fails loudly by design (no portal implementation). Returns JSON.",
+			Description: "Capture the LIVE X11 desktop (the real screen) into a PNG file, and return machine-readable ground truth (saved path, pixel width×height, position x/y, depth, display, PNG byte count, content sha256_16). Four shapes — pick the narrowest that answers the question: the WHOLE SCREEN (default; every window on the display), the window that HOSTS this process (`self: true` — the terminal gopi is running in, resolved by pid), the ACTIVE WINDOW (`window: true` — whatever the user last clicked, a fraction of the pixels and therefore a fraction of the context), or an ARBITRARY RECTANGLE (`area: \"WxH+X+Y\"`, e.g. \"800x600+100+50\"; offsets optional). When to use: 看屏幕 / 截图当前桌面 / 截图当前窗口 / 电脑操作 (computer use) 的第一步 — 'what is on screen right now', before and after driving the GUI. For 'where am I running' prefer `self: true` — `window: true` answers a different question and can return another application. This is the EYE of the capture→act→verify loop: call it, and the captured PNG is attached inline to this tool result as an image block (default ON) — read the pixels directly in the same round, do NOT call vision_analyze on the returned path (call vision_analyze only when the result says the image was not attached); then act (`bash`: `gopi tool act …`), then call it again and compare sha256_16 to prove the screen changed. NOT for a web page you want rendered headlessly (use `gopi tool shot --url` via bash — that drives headless Chromium and never touches the real screen), and NOT an image-file reader (vision_analyze). Pure Go, zero-CGO, zero-dependency, no external binary: a hand-rolled X11 protocol client issues a GetImage request, so any X11 display works, local or forwarded (Xvfb included). X11 ONLY — on a Wayland session this fails loudly by design (no portal implementation). Returns JSON.",
 			InputSchema: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -5747,10 +5747,14 @@ func (a *Agent) runEngine(userInput string, resume bool, history []deepseek.Mess
 			// every tool result on the wire and in the session log (found
 			// during the P2 A/B exercise).
 			result := a.withTick(fmt.Sprintf("[tool_use id: %s]\n%s", id, results[j]))
+			images, imgNote := toolResultImagesFor(tc, results[j])
+			if imgNote != "" {
+				result += imgNote
+			}
 			if a.SessionLog != nil {
 				a.SessionLog.LogToolResult(id, result)
 			}
-			a.Ctx.AddToolResult(id, result)
+			a.Ctx.AddToolResultWithImages(id, result, images)
 			if a.Debug {
 				a.Logger.Printf("  [%d/%d] result: %d bytes", j+1, len(toolCalls), len(result))
 			}

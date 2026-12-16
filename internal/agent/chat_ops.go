@@ -1097,10 +1097,14 @@ func (a *Agent) ChatOps(userInput string, history []deepseek.Message, images ...
 				id = fmt.Sprintf("call_%d", j)
 			}
 			stamped := a.withTick(fmt.Sprintf("[tool_use id: %s]\n%s", id, results[j]))
+			images, imgNote := toolResultImagesFor(tc, results[j])
+			if imgNote != "" {
+				stamped += imgNote
+			}
 			if a.SessionLog != nil {
 				a.SessionLog.LogToolResult(id, stamped)
 			}
-			a.Ctx.AddToolResult(id, stamped)
+			a.Ctx.AddToolResultWithImages(id, stamped, images)
 		}
 		// The checkpoint goes in AFTER the whole batch of tool results, never
 		// between a tool_use and its result: the wire requires every tool_use

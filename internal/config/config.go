@@ -458,6 +458,57 @@ type Config struct {
 	// carry that distinction: an absent key and a declared `false` are the same
 	// value, which was harmless only while the default was itself false.
 	MemoryPrefetch *bool `json:"memory_prefetch,omitempty"`
+	// LowMemory is the RUNTIME LOW-MEMORY MODE switch (settings key
+	// "low_memory"; env GOPI_LOW_MEMORY; CLI --low-memory): ON turns the
+	// optional memory-eager subsystems OFF and bounds the heap — prefetch
+	// defaults off, debug.SetMemoryLimit/GOGC are set, the SQLite page cache
+	// shrinks, and the CJK segmenter (internal/cjkseg) plus the tokenizer are
+	// skipped in favour of the explicit fallbacks. Read by config.LowMemory
+	// (Rule 2, internal/config/low_memory.go). A POINTER for the same reason
+	// MemoryPrefetch is one: nil = the file did not mention the key (the built-in
+	// default, OFF, answers); non-nil = the file declared it, in BOTH directions.
+	LowMemory *bool `json:"low_memory,omitempty"`
+
+	// OOMGuard is the chat-startup OOM-killer protection switch (settings key
+	// "oom_guard"; env GOPI_OOM_GUARD; CLI --oom-guard), default OFF. When ON,
+	// a `gopi chat` process attempts, conservatively and silently, to adjust its
+	// own /proc/self/oom_score_adj: a negative (protect) value only when it has
+	// the privilege (root/CAP_SYS_RESOURCE), otherwise a positive (deprioritize
+	// self) value which any process is allowed to raise. A refusal from the
+	// kernel is silent and never blocks startup. Read by config.OOMGuard (Rule 2,
+	// internal/config/oom_guard.go).
+	OOMGuard *bool `json:"oom_guard,omitempty"`
+
+	// ChatHistoryMaxMessages is the LONG-SESSION CONTEXT CAP: the maximum number
+	// of conversation messages (sess.history, the seed of each chat turn) kept
+	// between turns. 0 = unlimited (the built-in default — default behaviour
+	// unchanged). When the history exceeds the cap at a turn boundary the oldest
+	// messages are dropped in tool_use/tool_result-consistent runs and the
+	// operator is told (soft degradation, never silent). Read by
+	// config.ChatHistoryMaxMessages (Rule 2). settings "chat_history_max_messages";
+	// env GOPI_CHAT_HISTORY_MAX_MESSAGES; CLI --chat-history-max-messages.
+	ChatHistoryMaxMessages int `json:"chat_history_max_messages,omitempty"`
+
+	// ScreenCaptureImage is the screen_capture tool_result's inline-IMAGE
+	// switch (settings key "screen_capture_image"; env GOPI_SCREEN_CAPTURE_IMAGE;
+	// CLI --screen-capture-image). Default ON: the capture's PNG rides inside the
+	// tool_result content array as an image block so the multimodal main model
+	// reads the screen in the same tool round. OFF restores the text-only
+	// tool_result byte-for-byte. Pointer for the same reason MemoryPrefetch is:
+	// an absent key means nobody asked and the default answers, `false` is a
+	// declaration. Read by config.ScreenCaptureImageEnabled (Rule 2).
+	ScreenCaptureImage *bool `json:"screen_capture_image,omitempty"`
+
+	// CaptureGridPx is `gopi tool capture --grid PX`'s cell size in px (settings
+	// key "capture_grid_px"; env GOPI_CAPTURE_GRID; subcommand flag --grid).
+	// 0 = no grid (the default). Read by config.ResolveCaptureGridPx.
+	CaptureGridPx int `json:"capture_grid_px,omitempty"`
+
+	// VisionCropZoom is `gopi tool vision_analyze --crop ... --zoom N`'s upscale
+	// factor (settings key "vision_crop_zoom"; env GOPI_VISION_CROP_ZOOM;
+	// subcommand flag --zoom). 0 = the built-in default. Read by
+	// config.ResolveVisionCropZoom.
+	VisionCropZoom int `json:"vision_crop_zoom,omitempty"`
 
 	// ChatIdealGeometry is the chat surface's IDEAL GEOMETRY (settings key
 	// "chat_ideal_geometry"; env GOPI_CHAT_IDEAL_GEOMETRY; CLI

@@ -32,4 +32,10 @@ const (
 	BlockTypeToolResult = "tool_result"
 	// BlockTypeImage is an image content block.
 	BlockTypeImage = "image"
+	// StopReasonMaxTokens is the Claude wire stop_reason returned when the
+	// output cap (max_tokens) was consumed before the model finished — the
+	// reply is truncated and may carry NO text block at all (e.g. the entire
+	// budget went to thinking blocks). Callers that need the text must treat
+	// it as a failure rather than an empty success.
+	StopReasonMaxTokens = "max_tokens"
 )

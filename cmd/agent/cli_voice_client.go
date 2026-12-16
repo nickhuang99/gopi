@@ -1439,7 +1439,9 @@ func voiceDeliverCapture(opts *voiceOptions, pcm []byte, transcribeURL string) {
 // appended — because the review-before-send property is the whole reason voice
 // input is a CLI verb rather than a tool (the usage text says so at length): one
 // character in sixty is wrong, and a wrong technical term costs more than a
-// wrong character.
+// wrong character. Interior newlines are typed as Ctrl+J (LF) rather than
+// Return, which the chat editor decodes as an inserted newline instead of a
+// submit (see shot.TypeIntoSelfWindow).
 func voiceTypeIntoOwnWindow(opts *voiceOptions, text, transcribeURL string) error {
 	text = strings.TrimRight(text, "\n")
 	if text == "" {

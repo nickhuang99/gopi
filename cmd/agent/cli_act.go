@@ -95,11 +95,12 @@ every route tried plus any live local display.
 Sub-actions:
   gopi tool act info                      Read-only readiness probe (no input).
   gopi tool act move X Y                  Warp the pointer to root coordinates.
-  gopi tool act click [--button N]        Point the input focus at the window
+  gopi tool act click [X Y] [--button N]  Point the input focus at the window
                                           under the pointer, then press+release
-                                          a button there.
+                                          a button there. Optional X Y warp the
+                                          pointer first.
   gopi tool act type [--text STR]         Type text (escape sequences decoded).
-  gopi tool act key [--key NAME]          Press one named key.
+  gopi tool act key [--key NAME]          Press one named key, or a chord.
 
 What ` + "`click`" + ` does about the INPUT FOCUS (measured, task 01a20d23):
   XTEST injects as a real device would, so a faked KEY goes to whichever window
@@ -171,13 +172,24 @@ Flags:
                       has no private keysym table, so the shortcut cannot drift
                       from gopi tool act key --key return).
   --enter             Press Return after the text (same as trailing \n).
-  --key NAME          One of: return, tab, escape, space, delete, home, end.
+  --key NAME          One of: return, tab, escape, space, delete, home, end,
+                      left, up, right, down. A CHORD may be written with
+                      modifier names joined by ` + ` before the key:
+                        ctrl+return      hold Control, press Return, release
+                        ctrl+shift+n     several modifiers, pressed in order
+                      Modifiers: ctrl, shift, alt. An unknown modifier, a
+                      duplicate modifier or an unknown key is a loud error —
+                      nothing is injected. The modifiers are always released
+                      (reverse order) after the key, so none is left stuck.
   --dry-run           Print the resolved plan and exit WITHOUT injecting.
 
 Examples:
   gopi tool act type --text 'say hello\n'     type the greeting, then submit it
   gopi tool act type --text 'say hello' --enter   the same thing, spelled out
   gopi tool act key --key return              press Return on its own
+  gopi tool act key --key ctrl+return         Control held around Return
+  gopi tool act click 338 122                 warp to 338,122 and click there
+  gopi tool act click 1                       click at the pointer (left button)
 
   # Type into THIS process's own window, wherever the focus happens to be:
   gopi tool act type --text 'ls -l\n' --self
@@ -208,11 +220,14 @@ type actRequest struct {
 	action  string
 	display string
 	x, y    int
-	button  int
-	text    string
-	enter   bool
-	key     string
-	dryRun  bool
+	// clickCoords is true when `click` received an explicit X Y target
+	// (warp then click); false means "click at the current pointer".
+	clickCoords bool
+	button      int
+	text        string
+	enter       bool
+	key         string
+	dryRun      bool
 	// self addresses the window that HOSTS this process instead of whichever
 	// window happens to hold the focus (see actUsage).
 	self bool
@@ -261,21 +276,34 @@ func parseActArgs(args []string) (actRequest, error) {
 		}
 		req.x, req.y = x, y
 	case actActionClick:
-		// Both spellings are accepted: `click 1` (positional, xdotool-style)
-		// and `click --button 1`.
+		// Three shapes are accepted:
+		//   click                    → button 1, at the current pointer
+		//   click N                  → button N (1..5), at the current pointer
+		//   click X Y                → warp to X Y, then click button 1 there
+		//   click X Y --button N     → warp to X Y, click button N
+		// `click --button N` keeps working (no positional).
 		switch len(words) {
 		case 1:
+			// click | click --button N
 		case 2:
 			n, err := strconv.Atoi(words[1])
-			if err != nil || n < 1 || n > 5 {
+			if err != nil {
+				return req, fmt.Errorf("'click' wants one button 1..5 or X Y, got %q", words[1])
+			}
+			if n < 1 || n > 5 {
 				return req, fmt.Errorf("'click' wants a button 1..5, got %q", words[1])
 			}
 			req.button = n
+		case 3:
+			x, errX := strconv.Atoi(words[1])
+			y, errY := strconv.Atoi(words[2])
+			if errX != nil || errY != nil {
+				return req, fmt.Errorf("'click' wants integer X Y in root coordinates, got %q %q", words[1], words[2])
+			}
+			req.x, req.y = x, y
+			req.clickCoords = true
 		default:
-			return req, fmt.Errorf("'click' takes at most one button argument")
-		}
-		if len(words) == 2 {
-			break
+			return req, fmt.Errorf("'click' takes at most X Y or one button argument")
 		}
 		if v := fs.get(actFlagButton); v != "" {
 			n, err := strconv.Atoi(v)
@@ -307,7 +335,12 @@ func parseActArgs(args []string) (actRequest, error) {
 	case actActionKey:
 		req.key = strings.TrimSpace(fs.get(actFlagKey))
 		if req.key == "" {
-			return req, fmt.Errorf("'key' needs --key NAME (%s)", strings.Join(shot.NamedKeyNames(), "|"))
+			return req, fmt.Errorf("'key' needs --key NAME (%s; chords: %s+NAME)", strings.Join(shot.NamedKeyNames(), "|"), strings.Join(shot.ChordModifierNames(), "|"))
+		}
+		// Validate the chord AT PARSE TIME so a typo is refused before a display
+		// is even opened (thin wrapper over shot.ParseKeyChord — one vocabulary).
+		if _, err := shot.ParseKeyChord(req.key); err != nil {
+			return req, err
 		}
 	default:
 		return req, fmt.Errorf("unknown sub-action %q (want info|move|click|type|key)", req.action)
@@ -556,6 +589,10 @@ type actResult struct {
 	FocusAfter  string `json:"focus_after,omitempty"`
 	FocusTarget string `json:"focus_target,omitempty"`
 	FocusMode   string `json:"focus_mode,omitempty"`
+	// ClickCoords is the X,Y target a coordinate click warped to (`click X Y`),
+	// omitted on a plain pointer click so a reader can tell "warped here" from
+	// "clicked wherever the pointer was".
+	ClickCoords string `json:"click_coords,omitempty"`
 
 	// The --self addressing evidence: which window was addressed, the route
 	// that resolved it (the same label `gopi tool capture --self` prints), the
@@ -676,7 +713,11 @@ func runAct(req actRequest) (string, error) {
 			// there" must also mean "the keys I type next go there". --self is
 			// not accepted on this verb (see the parser), so there is no second,
 			// more specific address to defer to.
-			cf, err := a.ClickWithFocus(req.button)
+			clickX, clickY := shot.ClickNoCoords, shot.ClickNoCoords
+			if req.clickCoords {
+				clickX, clickY = req.x, req.y
+			}
+			cf, err := a.ClickWithFocusAt(req.button, clickX, clickY)
 			if err != nil {
 				return "", err
 			}
@@ -686,7 +727,12 @@ func runAct(req actRequest) (string, error) {
 				res.FocusTarget = shot.FocusSentinelLabel(cf.Target)
 			}
 			res.FocusMode = cf.Mode
-			res.Detail = fmt.Sprintf("clicked button %d at the pointer", req.button)
+			if req.clickCoords {
+				res.ClickCoords = fmt.Sprintf("%d,%d", req.x, req.y)
+				res.Detail = fmt.Sprintf("warped pointer to %d,%d and clicked button %d", req.x, req.y, req.button)
+			} else {
+				res.Detail = fmt.Sprintf("clicked button %d at the pointer", req.button)
+			}
 		case actActionType:
 			// Resolve the recipient BEFORE the first keystroke: on a display
 			// with no window manager and nothing focused the keys go to

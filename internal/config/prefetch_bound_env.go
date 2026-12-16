@@ -22,5 +22,5 @@ package config
 // hoist for those must keep working after a verb for the pass-through cases
 // (e.g. `gopi task run --settings X`).
 func prefetchBoundEnv() map[string]bool {
-	return map[string]bool{MemoryPrefetchFlagName: true}
+	return map[string]bool{MemoryPrefetchFlagName: true, LowMemoryFlagName: true, OOMGuardFlagName: true}
 }

@@ -399,6 +399,24 @@ func applyFlag(cfg *Config, flag, value string) error {
 		// env var, the settings key and the built-in default cannot drift into
 		// four opinions of what a geometry is (Rules 2/14).
 		cfg.ChatIdealGeometry = value
+	case OOMGuardFlagName:
+		b, err := atob(flag, value)
+		if err != nil {
+			return err
+		}
+		cfg.OOMGuard = &b
+	case ChatHistoryMaxMessagesFlagName:
+		return setInt(&cfg.ChatHistoryMaxMessages, flag, value)
+	case LowMemoryFlagName:
+		// The runtime low-memory mode switch (--low-memory). Boolean, parsed with
+		// the project's bool vocabulary; the env representation is written by the
+		// hoist in BootstrapEnvFromArgs (the --memory-prefetch precedent), so a
+		// flag reaches every subcommand that returns from main() at the chain.
+		b, err := atob(flag, value)
+		if err != nil {
+			return err
+		}
+		cfg.LowMemory = &b
 	case ChatSurfaceTurnsFlagName:
 		// The chat_surface tool's self-driven turn budget
 		// (--chat-surface-turns 30). A plain string flag — no validation here,
@@ -528,6 +546,16 @@ func applyFlag(cfg *Config, flag, value string) error {
 			return err
 		}
 		cfg.MemoryPrefetch = &b
+	case ScreenCaptureImageFlagName:
+		// The screen_capture tool_result inline-image switch. Boolean like
+		// --memory-prefetch; its env representation is written by the hoist
+		// (BootstrapEnvFromArgs) so `gopi --screen-capture-image=off chat`
+		// reaches chat too.
+		b, err := atob(flag, value)
+		if err != nil {
+			return err
+		}
+		cfg.ScreenCaptureImage = &b
 	case "scratch-gc": // The flag's VALUE is a cadence in minutes ("--scratch-gc 30"), but
 		// the knob has exactly ONE representation: the env the cadence reader
 		// consumes (scratch.GCIntervalEnvName). A numeric 0 or a boolean off

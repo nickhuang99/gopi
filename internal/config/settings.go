@@ -713,6 +713,37 @@ var EnvVars = []envKey{
 		"run leaves a record in the session directory (" + MemoryPrefetchRecordName + ") — Rule 35: no new " +
 		"persistent artifact outside the session dir that already exists"},
 
+	// Runtime low-memory mode (default OFF, opt-in). One knob, three channels.
+	{LowMemoryEnv, LowMemorySettingsKey, LowMemoryFlagName,
+		"RUNTIME LOW-MEMORY MODE (default OFF, opt-in): turns the memory-eager optional subsystems " +
+			"off for a small host — typing-time memory prefetch defaults off, debug.SetMemoryLimit/GOGC " +
+			"are configured (GOPI_MEM_LIMIT overrides the limit), the SQLite page cache is reduced " +
+			"(cache_size), and the CJK segmenter (cjkseg/gse) and tokenizer loads are skipped in favour of " +
+			"their explicit per-character/bigram and chars/4 fallbacks. OFF is a no-op: default behaviour " +
+			"is byte-identical. One knob, three channels (flag > env > settings)"},
+
+	// chat-startup OOM-killer protection (default OFF, opt-in, conservative).
+	{OOMGuardEnv, OOMGuardSettingsKey, OOMGuardFlagName,
+		"Chat-startup OOM-killer protection (default OFF, opt-in, conservative): when ON, a `gopi chat` process " +
+			"tries to adjust its own /proc/self/oom_score_adj — a negative (protect) value only when privileged " +
+			"(root/CAP_SYS_RESOURCE), otherwise a positive (deprioritize self) value any process may write; a " +
+			"kernel refusal is silent and never blocks startup. One knob, three channels (flag > env > settings)"},
+
+	// Long-session context cap (default 0 = unlimited).
+	{ChatHistoryMaxMessagesEnv, ChatHistoryMaxMessagesSettingsKey, ChatHistoryMaxMessagesFlagName,
+		"LONG-SESSION context cap: maximum number of conversation messages kept between chat turns " +
+			"(default 0 = unlimited). When exceeded at a turn boundary the oldest messages are dropped in " +
+			"tool_use/tool_result-consistent runs and the operator is told; nothing already on disk is lost"},
+	// The screen_capture tool_result inline-image switch.
+	{ScreenCaptureImageEnv, ScreenCaptureImageSettingsKey, ScreenCaptureImageFlagName,
+		ScreenCaptureImageRowSummary},
+	// The capture coordinate-grid cell size and the vision crop zoom factor:
+	// each has a SUBCOMMAND flag (--grid / --zoom), not a top-level one, so the
+	// catalog CLIFlag column is empty and the env-name-as-flag spelling is
+	// refused by name; the subcommand flag publishes into the env channel.
+	{CaptureGridPxEnv, CaptureGridPxSettingsKey, "", CaptureGridPxRowSummary},
+	{VisionCropZoomEnv, VisionCropZoomSettingsKey, "", VisionCropZoomRowSummary},
+
 	// The A-class width reading. User-facing: box-drawing (U+2500-257F), the
 	// turn marker U+258C and every other East Asian Width AMBIGUOUS rune are two
 	// cells in a CJK terminal and one in a Western one, and this is where gopi is
@@ -982,7 +1013,7 @@ func isBoolKey(key string) bool {
 	switch key {
 	case "thinking", "hide_thinking", "keep_thinking", "compact", "debug", "allow_dangerous",
 		"compact_reference_only", "no_enforce_memory", "no_enforce_memory_consult", "scratch_gc",
-		MemoryPrefetchSettingsKey:
+		MemoryPrefetchSettingsKey, LowMemorySettingsKey, OOMGuardSettingsKey, ScreenCaptureImageSettingsKey:
 		return true
 	}
 	return false
@@ -1227,6 +1258,24 @@ func BootstrapEnvFromArgs(args []string) []string {
 		// `gopi --memory-prefetch=off chat` prefetches nothing even with
 		// GOPI_MEMORY_PREFETCH=1 exported.
 		MemoryPrefetchFlagName: func(p string) { os.Setenv(MemoryPrefetchEnv, p) },
+		// --chat-history-max-messages is hoisted for the same reason (the knob
+		// exists for `gopi chat`, which returns from main() at the chain).
+		ChatHistoryMaxMessagesFlagName: func(p string) { os.Setenv(ChatHistoryMaxMessagesEnv, p) },
+		// --low-memory is hoisted for the same reason --memory-prefetch is: the
+		// knob exists for `gopi chat` / `gopi memory`, both of which return from
+		// main() at the subcommand chain. The value is optional (a bare
+		// `--low-memory` means ON, and the next token is consumed only when it
+		// is a boolean spelling), so `gopi --low-memory chat` arms the knob and
+		// still runs chat; `--low-memory=off` is a declaration that outranks an
+		// exported GOPI_LOW_MEMORY=1.
+		LowMemoryFlagName: func(p string) { os.Setenv(LowMemoryEnv, p) },
+		// --oom-guard is hoisted the same way: the knob exists for `gopi chat`,
+		// which returns from main() at the subcommand chain.
+		OOMGuardFlagName: func(p string) { os.Setenv(OOMGuardEnv, p) },
+		// --screen-capture-image is hoisted for the same reason: it must reach
+		// `gopi chat` and the task run alike, and the flag's value lands in the
+		// knob's ONE env representation (config.ScreenCaptureImageEnv).
+		ScreenCaptureImageFlagName: func(p string) { os.Setenv(ScreenCaptureImageEnv, p) },
 		// --chat-ideal-geometry is hoisted for exactly the reason above: the
 		// knob exists FOR `gopi chat` (and for the replay/beat filmer that
 		// draws the same surface), and `gopi chat` returns from main() at the

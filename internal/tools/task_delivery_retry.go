@@ -1012,11 +1012,10 @@ func deliveryRetryCloneConfig(ctx context.Context, ground string, row deliveryRe
 			devworkspace.CloneChannelPrefix, target, source)
 	}
 	var looked []string
-	if origin := deliveryProofGitRead(ctx, ground,
-		"remote", "get-url", deliveryProofOriginRemote); origin != "" {
-		if display, derr := devworkspace.SourceRepoDisplayPath(origin); derr == nil && display != "" {
-			looked = append(looked, display)
-		}
+	// The ground's own origin is asked FIRST — the same order and the same
+	// reader the run-time leg uses (internal/agent/clonedelivery.go).
+	if display, derr := devworkspace.GroundOriginDisplayPath(context.Background(), ground); derr == nil && strings.TrimSpace(display) != "" {
+		looked = append(looked, display)
 	}
 	if display, derr := devworkspace.SourceRepoDisplayPath(devRepo); derr == nil && display != "" {
 		looked = append(looked, display)

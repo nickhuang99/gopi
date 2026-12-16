@@ -87,6 +87,9 @@ type screenCaptureResult struct {
 	Window  string `json:"window,omitempty"`
 	Route   string `json:"window_route,omitempty"`
 	Hint    string `json:"hint"`
+	// Grid is present only when --grid was in force: the coordinate-grid cell
+	// size and the number of columns/rows of cells the overlay was drawn with.
+	Grid *CaptureGridMeta `json:"grid,omitempty"`
 }
 
 // ScreenCapture grabs the live X11 desktop to a PNG and returns the result as
@@ -102,7 +105,7 @@ func ScreenCapture(display, out string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("screen_capture: %w", err)
 	}
-	return screenCaptureWrite(png, geom, out)
+	return screenCaptureWrite(png, geom, out, 0)
 }
 
 // ScreenCaptureWith grabs the requested MODE of the live X11 desktop and
@@ -124,7 +127,7 @@ func ScreenCaptureWith(opts ScreenCaptureOptions) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("screen_capture: %w", err)
 	}
-	return screenCaptureWrite(png, geom, opts.Out)
+	return screenCaptureWrite(png, geom, opts.Out, opts.GridPx)
 }
 
 // ScreenCaptureOptions is the tool/CLI argument set for the mode-aware
@@ -142,6 +145,11 @@ type ScreenCaptureOptions struct {
 	// — the pixels the application drew — which is what the mode reported
 	// before this flag existed.
 	Decorations bool
+
+	// GridPx > 0 overlays a coordinate grid of that cell size (px) on the
+	// captured PNG and adds the `grid` JSON object (cell/cols/rows). 0 = no
+	// grid (the default — no behaviour change).
+	GridPx int
 }
 
 // ParseScreenCaptureArea parses the model-facing / CLI area spelling. It is a
@@ -241,7 +249,8 @@ func ScreenCaptureDefaultPath() (string, error) {
 
 // screenCaptureWrite writes the PNG and assembles the JSON result. Shared by
 // both entry points so the reported ground truth is identical in every mode.
-func screenCaptureWrite(png []byte, geom shot.Geometry, out string) (string, error) {
+// gridPx > 0 overlays the coordinate grid on the PNG before it is written.
+func screenCaptureWrite(png []byte, geom shot.Geometry, out string, gridPx int) (string, error) {
 	path := out
 	if path == "" {
 		var derr error
@@ -253,6 +262,23 @@ func screenCaptureWrite(png []byte, geom shot.Geometry, out string) (string, err
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
+	}
+	var gridMeta *CaptureGridMeta
+	if gridPx > 0 {
+		img, derr := pngToRGBA(png)
+		if derr != nil {
+			return "", fmt.Errorf("screen_capture: grid: %w", derr)
+		}
+		meta, _, gerr := DrawCaptureGrid(img, gridPx)
+		if gerr != nil {
+			return "", fmt.Errorf("screen_capture: %w", gerr)
+		}
+		encoded, eerr := rgbaToPNG(img)
+		if eerr != nil {
+			return "", fmt.Errorf("screen_capture: grid: %w", eerr)
+		}
+		png = encoded
+		gridMeta = &meta
 	}
 	if err := os.WriteFile(path, png, screenCaptureFilePerm); err != nil {
 		return "", fmt.Errorf("screen_capture: write %s: %w", path, err)
@@ -278,6 +304,7 @@ func screenCaptureWrite(png []byte, geom shot.Geometry, out string) (string, err
 		Window:  geom.Window,
 		Route:   geom.WindowLabel,
 		Hint:    screenCaptureHint(mode),
+		Grid:    gridMeta,
 	}
 	encoded, err := json.Marshal(res)
 	if err != nil {
@@ -294,8 +321,8 @@ func screenCaptureWrite(png []byte, geom shot.Geometry, out string) (string, err
 func screenCaptureHint(mode string) string {
 	switch mode {
 	case ScreenCaptureModeWindow, ScreenCaptureModeArea, ScreenCaptureModeSelf:
-		return "This PNG contains ONLY the requested rectangle, at x,y in screen coordinates. Pass this path to vision_analyze to read it; compare sha256_16 across captures to prove it changed (or did not)."
+		return "This PNG contains ONLY the requested rectangle, at x,y in screen coordinates. The image is attached inline to this tool result (when the image switch is on) — read the pixels directly; call vision_analyze on this path only when the image was not attached. Compare sha256_16 across captures to prove it changed (or did not)."
 	default:
-		return "Pass this path to vision_analyze to read the screen; compare sha256_16 across captures to prove the screen changed (or did not)."
+		return "The screen image is attached inline to this tool result (when the image switch is on) — read the pixels directly; call vision_analyze on this path only when the image was not attached. Compare sha256_16 across captures to prove the screen changed (or did not)."
 	}
 }

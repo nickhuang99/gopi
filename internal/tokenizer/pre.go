@@ -1,3 +1,5 @@
+//go:build !lean
+
 // pre.go — the file's pre_tokenizer chain: three Split(isolated) stages.
 //
 // The chain is (tokenizer.json; each stage verified separately against

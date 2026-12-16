@@ -124,8 +124,10 @@ const tokensVocabName = "deepseek-v4.1-bpe"
 
 // tokenizerName is the vocabulary a count came from, printed so a reader knows
 // WHICH tokenizer answered (a number from the wrong vocabulary is a different
-// number, and the page must not leave that implicit).
-func tokenizerName() string { return tokensVocabName }
+// number, and the page must not leave that implicit). In the -tags lean build
+// internal/tokenizer.DatasetName() names the chars/4 estimate instead, so the
+// printed answer says which kind of number it is (Rule 15).
+func tokenizerName() string { return tokenizer.DatasetName() }
 
 // runSession prints the verification results a session ALREADY holds: for each
 // request in its raw HTTP log, what this repo's template rendered (ours) beside

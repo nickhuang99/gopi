@@ -28,6 +28,13 @@ type Message struct {
 	// across consecutive user messages was the code's own invention, not the
 	// API's requirement. Serialized so resume checkpoints keep the images.
 	Images []ClaudeImageSource `json:"images,omitempty"`
+	// ToolResultImages carries the inline image blocks attached to ONE tool
+	// result (Role:"tool"). BuildClaudeRequest emits them inside the
+	// tool_result block's `content` array beside the text part (see
+	// ToolResultContent), so the main multimodal model reads the pixels in the
+	// same tool round — no second vision_analyze request. Serialized like
+	// Images so resume checkpoints keep the bytes.
+	ToolResultImages []ClaudeImageSource `json:"tool_result_images,omitempty"`
 }
 
 // ToolCall represents a model-generated tool/function call.

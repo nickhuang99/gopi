@@ -296,6 +296,7 @@ var optionRows = [][2]string{
 	// hoisted (it must precede the verb), which the summary states, because a
 	// reader who tries `gopi chat --memory-prefetch` gets a refusal.
 	{"--" + MemoryPrefetchFlagName, MemoryPrefetchRowSummary},
+	{"--" + ScreenCaptureImageFlagName, ScreenCaptureImageRowSummary},
 	// The self-driven turn budget. It is on this page because the number is the
 	// operator's guarantee, not the model's: a page that hid it would leave the
 	// console notice ("self-driven turn 1/20") as the only place it is visible.
@@ -569,6 +570,9 @@ One run is one task: the model reads and edits files, runs shell commands, searc
 code and the web, and stores distilled lessons.
 
 `)
+	if buildLean {
+		b.WriteString("LEAN BUILD (-tags lean): no CJK segmentation, no exact token count (chars/4 estimate).\n\n")
+	}
 	b.WriteString(renderSection("Usage:", usageRows, usageMinCol))
 	b.WriteString("\n")
 	b.WriteString(renderSection("Inputs:", inputRows, inputMinCol))

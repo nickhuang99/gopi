@@ -28,6 +28,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/nickhuang99/gopi/internal/config"
 	"github.com/nickhuang99/gopi/internal/tools"
 )
 
@@ -93,6 +94,14 @@ Flags:
                       windows with their ids, rectangles, pids and titles, and
                       which one is active — instead of capturing. Read-only:
                       it writes no PNG, so it takes no --out.
+  --grid [PX]         Overlay a coordinate grid on the captured PNG: thin
+                      lines every PX px (bare --grid = 40), 0-based column
+                      numbers along the top and row numbers along the left, with
+                      black-backed yellow 13px labels. The JSON result then
+                      carries a "grid" object (cell/cols/rows). The cells are
+                      relative to the captured image (so a --area capture aligns
+                      with its own JSON x/y). Channel: --grid > GOPI_CAPTURE_GRID
+                      > settings "capture_grid_px"; unset = no grid.
   --display DISPLAY   X11 display to capture (default: $DISPLAY — the display
                       of the desktop the agent runs on).
   --out PATH          Output PNG path. Default: screen-<unix>.dump.png in the
@@ -121,6 +130,10 @@ implemented — see devdoc/screen-capture-window-area.md §5).
 // text and the alias's forwarding test cannot disagree about it (Rule 1b).
 const captureFlagListWindows = "list-windows"
 
+// captureFlagGrid is the coordinate-grid flag (--grid [PX]): overlay a 0-based
+// coordinate grid on the captured PNG and report its metadata in the JSON.
+const captureFlagGrid = "grid"
+
 // captureFlagMembers lists every flag the subcommand accepts.
 var captureFlagMembers = map[string]bool{
 	captureFlagScreen:      true,
@@ -131,6 +144,7 @@ var captureFlagMembers = map[string]bool{
 	captureFlagDisplay:     true,
 	captureFlagOut:         true,
 	captureFlagListWindows: true,
+	captureFlagGrid:        true,
 }
 
 // isCaptureSubcommand reports whether argv begins with the capture
@@ -162,6 +176,12 @@ type captureRequest struct {
 
 	display string
 	out     string
+
+	// gridSet is true when --grid was given (its VALUE, when empty, means the
+	// knob's DefaultCaptureGridPx). When --grid was NOT given the grid cell size
+	// comes from the env/settings channels (0 = no grid, the default).
+	gridSet bool
+	gridRaw string
 }
 
 // parseCaptureArgs parses the flags without touching the process
@@ -173,6 +193,10 @@ func parseCaptureArgs(args []string) (captureRequest, error) {
 		switch name {
 		case captureFlagScreen, captureFlagWindow, captureFlagSelf, captureFlagDecorations, captureFlagListWindows:
 			fs.boolean(name)
+		case captureFlagGrid:
+			// --grid is OPTIONAL-VALUE: bare --grid means the default cell
+			// (DefaultCaptureGridPx); --grid PX / --grid=PX carries the value.
+			fs.optionalValue(name)
 		}
 	}
 	positional, err := fs.parse(args)
@@ -195,6 +219,8 @@ func parseCaptureArgs(args []string) (captureRequest, error) {
 	req.area = strings.TrimSpace(fs.get(captureFlagArea))
 	req.display = strings.TrimSpace(fs.get(captureFlagDisplay))
 	req.out = strings.TrimSpace(fs.get(captureFlagOut))
+	req.gridSet = fs.has(captureFlagGrid)
+	req.gridRaw = strings.TrimSpace(fs.get(captureFlagGrid))
 	return req, req.resolveMode()
 }
 
@@ -277,6 +303,22 @@ func captureOptionsFor(req captureRequest) (tools.ScreenCaptureOptions, error) {
 		}
 		opts.Area = rect
 	}
+	// The grid knob: the --grid flag outranks the env/settings channels; when
+	// the flag was not given, config.ResolveCaptureGridPx (env > settings >
+	// 0=off) decides. A malformed value is an error, never a silent off.
+	if req.gridSet {
+		n, err := config.ParseCaptureGridFlag(req.gridRaw)
+		if err != nil {
+			return opts, err
+		}
+		opts.GridPx = n
+	} else {
+		n, err := config.ResolveCaptureGridPx()
+		if err != nil {
+			return opts, err
+		}
+		opts.GridPx = n
+	}
 	return opts, nil
 }
 
@@ -333,7 +375,7 @@ func captureModeFlagsRequested(args []string) bool {
 			name = name[:eq]
 		}
 		switch name {
-		case captureFlagWindow, captureFlagSelf, captureFlagDecorations, captureFlagArea, captureFlagListWindows:
+		case captureFlagWindow, captureFlagSelf, captureFlagDecorations, captureFlagArea, captureFlagListWindows, captureFlagGrid:
 			return true
 		}
 	}

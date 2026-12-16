@@ -1,7 +1,7 @@
 # GoPi build configuration
 # Static linking is required: CGO_ENABLED=0 produces a zero-dependency binary.
 
-.PHONY: all build test help test-all test-budget test-heavy test-e2e flake-catch fmt vet clean install man man-check path-check
+.PHONY: all build build-lean test help test-all test-budget test-heavy test-e2e flake-catch fmt vet clean install man man-check path-check
 
 all: build
 
@@ -19,6 +19,7 @@ help:
 	@echo 'make test-heavy  # OPT-IN: the heavy set (Rule 27 — deliberate, off-peak)'
 	@echo 'make flake-catch # OPT-IN: order/determinism flake hunt by repetition'
 	@echo 'make build       # the one binary: bin/gopi'
+	@echo 'make build-lean  # opt-in lean build (-tags lean): bin/gopi-lean, no cjkseg/gse, no tokenizer.json (chars/4 estimate)'
 
 # ONE BINARY (Rule 35). `cmd/agent/` is the only main package in the tree: the
 # two programs that used to be built beside it — ledger-window and
@@ -221,6 +222,24 @@ build:
 	     exit 1 ;; \
 	esac
 
+# build-lean — the OPT-IN lean build (-tags lean): bin/gopi-lean.
+#
+# What changes: internal/cjkseg links NO go-ego/gse dictionary (no ~160 MB
+# first-call load, no ~32 MB of embedded dictionary) and internal/tokenizer
+# embeds NO tokenizer.json (no ~35 MB parse, ~6.4 MB smaller) — token counts
+# become chars/4 estimates and Chinese segmentation is the character/bigram
+# fallback. Everything else — tools, UI (lineedit/bubbletea), the CLI surface —
+# is identical to `build`. Default `make build` is untouched (no tag = full).
+# The lean binary states the degradation itself: `gopi -h`, `gopi tool tokens`
+# and the first cjkseg/tokenizer call each print what is missing (Rule 15).
+BIN_PATH_LEAN := $(BIN_DIR)/gopi-lean
+build-lean:
+	CGO_ENABLED=0 go build -trimpath -tags lean $(if $(strip $(LDFLAGS)),-ldflags "$(strip $(LDFLAGS))") -o $(BIN_PATH_LEAN) ./cmd/agent/
+	@case "$(strip $(LDFLAGS))" in \
+	  *"-X $(MOD)/internal/version."*) ;; \
+	  *) echo "build-lean: FAILED — the composed -X does not name $(MOD)/internal/version.{Version,Revision}." >&2; exit 1 ;; \
+	esac
+
 # version-check asserts the stamp LANDED, which is the half no compiler checks:
 # the linker silently ignores a misspelled -X operand, so "the build succeeded"
 # says nothing at all about whether the artifact carries an identity. This runs
@@ -369,7 +388,7 @@ vet:
 # terminal" — the drift Rule 14 exists to prevent. The ONE route is the flag.
 
 clean:
-	rm -f $(BIN_PATH)
+	rm -f $(BIN_PATH) $(BIN_PATH_LEAN)
 
 # install — the ONE named command that takes a reader from a checkout to a
 # `gopi` on their PATH (README's "安装" section, the gap a 17-dimension

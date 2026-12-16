@@ -289,6 +289,17 @@ func ApplyEnv(cfg *Config, fromFlags bool) {
 	// caller's own export.
 	setStr(ChatSurfaceTurnsEnv, cfg.ChatSurfaceTurns)
 
+	// The screen_capture tool_result inline-image switch. Its resolver reads
+	// the env and settings channels directly (like MemoryPrefetch), so ApplyEnv
+	// only has to publish the FLAG's explicit value (flag > env).
+	if fromFlags && cfg.ScreenCaptureImage != nil {
+		if *cfg.ScreenCaptureImage {
+			set(ScreenCaptureImageEnv, "1")
+		} else {
+			set(ScreenCaptureImageEnv, "off")
+		}
+	}
+
 	// The A-class width reading, applied through the SAME representation the
 	// flag and an operator export use, so ONE reader
 	// (config.ResolveAmbiguousWidthMode) sees all three channels (Rule 2).
@@ -340,6 +351,13 @@ func ApplyEnv(cfg *Config, fromFlags bool) {
 	setInt("GOPI_THINKING_BUDGET", cfg.ThinkingBudget)
 	setInt("GOPI_MAX_TOKENS", cfg.MaxTokens)
 	setInt("GOPI_CONTEXT_WINDOW", cfg.ContextWindow)
+	setInt(ChatHistoryMaxMessagesEnv, cfg.ChatHistoryMaxMessages)
+	if cfg.LowMemory != nil {
+		setBool(LowMemoryEnv, *cfg.LowMemory)
+	}
+	if cfg.OOMGuard != nil {
+		setBool(OOMGuardEnv, *cfg.OOMGuard)
+	}
 	setThinkingMode("GOPI_THINKING", cfg.Thinking)
 	setBool("GOPI_HIDE_THINKING", cfg.HideThinking)
 	setBool("GOPI_KEEP_THINKING", cfg.KeepThinking)

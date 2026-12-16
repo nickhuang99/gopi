@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 
+	"github.com/nickhuang99/gopi/internal/config"
 	"github.com/nickhuang99/gopi/internal/deepseek"
 	"github.com/nickhuang99/gopi/internal/thinkmode"
 	"github.com/nickhuang99/gopi/internal/tokenizer"
@@ -152,6 +153,9 @@ type RequestTokenCount struct {
 func countRequestTokens(req *deepseek.ClaudeRequest) (int, error) {
 	if req == nil {
 		return 0, fmt.Errorf("counting request tokens: nil request")
+	}
+	if config.LowMemory() {
+		return estimateRequestTokensLowMemory(req), nil
 	}
 	tk, err := tokenizer.Default()
 	if err != nil {
@@ -443,4 +447,24 @@ func (c *Context) LastRequestTokenCount() (RequestTokenCount, bool) {
 		return RequestTokenCount{}, false
 	}
 	return c.requestTokens, true
+}
+
+// estimateRequestTokensLowMemory is the LOW-MEMORY send-gate count: the same
+// request the BPE would price, estimated through countTokens (chars/4, the
+// announced tokenizer fallback) instead of loading the 35 MB embedded
+// tokenizer. It is a DEGRADATION, opt-in with the low-memory switch, never the
+// default path.
+func estimateRequestTokensLowMemory(req *deepseek.ClaudeRequest) int {
+	n := countTokens(requestSystemText(req.System))
+	for _, m := range req.Messages {
+		if m.Content != nil {
+			n += countTokens(fmt.Sprint(m.Content))
+		}
+	}
+	for _, t := range req.Tools {
+		if b, err := json.Marshal(t); err == nil {
+			n += countTokens(string(b))
+		}
+	}
+	return n
 }

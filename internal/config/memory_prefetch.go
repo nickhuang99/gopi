@@ -160,6 +160,13 @@ func resolveMemoryPrefetch() (enabled bool, source string) {
 	if cfg != nil && cfg.MemoryPrefetch != nil {
 		return *cfg.MemoryPrefetch, MemoryPrefetchSettingsKey
 	}
+	// LOW-MEMORY MODE: with no explicit declaration the prefetch defaults OFF
+	// (the typing-time retrieval is what loads the CJK segmenter on a Chinese
+	// turn). An explicit `--memory-prefetch` / GOPI_MEMORY_PREFETCH /
+	// {"memory_prefetch": true} still wins above; this is only the default.
+	if LowMemory() {
+		return false, LowMemoryEnv
+	}
 	return memoryPrefetchDefault, memoryPrefetchNotDeclared
 }
 

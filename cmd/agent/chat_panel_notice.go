@@ -176,8 +176,8 @@ const (
 	chatBannerSurfaceScreenUnarmed = "screen off"
 	chatBannerSurfaceIdentityOn    = "identity published"
 	chatBannerSurfaceIdentityOff   = "identity unpublished"
-	chatBannerSurfaceNewlineShift  = "newline Shift+Enter"
-	chatBannerSurfaceNewlineAlt    = "newline Alt+Enter"
+	chatBannerSurfaceNewlineShift  = "newline " + lineedit.KeyLabelShiftEnter
+	chatBannerSurfaceNewlineAlt    = "newline " + lineedit.KeyLabelAltEnter
 	chatBannerSurfaceSep           = " · "
 )
 

@@ -142,9 +142,13 @@ const (
 
 	// DefaultVisionMaxTokens bounds the vision analysis reply. Image
 	// understanding / OCR replies are short (a description or recognized
-	// text), so a tight cap keeps cost and latency low while leaving ample
-	// room for any text the model chooses to emit.
-	DefaultVisionMaxTokens = 2048
+	// text), but the vision model runs with thinking DISABLED (see
+	// VisionAnalyze) and 4096 leaves headroom for a long OCR transcript
+	// without letting a runaway answer burn cost. 2048 was measured too tight:
+	// when thinking was left on the server default, thinking blocks ate the
+	// whole cap (stop_reason=max_tokens, zero text blocks) — see
+	// TestVisionAnalyze_MaxTokensAndEmptyTextError.
+	DefaultVisionMaxTokens = 4096
 )
 
 // isGLMModel reports whether the model is a Zhipu GLM model (e.g.
@@ -483,7 +487,7 @@ func MapClaudeStopReason(reason string) string {
 	switch reason {
 	case "tool_use":
 		return "tool_calls"
-	case "max_tokens":
+	case StopReasonMaxTokens:
 		return "length"
 	case "refusal":
 		return "content_filter"
@@ -603,7 +607,7 @@ func BuildClaudeRequest(model string, msgs []Message, systemPrompt, projectConte
 			pendingToolResults = append(pendingToolResults, ClaudeContentBlock{
 				Type:      "tool_result",
 				ToolUseID: m.ToolCallID,
-				Content:   m.Content,
+				Content:   ToolResultContent(m.Content, m.ToolResultImages),
 			})
 
 		case "user":
@@ -892,11 +896,33 @@ func (c *Client) VisionAnalyze(ctx context.Context, imageBase64, mediaType, prom
 			},
 		},
 	}
+	// Thinking DISABLED explicitly. Omitting the field lets the endpoint
+	// default thinking ON, and on the vision model the thinking blocks then
+	// consume the entire output cap: stop_reason=max_tokens, content holding
+	// only thinking blocks, Text() returning "" — a silent empty success
+	// (measured, 2026-12-16). GLM models always think and reject
+	// thinking:disabled with HTTP 400 1210, so the field is omitted there
+	// (same rule as BuildClaudeRequest's isGLMModel branch).
+	if !isGLMModel(model) {
+		req.Thinking = &ClaudeThinking{Type: thinkmode.Disabled}
+	}
 	resp, err := c.ClaudeChat(ctx, req)
 	if err != nil {
 		return "", ClaudeUsage{}, err
 	}
-	return resp.Text(), resp.Usage, nil
+	// A truncated or text-less reply is a FAILURE, not an empty success
+	// (Rule 15): stop_reason=max_tokens means the cap was hit (with thinking
+	// on, the budget can be spent entirely on thinking blocks), and an empty
+	// text with no such stop_reason is also unusable — the caller asked for
+	// an understanding and got nothing.
+	if resp.StopReason == StopReasonMaxTokens {
+		return "", resp.Usage, fmt.Errorf("deepseek: vision response truncated at max_tokens=%d (output_tokens=%d, text_len=%d) — no complete answer; retry or raise the cap", req.MaxTokens, resp.Usage.OutputTokens, len(resp.Text()))
+	}
+	text := resp.Text()
+	if strings.TrimSpace(text) == "" {
+		return "", resp.Usage, fmt.Errorf("deepseek: vision model returned empty text (stop_reason=%q, output_tokens=%d, blocks=%d)", resp.StopReason, resp.Usage.OutputTokens, len(resp.Content))
+	}
+	return text, resp.Usage, nil
 }
 
 // claudeMessagesURL returns the full Claude Messages API URL for the

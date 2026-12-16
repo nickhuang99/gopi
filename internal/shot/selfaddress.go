@@ -211,12 +211,23 @@ func TypableText(text string) error {
 // escape sequences. A transcript is arbitrary text a speech model produced, and
 // a backslash in it is a character to type, not the start of a CLI escape — the
 // shell-facing decoder belongs to the flag grammar, not to this path.
+//
+// INTERIOR NEWLINES ARE TYPED AS Ctrl+J (LF), NOT AS Return. A transcript a
+// recogniser segments carries one newline per segment; the chat editor's bare
+// Enter (CR) SUBMITS the line, so a Return per newline would split one spoken
+// message into several turns — the defect task 01a27769 tried to cure by
+// changing the global submit key, which broke every silent terminal (task
+// 01a27bf9 reverted it). In raw mode Ctrl+J arrives as LF (0x0a), which
+// internal/lineedit decodes as KeyNewline — content, never a submit — so the
+// whole transcript lands on ONE line regardless of how it was segmented. A
+// leading/trailing run is trimmed by the caller, not here (this function stays
+// verbatim in every other respect).
 func (a *XActuator) TypeIntoSelfWindow(text string) (SelfFocus, error) {
 	sf, err := a.FocusSelf()
 	if err != nil {
 		return sf, err
 	}
-	if err := a.TypeText(text); err != nil {
+	if err := a.typeTextVoice(text); err != nil {
 		return sf, err
 	}
 	return sf, nil

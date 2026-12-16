@@ -367,10 +367,21 @@ func (c *Context) AddAssistantMessageWithThinking(content string, toolCalls []de
 // already capped when it was first put on the wire, and context.go's orphan
 // placeholder is a one-line constant.
 func (c *Context) AddToolResult(toolCallID string, result string) {
+	c.AddToolResultWithImages(toolCallID, result, nil)
+}
+
+// AddToolResultWithImages is AddToolResult for a tool result that ALSO carries
+// inline image blocks (e.g. screen_capture's PNG): the images ride as a block
+// array inside the same tool_result (deepseek.ToolResultContent), so the
+// multimodal main model reads the pixels in the same tool round, and
+// ToolResultImages is serialized for checkpoint round-trips. With images == nil
+// the message is byte-identical to AddToolResult.
+func (c *Context) AddToolResultWithImages(toolCallID string, result string, images []deepseek.ClaudeImageSource) {
 	c.AddMessage(deepseek.Message{
-		Role:       "tool",
-		Content:    c.capToolResult(toolCallID, result),
-		ToolCallID: toolCallID,
+		Role:             "tool",
+		Content:          c.capToolResult(toolCallID, result),
+		ToolCallID:       toolCallID,
+		ToolResultImages: images,
 	})
 }
 
@@ -449,8 +460,11 @@ func (c *Context) RemoveToolPair(toolUseID, replaceWith string) (removed int, re
 			// Replace, don't delete: keep the tool_use + tool_result pair
 			// (roles/message structure untouched) but swap the result content
 			// for the one-line conclusion — the dead end stays visible as a
-			// "don't retry" record, without its bulky output.
+			// "don't retry" record, without its bulky output. Any inline image
+			// blocks the result carried are dropped with the bulky payload
+			// (the text conclusion is all the kept record needs).
 			c.Messages[ti].Content = replaceWith
+			c.Messages[ti].ToolResultImages = nil
 			// The covered prefix may have just been REWRITTEN (the tool result the
 			// measurement included is no longer those bytes), so the count stops
 			// describing this array.

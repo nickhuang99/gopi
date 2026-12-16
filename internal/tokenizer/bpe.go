@@ -1,3 +1,5 @@
+//go:build !lean
+
 package tokenizer
 
 // bpe.go — the greedy lowest-rank merge.

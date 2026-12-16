@@ -81,6 +81,14 @@ const (
 	// keysymShiftL is XK_Shift_L — resolved from the server's own keyboard
 	// mapping (never a hardcoded keycode, which differs across layouts).
 	keysymShiftL = 0xffe1
+	// keysymControlL is XK_Control_L — the modifier the voice-typing path holds
+	// while typing an interior newline as Ctrl+J (LF), which internal/lineedit
+	// decodes as KeyNewline (content) instead of Return's submit. It is also
+	// the keysym the "ctrl" chord modifier resolves to.
+	keysymControlL = 0xffe3
+	// keysymAltL is XK_Alt_L — the keysym the "alt" chord modifier resolves to
+	// (Alt_L = 0xffe9, X11/keysymdef.h).
+	keysymAltL = 0xffe9
 
 	// x11KeysymFirstShifted is the first keysym in the "shifted" range of a
 	// key's keysym list (X11 protocol: column 0 is unshifted, column 1 is the
@@ -316,7 +324,97 @@ func (a *XActuator) TypeText(text string) error {
 	return a.c.sync()
 }
 
+// voiceNewlineChordRune is the rune whose Control chord is what a terminal
+// sends as LF (Ctrl+J = 0x0a) — the byte internal/lineedit decodes as
+// KeyNewline (content), never a submit. See typeTextVoice.
+const voiceNewlineChordRune = 'j'
+
+// typeTextVoice is TypeText for the VOICE TRANSCRIPT path (TypeIntoSelfWindow):
+// the same printable typing, except that a line break is typed as Ctrl+J (LF)
+// instead of Return.
+//
+// WHY NOT Return: the chat editor's bare Enter (CR) SUBMITS the editing line.
+// A recogniser segments a transcript with one newline per segment, so typing
+// each newline as Return split ONE spoken message into several turns — the
+// defect task 01a27769 tried to fix by moving the submit key globally, which
+// left silent terminals (xterm) with no reachable submit key and was reverted
+// (01a27bf9). Ctrl+J sends 0x0a, which the editor decodes as KeyNewline (an
+// inserted '\n'), so the whole transcript lands on one reviewing line and ONE
+// Enter afterwards sends it — without touching the global Enter semantics.
+//
+// A CRLF pair is ONE break (the same rule the editor applies to a pasted CRLF).
+func (a *XActuator) typeTextVoice(text string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, err := a.keyRecipientLocked(); err != nil {
+		return err
+	}
+	ctrlCode := byte(0)
+	runes := []rune(text)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if r == '\r' || r == '\n' {
+			if r == '\r' && i+1 < len(runes) && runes[i+1] == '\n' {
+				i++ // CRLF is one line break
+			}
+			if ctrlCode == 0 {
+				pos, err := a.keycodeForLocked(keysymControlL)
+				if err != nil {
+					return fmt.Errorf("control modifier unavailable for a transcript newline: %w", err)
+				}
+				ctrlCode = pos.code
+			}
+			jKeysym, shift, err := keysymForRune(voiceNewlineChordRune)
+			if err != nil {
+				return err
+			}
+			jPos, err := a.keycodeForLocked(jKeysym)
+			if err != nil {
+				return err
+			}
+			if err := a.tapControlLocked(jPos.code, ctrlCode, shift || !jPos.unshifted); err != nil {
+				return err
+			}
+			continue
+		}
+		keysym, shift, err := keysymForRune(r)
+		if err != nil {
+			return err
+		}
+		pos, err := a.keycodeForLocked(keysym)
+		if err != nil {
+			return err
+		}
+		if err := a.tapLocked(pos.code, shift || !pos.unshifted); err != nil {
+			return err
+		}
+	}
+	return a.c.sync()
+}
+
+// tapControlLocked presses one keycode while holding Control (and Shift when
+// needed): Control down, [Shift down,] key down/up, [Shift up,] Control up.
+// The Control keycode is the server's own (resolved by the caller from its
+// keyboard mapping — never hardcoded, the same discipline tapLocked applies to
+// Shift).
+func (a *XActuator) tapControlLocked(code, ctrlCode byte, shifted bool) error {
+	if err := a.fakeInput(xEventKeyPress, ctrlCode, 0, 0, false); err != nil {
+		return err
+	}
+	if err := a.tapLocked(code, shifted); err != nil {
+		return err
+	}
+	return a.fakeInput(xEventKeyRelease, ctrlCode, 0, 0, false)
+}
+
 // Key presses one named key (return, tab, escape, space, delete, home, end).
+//
+// The --key value may be a bare named key (`return`) or a CHORD: modifier
+// names joined by `+` in front of a named key (`ctrl+return`, `ctrl+shift+n`).
+// The chord's modifiers are pressed in order, the key is pressed and released
+// while they are held, and the modifiers are released in reverse order — even
+// when the key press fails, so a modifier is never left stuck (Rule 15: a
+// stuck Control_L turns every later keystroke into a Ctrl chord).
 func (a *XActuator) Key(name string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -325,18 +423,68 @@ func (a *XActuator) Key(name string) error {
 	if _, err := a.keyRecipientLocked(); err != nil {
 		return err
 	}
-	keysym, shift, err := keysymForName(name)
+	chord, err := ParseKeyChord(name)
 	if err != nil {
 		return err
 	}
-	pos, err := a.keycodeForLocked(keysym)
+	baseKeysym, shift, err := keysymForName(chord.Key)
 	if err != nil {
 		return err
 	}
-	if err := a.tapLocked(pos.code, shift || !pos.unshifted); err != nil {
+	basePos, err := a.keycodeForLocked(baseKeysym)
+	if err != nil {
 		return err
 	}
-	return a.c.sync()
+	// Resolve every modifier keycode BEFORE injecting anything: a chord whose
+	// modifier is missing from the server's mapping is refused with no bytes on
+	// the wire (half a chord is a stuck key).
+	modCodes := make([]byte, 0, len(chord.Modifiers))
+	for _, m := range chord.Modifiers {
+		pos, err := a.keycodeForLocked(modifierKeysym(m))
+		if err != nil {
+			return fmt.Errorf("modifier %q of chord %q unavailable: %w", m, name, err)
+		}
+		modCodes = append(modCodes, pos.code)
+	}
+	return a.tapChordLocked(basePos.code, shift || !basePos.unshifted, modCodes)
+}
+
+// tapChordLocked presses the modifier keycodes in order, taps the base key
+// (Shift held too when the base key needs it), then releases the modifiers in
+// reverse order. A release is attempted for every modifier already pressed even
+// when the base-key press failed, so no modifier is left down.
+func (a *XActuator) tapChordLocked(code byte, shifted bool, modCodes []byte) error {
+	release := func(pressed []byte) error {
+		var firstErr error
+		for i := len(pressed) - 1; i >= 0; i-- {
+			if err := a.fakeInput(xEventKeyRelease, pressed[i], 0, 0, false); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+		return firstErr
+	}
+	pressed := make([]byte, 0, len(modCodes))
+	for _, m := range modCodes {
+		if err := a.fakeInput(xEventKeyPress, m, 0, 0, false); err != nil {
+			// Something may already be down; release what we pressed.
+			if relErr := release(pressed); relErr != nil {
+				return errors.Join(fmt.Errorf("press modifier: %w", err), relErr)
+			}
+			return fmt.Errorf("press modifier: %w", err)
+		}
+		pressed = append(pressed, m)
+	}
+	tapErr := a.tapLocked(code, shifted)
+	if relErr := release(pressed); relErr != nil {
+		if tapErr != nil {
+			return errors.Join(tapErr, relErr)
+		}
+		return relErr
+	}
+	if tapErr != nil {
+		return tapErr
+	}
+	return nil
 }
 
 // tapLocked presses then releases one keycode, holding Shift when needed.
@@ -499,6 +647,90 @@ var namedKeysyms = map[string]uint32{
 	"up":     keysymUp,
 	"right":  keysymRight,
 	"down":   keysymDown,
+}
+
+// keyChordSeparator joins a chord's modifier names to its key (`ctrl+return`).
+// Named so the parser, the refusal text and the usage line cannot disagree.
+const keyChordSeparator = "+"
+
+// chordModifiers is the closed modifier vocabulary of a key CHORD, mapped to
+// the keysym of the modifier key to hold. Only ctrl/shift/alt: these are the
+// Win32 shortcut modifiers the computer-use loop drives (Ctrl+Enter to open
+// the map editor's shortcut, Shift/Alt combos). A name outside this map is a
+// LOUD error, never dropped (Rule 15: silently ignoring an unknown modifier
+// sends a bare key while the caller thinks it sent a chord).
+var chordModifiers = map[string]uint32{
+	"ctrl":  keysymControlL,
+	"shift": keysymShiftL,
+	"alt":   keysymAltL,
+}
+
+// ChordModifierNames is the chord modifier vocabulary, sorted — the ONE source
+// every refusal and usage line reads (Rule 13).
+func ChordModifierNames() []string {
+	names := make([]string, 0, len(chordModifiers))
+	for n := range chordModifiers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// modifierKeysym returns the keysym for a chord modifier name (assumed valid).
+func modifierKeysym(name string) uint32 { return chordModifiers[name] }
+
+// KeyChord is a parsed `act key` argument: zero or more modifiers to hold
+// around one named key. `return` parses as {Key:"return"}; `ctrl+return` as
+// {Modifiers:["ctrl"], Key:"return"}; `ctrl+shift+n` as the two modifiers in
+// the order written. Duplicate modifiers are refused (a caller writing
+// ctrl+ctrl+x made a typo, and pressing the same keycode twice is a different
+// thing from holding it).
+type KeyChord struct {
+	Modifiers []string
+	Key       string
+}
+
+// ParseKeyChord splits an --key value into its chord: `name` (bare) or
+// `mod[+mod…]+name`. Modifiers must be in the chordModifiers vocabulary and at
+// least one key must follow; the base key is checked against namedKeysyms.
+// Every malformed shape is a loud error naming the offending part (Rule 15).
+func ParseKeyChord(spec string) (KeyChord, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return KeyChord{}, fmt.Errorf("unknown key %q (want one of: %s)", spec, strings.Join(NamedKeyNames(), ", "))
+	}
+	parts := strings.Split(spec, keyChordSeparator)
+	base := parts[len(parts)-1]
+	var mods []string
+	for _, p := range parts[:len(parts)-1] {
+		if _, ok := chordModifiers[p]; !ok {
+			return KeyChord{}, fmt.Errorf("unknown modifier %q in chord %q (want %s)", p, spec, strings.Join(ChordModifierNames(), "|"))
+		}
+		for _, seen := range mods {
+			if seen == p {
+				return KeyChord{}, fmt.Errorf("duplicate modifier %q in chord %q", p, spec)
+			}
+		}
+		mods = append(mods, p)
+	}
+	if _, ok := namedKeysyms[base]; !ok {
+		if len(mods) > 0 {
+			return KeyChord{}, fmt.Errorf("unknown key %q in chord %q (want one of: %s)", base, spec, strings.Join(NamedKeyNames(), ", "))
+		}
+		return KeyChord{}, fmt.Errorf("unknown key %q (want one of: %s)", base, strings.Join(NamedKeyNames(), ", "))
+	}
+	return KeyChord{Modifiers: mods, Key: base}, nil
+}
+
+// ChordSpec renders the chord back to its canonical spelling (`ctrl+shift+n`).
+func (c KeyChord) ChordSpec() string {
+	if len(c.Modifiers) == 0 {
+		return c.Key
+	}
+	parts := make([]string, 0, len(c.Modifiers)+1)
+	parts = append(parts, c.Modifiers...)
+	parts = append(parts, c.Key)
+	return strings.Join(parts, keyChordSeparator)
 }
 
 // asciiShiftedKeysyms are the printable ASCII characters that sit in column 1

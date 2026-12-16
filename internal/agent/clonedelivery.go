@@ -661,6 +661,15 @@ func (a *Agent) cloneDeliveryConfig(taskID, workspace, branch string) (devworksp
 		a.logAutoTaskf(devworkspace.CloneChannelPrefix+"delivery point %s (declared by %s)", target, source)
 	}
 	var looked []string
+	// THE GROUND'S OWN ORIGIN COMES FIRST (measured 2026-12-16, row 01a27cad).
+	// A ground is a clone OF the row's repository, and that is the repository
+	// whose build command the delivery executes — the same order the repair leg
+	// uses (internal/tools/task_delivery_retry.go deliveryRetryCloneConfig:
+	// ground origin display → devRepo → rowRepo). Asking devRepo first resolved
+	// `make build` for a ground with no Makefile and blocked the delivery.
+	if display, derr := devworkspace.GroundOriginDisplayPath(context.Background(), workspace); derr == nil && strings.TrimSpace(display) != "" {
+		looked = append(looked, display)
+	}
 	if display, derr := devworkspace.SourceRepoDisplayPath(devRepo); derr == nil && strings.TrimSpace(display) != "" {
 		looked = append(looked, display)
 	}

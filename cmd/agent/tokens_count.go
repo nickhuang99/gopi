@@ -609,4 +609,17 @@ Usage:
         GOPI_TOKENS_COUNT_URL (and GOPI_TOKENS_COUNT_KEY for the key).
 
 Counting is internal/tokenizer's own; the comparison is against what the server
-reported, never against a second local implementation.`
+reported, never against a second local implementation.` + tokensUsageLeanNote
+
+// tokensUsageLeanNote is appended to the page ONLY in the -tags lean build
+// (internal/tokenizer.LeanBuild): the tool still answers, but with the chars/4
+// estimate instead of the BPE — a reader must be told which one they got
+// (PROJECT.md Rule 15: no silent degradation).
+var tokensUsageLeanNote = func() string {
+	if tokenizer.LeanBuild {
+		return "\n\nLEAN BUILD (-tags lean): no embedded tokenizer.json is in this binary.\n" +
+			"Counts above are chars/4 ESTIMATES (runes/4 + 1: Chinese reads ~2.2x LOW,\n" +
+			"English ~1.4x HIGH) — not exact token counts; the 'ours' column is an estimate."
+	}
+	return ""
+}()

@@ -36,7 +36,7 @@ const (
 	// did not answer the keyboard-protocol query. It names the key that works
 	// everywhere rather than the protocol it is missing: the operator has no use
 	// for the protocol's name.
-	chatKeyboardUnsupportedNotice = "[gopi] chat: this terminal does not report Shift+Enter (no reply to the keyboard-protocol query) — press Alt+Enter for a newline inside a message; Enter alone sends it.\n"
+	chatKeyboardUnsupportedNotice = "[gopi] chat: this terminal does not report " + lineedit.KeyLabelShiftEnter + " (no reply to the keyboard-protocol query) — press " + lineedit.KeyLabelAltEnter + " for a newline inside a message; " + lineedit.KeyLabelEnter + " alone sends it.\n"
 	// chatKeyboardSupportedVerbose is the SUPPORTED path's line, printed only
 	// under --verbose: the probe ran, the terminal answered, the enhancement was
 	// pushed.
@@ -44,7 +44,7 @@ const (
 	// chatKeyboardUnsupportedVerbose is the same fact for the degradation, also
 	// under --verbose. It is distinct from the notice above: one is ADVICE for
 	// the operator, this one is the measured result for a diagnostic reader.
-	chatKeyboardUnsupportedVerbose = "[gopi] chat: keyboard protocol: %s (no flags answered — Shift+Enter cannot be distinguished from Enter on this terminal)\n"
+	chatKeyboardUnsupportedVerbose = "[gopi] chat: keyboard protocol: %s (no flags answered — " + lineedit.KeyLabelShiftEnter + " cannot be distinguished from " + lineedit.KeyLabelEnter + " on this terminal)\n"
 )
 
 // chatAnnounceKeyboardProtocol reports the negotiation the input layer performed,

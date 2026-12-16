@@ -409,7 +409,7 @@ func substantiveMessage(m deepseek.Message) bool {
 	if isHarnessInjectedUserMessage(m) {
 		return false
 	}
-	return m.Content != "" || len(m.ToolCalls) > 0 || len(m.Images) > 0 || m.ReasoningContent != ""
+	return m.Content != "" || len(m.ToolCalls) > 0 || len(m.Images) > 0 || len(m.ToolResultImages) > 0 || m.ReasoningContent != ""
 }
 
 // recentTailStart answers the ONE question the compression and its refusal both

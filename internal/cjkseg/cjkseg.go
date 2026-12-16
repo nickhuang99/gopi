@@ -1,3 +1,5 @@
+//go:build !lean
+
 // Package cjkseg is gopi's ONE Chinese word segmenter: a thin, deterministic
 // wrapper around the pure-Go `github.com/go-ego/gse` engine, loaded from its
 // EMBEDDED dictionary so no data file ever has to exist beside the binary.
@@ -29,6 +31,8 @@ import (
 	"sync"
 
 	"github.com/go-ego/gse"
+
+	"github.com/nickhuang99/gopi/internal/config"
 )
 
 const (
@@ -37,14 +41,6 @@ const (
 	// chosen for the binary-size delta measured in the task report; the name
 	// is a constant (Rule 1b) because it is a semantic value, not a literal.
 	embeddedDict = "zh_s"
-
-	// maxWords caps the token list one call may return. gse's DAG path is
-	// linear in input length, but the token list is written into a single
-	// SQLite column whose FTS5 index is rebuilt on every write: an
-	// unbounded token list is an unbounded index write. The cap is the
-	// declared-safe degradation (the input's head wins) — a text long
-	// enough to reach it is a document, not a memory row (Rule 1a).
-	maxWords = 4096
 
 	// hmmEnabled is gse's HMM switch: unknown words (names, coinages, new
 	// terms a dictionary cannot carry) are recovered by Viterbi over the
@@ -83,6 +79,13 @@ func load() {
 // otherwise degrade silently into "no tokens", i.e. an index column that
 // looks written and matches nothing.
 func Words(s string) ([]string, error) {
+	if config.LowMemory() {
+		reportDegradedOnce.Do(func() {
+			degradedNoticeOut("cjkseg: LOW-MEMORY MODE — skipping the embedded gse dictionary (~160 MB RSS); " +
+				"segmenting by character/bigram fallback instead (same granularity on index and query sides)")
+		})
+		return fallbackWords(s), nil
+	}
 	segmenterOnce.Do(load)
 	if segmentErr != nil {
 		return nil, segmentErr
@@ -115,3 +118,8 @@ func Words(s string) ([]string, error) {
 // exists so a report or a test can name what produced a token list instead of
 // describing it from memory (Rule 38: a figure names its generator).
 func DictName() string { return embeddedDict }
+
+// Degraded reports whether Words is running in the deterministic fallback
+// (LOW-MEMORY mode) instead of the gse segmenter. A reader that wants to say
+// which granularity produced a token list asks this instead of guessing.
+func Degraded() bool { return config.LowMemory() }

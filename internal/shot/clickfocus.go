@@ -105,11 +105,41 @@ func (f ClickFocus) Pinned() bool {
 // two-event primitive, because the wire-layout tests are about the XTEST
 // bytes and must not have a focus leg injected into their request stream.
 func (a *XActuator) ClickWithFocus(button int) (ClickFocus, error) {
+	return a.ClickWithFocusAt(button, ClickNoCoords, ClickNoCoords)
+}
+
+// ClickNoCoords is the sentinel coordinate pair meaning "no coordinate was
+// given: click at the current pointer position" (both coordinates must be the
+// sentinel; one alone is an error — a half-given position is a typo, not a
+// request).
+const ClickNoCoords = -1
+
+// ClickWithFocusAt is ClickWithFocus with an optional target position in root
+// coordinates. When x and y are ClickNoCoords the pointer is left alone
+// (the historical behaviour, byte-identical). When both are given the pointer
+// is WARPED to (x, y) first (a motion event out of the root window, checked
+// against the root geometry), THEN the window under the new pointer position
+// is resolved and focused, and THEN the button is pressed and released —
+// so `gopi tool act click X Y` is `move X Y` + `click` in one verb, with the
+// focus leg landing on the right window.
+func (a *XActuator) ClickWithFocusAt(button, x, y int) (ClickFocus, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var out ClickFocus
 	if button < 1 || button > 5 {
 		return out, fmt.Errorf("mouse button %d out of range 1..5", button)
+	}
+	hasX, hasY := x != ClickNoCoords, y != ClickNoCoords
+	if hasX != hasY {
+		return out, fmt.Errorf("click coordinates must be given as a pair; got x=%d y=%d", x, y)
+	}
+	if hasX {
+		if x < 0 || y < 0 || x >= a.c.width || y >= a.c.height {
+			return out, fmt.Errorf("click target (%d,%d) is outside the %dx%d root window", x, y, a.c.width, a.c.height)
+		}
+		if err := a.fakeInput(xEventMotionNotify, 0, x, y, true); err != nil {
+			return out, err
+		}
 	}
 	// The focus BEFORE is evidence even when everything after it succeeds: it
 	// is the answer to "was this click actually correcting anything?".
