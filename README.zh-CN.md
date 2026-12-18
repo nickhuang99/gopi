@@ -23,7 +23,20 @@ curl -fsSL https://raw.githubusercontent.com/nickhuang99/gopi/master/install.sh 
 git clone --depth 1 https://github.com/nickhuang99/gopi.git && cd gopi && make build
 ```
 
-然后 `gopi config setup`（幂等）、`gopi chat`。**一个 API key** 就能和模型说上话。
+然后，从零到一个模型回答（**一个 API key** 就行；下面的 `gopi`：从源码构建又没 `make install` 的话就是 `./bin/gopi`）：
+
+```bash
+gopi config setup                # 1. 生成 ~/.gopi/settings.json（模板）+ 账本
+$EDITOR ~/.gopi/settings.json    # 2. 把你的 DeepSeek API key 填进 "api_key"
+gopi chat                        # 3. 开始对话
+```
+
+去 <https://platform.deepseek.com/> → **API keys** → **Create an API key** 拿 key（创建后立刻复制 ——
+完整 key 只显示一次）。真 key 绝不要写进会提交的文件。不想改文件就在 shell 里导出，环境变量优先：
+`export ANTHROPIC_AUTH_TOKEN='sk-...'` 和 `export ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'`。
+**预编译安装注意：**`install.sh` 只下载一个二进制、不带仓库文件，所以磁盘上没有
+`settings.example.json` —— 配置文件就是 `gopi config setup` 写给你的那份模板（源码 clone 里另有一份
+`settings.example.json`）。完整说明见 [INSTALL.md](INSTALL.md)。
 
 
 **默认全放权。** 大多数编程 agent 每一步都要停下来问你 —— 这个改动批不批准、
@@ -64,20 +77,38 @@ ImageMagick（[复现配方](docs/quickstart.md)）。*
 
 ## 30 秒上手
 
+**预编译**（不需要工具链）：
+
 ```bash
-git clone https://github.com/nickhuang99/gopi.git && cd gopi
+curl -fsSL https://raw.githubusercontent.com/nickhuang99/gopi/master/install.sh | sh
+```
+
+**或者从源码**（Go 1.24+）：
+
+```bash
+git clone --depth 1 https://github.com/nickhuang99/gopi.git && cd gopi
 make build
 ./bin/gopi --version
 ```
 
-然后：
+然后两条路都一样（下面的 `gopi`：从源码构建又没 `make install` 的话就是 `./bin/gopi`）：
 
 ```bash
-./bin/gopi config setup      # 幂等：缺什么补什么，已有的一个字都不动
-./bin/gopi chat              # 开始对话
+gopi config setup                # 幂等：生成 ~/.gopi/settings.json（模板）+ 账本
+$EDITOR ~/.gopi/settings.json    # 把你的 DeepSeek API key 填进 "api_key"
+gopi chat                        # 开始对话
 ```
 
-构建需要 **Go 1.24+**，跟模型说话需要**一个 API key**。
+key 是你自己的：去 <https://platform.deepseek.com/> → **API keys** → **Create an API key**，
+立刻复制保存（只显示一次）。整个配置文件就三行：
+
+```json
+{ "api_key": "sk-...", "base_url": "https://api.deepseek.com/anthropic", "model": "deepseek-flash" }
+```
+
+也可以不改文件，直接导出 `ANTHROPIC_AUTH_TOKEN='sk-...'`（以及 `ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'`），
+环境变量优先于文件。没有 key 时 `gopi config setup` 照样退出 0，但会明说这个 profile **还没 run-ready**，
+点出要填的文件和字段；所有不调用模型的命令照样能用。`gopi config show` 会告诉你哪个 key 生效（从不打印 key）。
 别的都不要 —— 不要 Node、不要 Python、不要 Docker、不要 `node_modules`。
 
 ---
@@ -508,12 +539,26 @@ gopi **不附带任何凭据**。它围绕 **DeepSeek** 构建；`settings.examp
 换成你自己从 <https://platform.deepseek.com/> 拿的 key。
 
 ```bash
-cp settings.example.json ~/.gopi/settings.json
-$EDITOR ~/.gopi/settings.json       # 替换 "PUT-YOUR-OWN-DEEPSEEK-KEY-HERE"
+gopi config setup                 # 从模板生成 ~/.gopi/settings.json（幂等）
+$EDITOR ~/.gopi/settings.json     # 把 "api_key" 设成你的 key，然后跑 gopi config show 确认
 ```
 
-没有 key gopi 照样能启动，所有不调用模型的命令照样能用 —— 它会告诉你缺哪个 key，
-而不是静默失败。
+如果你 clone 了仓库，`settings.example.json` 是一份更完整的带注释模板（还带可选路径/notify/语音键）——
+把它拷到 `config setup` 刚生成的文件上，再把 `PUT-YOUR-OWN-DEEPSEEK-KEY-HERE` 占位符换掉。**预编译安装
+（`install.sh`）不带仓库文件，磁盘上没有 `settings.example.json`**，要改的就是 `gopi config setup`
+写下的那份模板。
+
+或者不改文件，用环境变量：
+
+```bash
+export ANTHROPIC_AUTH_TOKEN='sk-your-own-deepseek-key'
+export ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'
+```
+
+去 <https://platform.deepseek.com/> 拿 key：登录后左侧菜单点 **API keys**，点 **Create API key**，
+起个名字，立刻复制——完整 key 只显示一次；丢了就删掉重建。账户还要有余额调用才会成功（充值也在平台上）。
+按钮文案可能变化，以网站实际显示为准。**gopi 是自带 key 的工具：账号是你的，花费是你的，
+我们这边不做任何代理。**
 
 **模型指向谁。** 下面三行是这里有真实依据的供应商；其余你读到的，要么是兼容协议的
 再包装（表格最后一行），要么 gopi 根本没有证据。
@@ -623,9 +668,9 @@ $HOME/work/funasr-models                        ← 旧位置，只读
 ### 验证安装
 
 ```bash
-gopi config setup     # 幂等准备
+gopi config setup     # 幂等准备；报告 run-ready 还是 NOT run-ready
 gopi config show      # 实际生效的配置，以及每一个值是被哪个通道决定的
-gopi chat             # 开始对话
+gopi chat             # 开始对话（需要 key —— 见上文「自带 key」）
 ```
 
 `gopi config show` 打印的是**解析后的结果**，不是文件内容，而且每个值旁边写着哪个通道赢了
@@ -746,8 +791,10 @@ gopi **不是**「什么都能」。下面这些是刻意的取舍，不是待�
 
 - **没有 MCP。** 有一个插件树，但没有 Model Context Protocol 客户端。加 MCP 意味着
   一个新协议加一个常驻连接，这与「零依赖、单二进制」相冲突。**是在等裁决，不是在等实现。**
-- **不提供在线安装脚本。** 没有 `curl … | sh`。一个从网络上下来、用你的权限执行的脚本，
-  是一个不该轻易引入的依赖。
+- **在线安装脚本是唯一一个不编译直接发布的代码 —— 而且它校验 sha256。** `install.sh` 是一个约 10 KB
+  的 POSIX shell 脚本：下载 release 二进制、核对发布的 sha256、验证它能执行、放进 `~/.local/bin`。
+  它**不**验证签名（没有签名密钥），所以校验和只算传输完整性的检查，不是来源证明。从源码构建是另一条
+  受支持的路径。
 - **它不会替你在别人的机器上装软件。** 取证、探测、验证都允许；
   「装一个第三方 agent 好让某个测试能跑一次」是明确禁止的。
 - **不承诺在设备压力下的延迟。** gopi 不为测量什么而制造负载，所以对争用下的性能不作任何声称。
