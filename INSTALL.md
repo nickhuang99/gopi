@@ -23,6 +23,18 @@ reachable from your network. What it does **not** do is verify a signature — t
 signing key for this project, so treat the checksum as an integrity check against
 transport corruption, not as provenance.
 
+**After the install, to a model reply (this is the prebuilt path, §3 has the key details):**
+
+```bash
+gopi config setup                # creates ~/.gopi/settings.json (a template) + the ledger
+$EDITOR ~/.gopi/settings.json    # put your DeepSeek API key in "api_key"
+gopi chat                        # start talking
+```
+
+A prebuilt install has **no repository files on disk** — there is no `settings.example.json`;
+the file `gopi config setup` writes is the one to edit. (Source users get the fuller
+annotated `settings.example.json` in the clone.)
+
 **The rest of this page is the from-source path**, which is what you want if you are
 developing gopi rather than using it. Three things are required and nothing else:
 
@@ -80,14 +92,33 @@ make install PREFIX=/usr/local/bin # or somewhere already on PATH
 
 ---
 
+### 1b. Prebuilt path: prove it runs
+
+```bash
+gopi --version      # ~/.local/bin/gopi; add ~/.local/bin to PATH if the script said so
+```
+
+The version line prints the release tag and the commit it was built from. There is no
+`./bin/gopi` and no source tree in this path — everything else on this page after §1 is
+identical for both paths, except that `gopi` stands for `~/.local/bin/gopi`.
+
+---
+
 ## 2. First run, with no key yet
 
 gopi is designed to start and answer for itself even before you have a key:
 
 ```bash
-./bin/gopi config setup     # idempotent: fills in what is missing, changes nothing that exists
-./bin/gopi config show      # what is actually in force, and WHICH channel decided each value
+gopi config setup     # idempotent: creates what is missing, changes nothing that exists
+gopi config show      # what is actually in force, and WHICH channel decided each value
 ```
+
+(For a source build without `make install`, `gopi` is `./bin/gopi`; for the prebuilt path it
+is `~/.local/bin/gopi`.)
+
+`gopi config setup` writes `~/.gopi/settings.json` as a small template when the file is absent —
+it does **not** overwrite an existing file. Right after setup it will print
+`provisioned, but NOT run-ready` and point at the `"api_key"` field; that is expected until §3.
 
 `gopi config show` is the single most useful command on this page. It does not print the
 file's contents — it prints the **parsed result**, and beside each value it names the
@@ -102,18 +133,32 @@ something behaves differently from what you wrote in the file, run this first.
 
 ### DeepSeek — the only model family this release is tested against
 
+**1. Get the key.** Open <https://platform.deepseek.com/>, sign in (or register), then in
+the left menu open **API keys** → **Create API key**, give it a name, and **copy it
+immediately** — the full key is shown only once; if you lose it, revoke it and create a
+new one. Calls also need a positive account balance (top-up is on the same platform). The
+exact button labels can change — follow what the site shows.
+
+**2. Put the key in a file, or in your environment.**
+
 ```bash
-mkdir -p ~/.gopi
-cp settings.example.json ~/.gopi/settings.json
-$EDITOR ~/.gopi/settings.json     # fill in "api_key"
+gopi config setup                  # writes ~/.gopi/settings.json from a template (idempotent)
+$EDITOR ~/.gopi/settings.json      # set "api_key" to your key
+gopi config show                   # prints api_key <set: N chars> or <unset> — never the value
 ```
 
-Or skip the file and use an environment variable:
+Or skip the file and use environment variables (they win over the file):
 
 ```bash
 export ANTHROPIC_AUTH_TOKEN='sk-your-own-deepseek-key'
 export ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'
 ```
+
+**Prebuilt vs source.** A prebuilt install (`install.sh`, §0) has **no repository files on
+disk**, so there is no `settings.example.json` to copy — the template `gopi config setup`
+wrote IS the settings file to edit. If you cloned the repository, `settings.example.json`
+is a fuller annotated template: copy it **over** the file `config setup` created and replace
+the `PUT-YOUR-OWN-DEEPSEEK-KEY-HERE` placeholder.
 
 The three knobs that matter:
 
@@ -121,13 +166,15 @@ The three knobs that matter:
 |---|---|---|
 | `api_key` | `ANTHROPIC_AUTH_TOKEN` (fallback `DEEPSEEK_API_KEY`) | *(none — required for any model call)* |
 | `base_url` | `ANTHROPIC_BASE_URL` | `https://api.deepseek.com` |
-| `model` | `ANTHROPIC_MODEL` | `deepseek-v4-pro` |
-
-Get a key at <https://platform.deepseek.com/>. **gopi is a bring-your-own-key tool: an
-account is yours, the spend is yours, and nothing is proxied through us.**
+| `model` | `ANTHROPIC_MODEL` | `deepseek-v4-flash` (the code fallback; `deepseek-flash` is the name the README recommends) |
 
 `settings.example.json` in this repo is a **template with placeholder text**. It contains
 no real key. Copy it, then replace the placeholder.
+
+**`gopi config setup` reports whether the profile is run-ready.** With no usable key it
+still exits 0 (provisioning succeeded) but prints `provisioned, but NOT run-ready`,
+naming the settings file and the `"api_key"` field to fill; a documented placeholder value
+is refused before any request is sent.
 
 **Precedence: flag > environment variable > `settings.json` > built-in default.** All of
 it, for every knob, is in [`CONFIG.md`](CONFIG.md); `gopi --help-env` prints the same
@@ -180,19 +227,20 @@ on this machine.
 ## 4. Make it work
 
 ```bash
-gopi chat                    # interactive
-gopi chat --once -p "列出这个目录里最大的三个文件"    # one shot, no REPL
-gopi task submit "把 X 改成 Y"   # queue a unit of work instead of chatting
-gopi task list                # what is queued
+gopi config setup                    # idempotent provisioning; says run-ready or NOT run-ready
+gopi config show                     # the config IN FORCE, and which channel decided each value
+gopi chat                            # interactive REPL
+gopi chat --once -p "reply hello"    # one shot — the first model reply
 ```
 
 If `gopi chat` starts but every turn fails, the cause is almost always one of:
 
 | symptom | cause | fix |
 |---|---|---|
-| `401` / auth error on the first turn | key missing, wrong, or expired | `gopi config show | grep api_key` — it prints `<set: N chars>` or `(empty)`, never the key |
+| `401` / auth error on the first turn | key missing, wrong, or expired | `gopi config show | grep api_key` — it prints `<set: N chars>` or `<unset>`, never the key |
 | connection error / timeout | `base_url` wrong, or no route to api.deepseek.com | `curl -sS $ANTHROPIC_BASE_URL/models` by hand |
 | `model not found` | `model` names something your account does not have | leave `model` out and take the default |
+| `deepseek: ANTHROPIC_AUTH_TOKEN not set` | no key on any rung (env, `DEEPSEEK_API_KEY`, `settings.json` `api_key`) | §3 — set `"api_key"` in `~/.gopi/settings.json`, or export `ANTHROPIC_AUTH_TOKEN` |
 
 ---
 
@@ -277,7 +325,7 @@ Honesty is cheaper than a retraction later:
 - **One LLM provider family**: DeepSeek's Anthropic-compatible endpoint. gopi speaks the
   Anthropic wire protocol, so another compatible endpoint *may* work — but only DeepSeek has
   been run, and any other choice is untested.
-- **No hosted install path.** You build from source or you do not run it.
+- **No hosted install path.** You build from source or you get the release binary with `install.sh` (the prebuilt path in §0). There is no apt/brew/npm package and no hosted service.
 - **No test suite.** This export ships product code only: `make test` runs `go build ./...` and
   `go vet ./...`, and any `go test` command quoted in `PROJECT.md`, `CONFIG.md` or `COMMANDS.md`
   names a test that is **not in this repository** — it prints `no tests to run` and exits 0, which
