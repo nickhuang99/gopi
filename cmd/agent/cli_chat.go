@@ -453,7 +453,7 @@ Slash commands (type a line starting with '/'):
            on this machine every ` + fmt.Sprintf("%d", voiceChatWindowSeconds) + `s, APPENDING each transcript to the
            input line so you keep editing while you speak; Enter sends the whole
            line as ONE ordinary turn, Esc (or /voice stop) leaves the mode and
-           keeps the line. Bare /voice toggles, /voice status only reports.
+           keeps the line. Bare /voice toggles; /voice <engine> one-shot; status only.
   /screen  capture ONE turn's screen (the newest, or the turn N you name) into a
            FILE and make the NEXT turn's message carry its path and size — never
            the bytes. [N] [--out PATH]. Local, immediate; costs no model turn.

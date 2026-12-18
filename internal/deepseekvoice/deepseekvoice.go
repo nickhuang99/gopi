@@ -248,7 +248,7 @@ func Transcribe(ctx context.Context, opts Options) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("deepseek asr: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() { _ = resp.Body.Close() }() //stylegate:ignore close on the response body already fully read below; nothing to propagate
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
 		return nil, fmt.Errorf("deepseek asr: read response: %w", err)
@@ -306,7 +306,7 @@ func Speak(ctx context.Context, opts TTSOptions) (*Speech, error) {
 	if err != nil {
 		return nil, fmt.Errorf("deepseek tts: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() { _ = resp.Body.Close() }() //stylegate:ignore close on the response body already fully read below; nothing to propagate
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxTTSPayloadBytes))
 	if err != nil {
 		return nil, fmt.Errorf("deepseek tts: read response: %w", err)

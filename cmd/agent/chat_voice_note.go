@@ -242,7 +242,7 @@ const (
 	voiceNoteStatusOffBody       = "voice mode is OFF — `/%s` starts it."
 	voiceNoteDepsRefusalBody     = "`/%s` cannot start: %s. " + voiceNoteRefusalTail
 	voiceNoteDeviceRefusalBody   = "`/%s` cannot start: %v. " + voiceNoteRefusalTail
-	voiceNoteArgRefusalBody      = "`/%s` refused: unexpected argument %q — it takes %q, %q, or nothing (nothing toggles the mode)."
+	voiceNoteArgRefusalBody      = "`/%s` refused: unexpected argument %q — it takes %q, %q, an engine name (%s), or nothing (nothing toggles the mode)."
 	voiceNoteNoEditorRefusalBody = "`/%s` needs the interactive line editor: this run reads its lines from the caller (piped, one-shot or %s), so there is no input line for a transcript to be appended to. " + voiceNoteNoEditorTail
 	voiceNoteLiveFinishingBody   = "the utterance is already settling — the audio in hand is being sent; " +
 		"the sentence will appear on the line when the engine answers."
@@ -385,7 +385,7 @@ func voiceNoteDeviceRefusal(err error) string {
 // it names the argument and lists what the word DOES take.
 func voiceNoteArgRefusal(arg string) string {
 	return voiceNoteAuthored(voiceNotePrefixMode, fmt.Sprintf(voiceNoteArgRefusalBody,
-		chatVoiceCommandName, arg, chatVoiceStatusWord, chatVoiceStopWord))
+		chatVoiceCommandName, arg, chatVoiceStatusWord, chatVoiceStopWord, strings.Join(voiceEngineValues, ", ")))
 }
 
 // voiceNoteNoEditorRefusal renders the refusal for a carrier with no editing line
@@ -426,6 +426,11 @@ const (
 	voiceNoteSplitSilentBody = "this window was cut inside speech after %d extension(s) of %ds and produced NO text — a word split across two windows can come back as silence; a short pause between phrases gives the cut a gap to land in. Still listening."
 	voiceNoteWindowSplitBody = "window boundary cut inside speech after %d extension(s) of %ds — a word may be split across two windows; a short pause between phrases gives the cut a gap to land in."
 	voiceNoteFinishShortBody = "the capture's last window(s) did not finish within %v — part of what you said just before leaving was not transcribed."
+	// voiceNoteTeardownLateBody is the row a leaving mode writes when the capture
+	// loop's join did not come back inside its bound: the leaving note was already
+	// written (the operator's key is answered), and this says the microphone is
+	// still being released.
+	voiceNoteTeardownLateBody = "the microphone is still being released after %v — the modes for the next entry will wait for it (the leaving note above is already in force)."
 )
 
 // The composed rows (see the mode-voice block above for why the prefix lives in
@@ -445,6 +450,9 @@ const (
 	// chatVoiceFinishShortNote is the finish that ran out of budget with audio in
 	// hand.
 	chatVoiceFinishShortNote = voiceNotePrefixVoice + voiceNoteFinishShortBody
+	// chatVoiceTeardownLateNote is the row a leaving mode writes when the join on
+	// its capture loop ran out of budget (see voiceNoteTeardownLate).
+	chatVoiceTeardownLateNote = voiceNotePrefixVoice + voiceNoteTeardownLateBody
 )
 
 // voiceNoteTranscript renders the row for ONE transcript as it lands. The text is
@@ -475,6 +483,12 @@ func voiceNoteWindowSplit(extended, windowSec int) string {
 // budget it ran out of (voiceChatFinishWait).
 func voiceNoteFinishShort(wait time.Duration) string {
 	return voiceNoteShared(fmt.Sprintf(chatVoiceFinishShortNote, wait))
+}
+
+// voiceNoteTeardownLate renders the row a leaving mode writes when the capture
+// loop's join ran out of its bound (voiceChatFinishWait), naming the bound.
+func voiceNoteTeardownLate(wait time.Duration) string {
+	return voiceNoteShared(fmt.Sprintf(chatVoiceTeardownLateNote, wait))
 }
 
 // voiceNoteEngineRow renders a row whose text ANOTHER OWNER composed (the engine

@@ -487,7 +487,15 @@ func (r *voiceChatRecorderStaged) Round(opts *voiceOptions, seconds int) (string
 	if err := r.startReader(seconds); err != nil {
 		return "", err
 	}
-	win, ok := <-r.windows
+	// THE WAIT IS CANCELLABLE (task 01a28b33): the hand-off is only written when
+	// the window's bound elapses (6 s) or the device pauses, so a round that
+	// waited on it bare held the operator's Esc for the whole window bound plus
+	// the transcribe. StopRound closes `done` — the same release Close uses —
+	// and the round returns the stream-closed sentinel the loop exits quietly
+	// on. `done` is read under the entry lock so a re-entry's Reset cannot
+	// race this read (beginEntry holds entryOnce while it resets it).
+	done := r.roundRelease()
+	win, ok := r.awaitWindow(done)
 	if !ok {
 		// THE READER STOPPED: either the mode left (Close closed the stream under
 		// it) or the device failed. Which of the two is a FACT, not a guess —
@@ -499,6 +507,56 @@ func (r *voiceChatRecorderStaged) Round(opts *voiceOptions, seconds int) (string
 		return "", errVoiceStreamClosed
 	}
 	return r.transcribe(win)
+}
+
+// roundRelease hands back the channel a Round parks on, read under the entry
+// lock so the re-entry reset cannot race it.
+func (r *voiceChatRecorderStaged) roundRelease() chan struct{} {
+	r.entryOnce.Lock()
+	defer r.entryOnce.Unlock()
+	return r.done
+}
+
+// awaitWindow takes the reader's next window, or reports that the round was
+// RELEASED (StopRound/Close closed `done`) — a cancelled round, not a failure.
+//
+// THE RELEASE ARM IS THE FIX FOR THE BLOCKING ESC (task 01a28b33): the reader
+// hands a window over only at the bound (voiceChatWindowSeconds) or a device
+// pause, so this select is what makes a leave return at once instead of at the
+// window's end. A nil done (a recorder whose reader was never started by this
+// round) parks on the hand-off alone, which is the pre-existing behaviour.
+func (r *voiceChatRecorderStaged) awaitWindow(done chan struct{}) (voiceStagedWindow, bool) {
+	select {
+	case win, ok := <-r.windows:
+		return win, ok
+	case <-done:
+		return voiceStagedWindow{}, false
+	}
+}
+
+// StopRound satisfies the mode's optional voiceChatRoundCanceler seam: it
+// releases a Round parked on the reader's hand-off, at once.
+//
+// IT IS THE SAME RELEASE Close USES (close(done), once — stopOnce keeps a
+// second Close/StopRound from closing a closed channel), and it starts NO
+// teardown of its own: the loop's own defer finishes the capture
+// (finishCapture → Drain) and the mode's join then closes the recorder. The
+// reader is released the same way — readWindows' send select watches `done`.
+func (r *voiceChatRecorderStaged) StopRound() {
+	if r == nil {
+		return
+	}
+	r.entryOnce.Lock()
+	r.stopReaderLocked()
+	stream := r.stream
+	r.entryOnce.Unlock()
+	// THE WINDOW IN FLIGHT IS CUT SHORT TOO, or the reader would still take the
+	// rest of its bound to hand the window over and the finish's Drain would wait
+	// for it (task 01a28b33). abortCapture only shortens the wait — the audio is
+	// still handed over and Drain still transcribes it.
+	if stream != nil {
+		stream.abortCapture()
+	}
 }
 
 // transcribe runs ONE window through the engine and marks it covered. It
@@ -537,6 +595,12 @@ func (r *voiceChatRecorderStaged) transcribe(win voiceStagedWindow) (string, err
 // for. The first Round is the first moment the bound is known.
 func (r *voiceChatRecorderStaged) startReader(seconds int) error {
 	r.readerOnce.Do(func() {
+		// THE ENTRY LOCK GUARDS THE PUBLICATION OF THE READER'S CHANNELS: a
+		// caller that observes `windows`/`done` (roundRelease, StopRound, a
+		// regression case waiting for the loop to be inside its window) takes
+		// the same lock, so the reader's fields are visible to it without a
+		// data race under -race.
+		r.entryOnce.Lock()
 		r.bound = seconds
 		// THE SCHEDULE IS BUILT HERE, with the bound the first round asked for:
 		// it is the ONE reader of the stream from this moment on, and every window
@@ -547,6 +611,7 @@ func (r *voiceChatRecorderStaged) startReader(seconds int) error {
 		r.windows = make(chan voiceStagedWindow, voiceStagedLookaheadWindows)
 		r.done = make(chan struct{})
 		r.readerDone = make(chan struct{})
+		r.entryOnce.Unlock()
 		go r.readWindows()
 	})
 	if seconds != r.bound {
@@ -731,6 +796,13 @@ func (r *voiceChatRecorderStaged) retireCaptureLocked() (chan struct{}, *voiceSt
 	readerDone := r.stopReaderLocked()
 	stream := r.stream
 	r.stream = nil
+	// THE READER'S WINDOW IN FLIGHT IS CUT SHORT: it is parked inside
+	// stream.Next's bound select, which the stop channel does not reach, so the
+	// join below would wait out the rest of the bound (task 01a28b33). abortCapture
+	// returns that Next at once with the audio in hand.
+	if stream != nil {
+		stream.abortCapture()
+	}
 	return readerDone, stream
 }
 

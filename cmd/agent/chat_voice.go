@@ -44,6 +44,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nickhuang99/gopi/internal/config"
@@ -148,13 +149,18 @@ const chatVoiceSilenceMarker = "/sil"
 //
 // The window length is interpolated from the constant the loop enforces, so the
 // help can never promise a bound the recorder does not keep.
-var voiceChatUsage = `Usage: /voice [status | stop]
+var voiceChatUsage = `Usage: /voice [status | stop | ` + strings.Join(voiceEngineValues, " | ") + `]
 
 /voice            turn voice mode ON if it is off, OFF if it is on. With it on,
                   this machine records the microphone and transcribes it in
                   ` + fmt.Sprintf("%d", voiceChatWindowSeconds) + `s windows with the console's engine (` + config.AudioEngineDefault + `
                   by DEFAULT; the first row it prints says where the audio goes);
                   every transcript is APPENDED at the caret, so you keep editing.
+/voice <engine>   like bare /voice, but for THIS entry only, with the named
+                  engine: ` + strings.Join(voiceEngineValues, ", ") + `.
+                  The persistent configuration is not changed; the next bare
+                  /voice goes back to the configured engine. An unknown engine
+                  is refused, naming the accepted values.
 /voice status     report the mode without changing it.
 /voice stop       leave voice mode (the same exit as Esc).
 
@@ -311,8 +317,18 @@ type chatVoiceState struct {
 	// loopDone closes when the capture loop of the CURRENT entry has returned, so
 	// the teardown can wait for it to finish the capture before the stream is
 	// released under it (the wait is skipped when the loop is the caller — see
-	// shutdown).
+	// teardown).
 	loopDone chan struct{}
+	// teardownLate counts the exits whose join on loopDone ran out of its bound
+	// (voiceChatFinishWait) — the teardown's own account of a capture that did not
+	// come back, read by the leaving path to say so (Rule 15: a join given up on
+	// is reported, never dropped quietly).
+	teardownLate int
+	// pendingTeardown is the done channel of the join an earlier leave left in
+	// the background, so a later shutdown (the session's END, the next entry)
+	// joins it rather than exiting under a parked goroutine. Nil when no leave
+	// has left one behind.
+	pendingTeardown chan struct{}
 	// gate is the key gate this mode installed, kept so the exit can UNINSTALL
 	// exactly what it installed rather than clearing whatever is there.
 	gate *voiceChatGate
@@ -432,6 +448,11 @@ type voiceChatMode struct {
 	// and the production path is the one the REPL builds.
 	resolveOpts func() (*voiceOptions, error)
 	depsMissing func(*voiceOptions) string
+	// pendingEngine is the ONE-SHOT engine a `/voice <engine>` line asked for:
+	// it is applied to the NEXT entry's resolved options and cleared as enter()
+	// reads it, so it lasts for that entry only and never touches the persistent
+	// configuration (env, settings file). Empty means "the configured engine".
+	pendingEngine string
 }
 
 // voiceOpts resolves the engine settings, through the seam when one is installed
@@ -538,6 +559,27 @@ func voiceRoundGateOf(rec voiceChatRecorder) <-chan struct{} {
 		return nil
 	}
 	return g.RoundGate()
+}
+
+// voiceChatRoundCanceler is the OPTIONAL half of the recorder seam that lets the
+// MODE tell a recorder to abandon the round it is inside rather than wait for it.
+//
+// WHY IT EXISTS (task 01a28b33): the segmented recorder's Round parks on the
+// reader's hand-off until the window bound elapses (voiceChatWindowSeconds, 6 s),
+// and after that the engine runs — so a mode that left by waiting for the round
+// to return held the operator's Esc for the window's whole bound plus the
+// transcribe. The stop is a cancellation, not a new path: the recorder already
+// releases its reader on Close (the reader closes the hand-off), and StopRound
+// does the same on the mode's say-so — the round returns errVoiceStreamClosed,
+// the sentinel the loop exits quietly on.
+//
+// It is optional for the same reason voiceChatFinisher is: a recorder whose Round
+// returns on its own (the one-window-per-process recorder) has nothing to
+// cancel, and the loop's own stop channel exits it at its next select anyway.
+type voiceChatRoundCanceler interface {
+	// StopRound makes a Round that is waiting for audio return promptly with
+	// errVoiceStreamClosed, and keeps later Rounds from starting new work.
+	StopRound()
 }
 
 // voiceChatFinisher is the OPTIONAL half of the recorder seam that exists to make
@@ -717,6 +759,22 @@ func newChatVoiceMode(sess voiceChatSession, rec voiceChatRecorder) *voiceChatMo
 	return &voiceChatMode{sess: sess, recorder: rec}
 }
 
+// voiceChatOneShotEngine reports whether arg names a voice engine `/voice` can
+// enter with, returning the canonical engine name. It accepts the same names the
+// CLI's `--engine` accepts (voiceEngineValues, plus the pre-rename vendor aliases
+// translated through audioEngineName), so the REPL and the subcommand cannot
+// disagree about the vocabulary.
+func voiceChatOneShotEngine(arg string) (string, bool) {
+	name := strings.TrimSpace(arg)
+	if name == "" {
+		return "", false
+	}
+	if err := voiceValidateEngine(name); err != nil {
+		return "", false
+	}
+	return audioEngineName(name), true
+}
+
 // handleLine answers ONE `/voice` line: the mutation, its refusal, and the
 // visible note row every branch owes.
 //
@@ -740,9 +798,18 @@ func (m *voiceChatMode) handleLine(input voiceChatSession, msg string) {
 		m.leave(chatVoiceLeftByWord)
 		return
 	case arg != "":
-		// An argument that is neither a word this command accepts nor whitespace
-		// is refused BY NAME, listing what it does accept — never silently read
-		// as the toggle (Rule 15).
+		// `/voice <engine>` is the ONE-SHOT engine selector: it names an engine
+		// for THIS entry only (see pendingEngine) and is refused by name — listing
+		// the accepted values — when it names none, never silently read as the
+		// toggle (Rule 15).
+		if engine, ok := voiceChatOneShotEngine(arg); ok {
+			if m.active() {
+				m.leave(chatVoiceLeftByToggle)
+			}
+			m.pendingEngine = engine
+			m.enter()
+			return
+		}
 		m.notice("%s\n", voiceNoteArgRefusal(arg))
 		return
 	}
@@ -840,6 +907,10 @@ func chatVoiceLeftTail(reason string, silenceSeconds ...int) string {
 // would be the half-open state Rule 15 forbids — a status row claiming a
 // microphone nobody is reading.
 func (m *voiceChatMode) enter() {
+	// A pending one-shot engine belongs to THIS entry and is consumed even when
+	// the entry is refused, so it can never leak into a later bare `/voice`.
+	pendingEngine := m.pendingEngine
+	m.pendingEngine = ""
 	if m.sess.VoiceEditor() == nil {
 		m.notice("%s\n", voiceNoteNoEditorRefusal())
 		return
@@ -848,6 +919,14 @@ func (m *voiceChatMode) enter() {
 	if err != nil {
 		m.notice("%s\n", voiceNoteDepsRefusal(err.Error()))
 		return
+	}
+	// ONE-SHOT ENGINE: a `/voice <engine>` line stored the name in pendingEngine;
+	// apply it to a copy of the resolved options so the override lasts for this
+	// entry only and the persistent configuration is never touched.
+	if pendingEngine != "" {
+		overridden := *opts
+		overridden.engine = pendingEngine
+		opts = &overridden
 	}
 	if missing := m.voiceDepsMissing(opts); missing != "" {
 		m.notice("%s\n", voiceNoteDepsRefusal(missing))
@@ -1025,33 +1104,70 @@ func (m *voiceChatMode) leave(reason string, silenceSeconds ...int) {
 	if m == nil {
 		return
 	}
-	if !m.shutdown() {
+	// THE ESC TEARDOWN IS ASYNCHRONOUS (task 01a28b33): the operator's key must
+	// paint a row and flip the status row at ONCE, and the join that used to sit
+	// in front of them (loopDone → the 6 s window, the engine call and the 8 s
+	// drain) must not hold the key's answer back. teardown returns whether the
+	// mode WAS on and what the join's outcome is; only the second half is left
+	// for the operator to wait on, and it is REPORTED if it does not land.
+	wasOn, teardown := m.teardown()
+	if !wasOn {
 		m.notice("%s\n", voiceNoteStatusOff())
 		return
 	}
+	// THE LEAVING NOTE FIRST, the state OFF with it: these are the two facts the
+	// operator's Esc produces, and they are written before anything waits.
 	m.notice("%s\n", voiceNoteLeft(reason, chatVoiceLeftTail(reason, silenceSeconds...)))
+	m.publishStatus()
+	if teardown == nil {
+		return
+	}
+	// THE JOIN IS NOT DROPPED (Rule 15): a teardown that outlives the note is
+	// either joined before anything that shares the capture starts (the next
+	// entry, the session's own END, a test's closing sweep) or reported when it
+	// does not come back inside its own bound.
+	go m.settleTeardown(teardown)
 }
 
-// shutdown stops the mode: it tells the capture loop to leave, restores the key
-// seam and clears the state. It reports whether it was ON, so the announcing half
-// (leave) can say "already off" rather than pretend it did something.
+// voiceTeardown is the pending work of ONE exit: the join on the loop's own
+// done channel and the release that follows it. It is what teardown hands back
+// so leave can announce BEFORE waiting on it (see leave).
+type voiceTeardown struct {
+	// done closes when the capture loop has returned AND the recorder has been
+	// released: the join and the release are ONE unit, so a caller that waits on
+	// it learns the capture is genuinely down.
+	done chan struct{}
+	// late is set when the join ran out of its bound, and lateRow is the row
+	// settleTeardown announces for it — the operator learns the microphone is
+	// still being released.
+	late    atomic.Bool
+	lateRow string
+}
+
+// teardown stops the mode: it flips the state OFF, restores the key seam and
+// releases the capture loop — without waiting for the loop to return.
 //
-// IT IS THE SILENT HALF ON PURPOSE, and the split exists for the session's END.
-// The REPL exits through several paths (/quit, /exit, Ctrl+D, a read error, a
-// signal), and every one of them must TAKE THE MICROPHONE DOWN — a capture loop
-// left parked past the console it types into is the half-open mode Rule 15
-// forbids, and the gate it installed must not outlive the session either. None of
-// those paths may write a row at that moment (the exit path erases the screen and
-// hands it back), so teardown and announcement are two calls: the exit defers
-// shutdown, the operator's own exits use leave.
-func (m *voiceChatMode) shutdown() bool {
+// It reports (wasOn bool, pending *voiceTeardown): wasOn is false for a mode that
+// was already off (leave then says so), and pending is nil when nothing is left
+// to wait for (the loop is the caller, or no loop was ever launched).
+//
+// WHAT MOVED, AND WHY (task 01a28b33). The join used to be done HERE, inside the
+// call the operator's Esc makes: `select { case <-loopDone: case
+// <-time.After(voiceChatFinishWait) }` waited for a loop that is almost always
+// inside the 6 s window bound, an engine call, or the 8 s drain that finishes
+// the capture — measured 6-15 s on the segmented engine before the leaving note
+// reached the screen, which the operator read as "Esc does nothing". The wait is
+// now the caller's to take (leave announces first and joins in the background;
+// shutdown joins in place), and the loop is CANCELLED rather than left to finish
+// its window: the recorder is told to abandon a round in flight (stopRound).
+func (m *voiceChatMode) teardown() (bool, *voiceTeardown) {
 	if m == nil {
-		return false
+		return false, nil
 	}
 	m.state.mu.Lock()
 	if !m.state.on {
 		m.state.mu.Unlock()
-		return false
+		return false, nil
 	}
 	m.state.on = false
 	m.state.device = ""
@@ -1077,6 +1193,13 @@ func (m *voiceChatMode) shutdown() bool {
 	m.state.stop = nil
 	m.state.gate = nil
 	m.state.loopDone = nil
+	// THE IDENTITY IS READ UNDER THE SAME LOCK the loop stores it with
+	// (markLoopGoroutine), and it is read BEFORE the unlock because the value is
+	// per-call: a loop that exits in the meantime clears it, and "the caller is the
+	// loop" must be answered by who called, not by what the field says later.
+	// Reading the field bare here raced that write — measured 2026-10-27 (task
+	// 01a1756e), `go test ./cmd/agent -race`.
+	loopIsCaller := m.state.inLoop == lineedit.CurrentGoroutineID()
 	m.state.mu.Unlock()
 	// THE LOOP FINISHES THE CAPTURE BEFORE THE STREAM IS RELEASED, and the ORDER is
 	// the fix, not a detail: the loop is the only consumer of the reader's
@@ -1086,34 +1209,25 @@ func (m *voiceChatMode) shutdown() bool {
 	// discarded exactly the windows in hand, which is where the tail of a long
 	// recording went (task 01a11b81).
 	close(stop)
+	// A ROUND IN FLIGHT IS CANCELLED, not waited out: the segmented recorder's
+	// Round parks on a window that is only handed over when the 6 s bound elapses
+	// (or the device pauses), so a loop left to finish it holds the teardown for
+	// the window's whole bound plus the engine call. The stop is the same
+	// sentinel the recorder's own teardown reports (errVoiceStreamClosed), which
+	// the loop exits quietly on.
+	m.stopRound()
 	// THE WAIT IS SKIPPED WHEN THE LOOP IS THE CALLER. A failed round leaves the
 	// mode from INSIDE the loop (loop → fail → leave → shutdown), and waiting there
 	// for the loop to return would be waiting on itself — a deadlock, not a
 	// safeguard. The loop's own exit path finishes the capture through its defer
 	// (finishCapture) and closes loopDone on the way out, so nothing is skipped:
 	// only the WAIT is conditional on who is asking.
-	// THE IDENTITY IS READ UNDER THE SAME LOCK the loop stores it with
-	// (markLoopGoroutine). Reading the field bare here raced that write —
-	// measured 2026-10-27 (task 01a1756e), `go test ./cmd/agent -race`:
-	// Write by voiceChatMode.markLoopGoroutine (chat_voice.go:1156) vs Previous
-	// read by voiceChatMode.shutdown (this line). The lock is already released
-	// above (it guarded the state snapshot), so a one-line critical section is
-	// the whole fix.
-	loopIsCaller := false
-	{
-		m.state.mu.Lock()
-		loopIsCaller = m.state.inLoop == lineedit.CurrentGoroutineID()
-		m.state.mu.Unlock()
-	}
-	if loopDone != nil && !loopIsCaller {
-		select {
-		case <-loopDone:
-		case <-time.After(voiceChatFinishWait):
-		}
-	}
-	if m.recorder != nil {
-		m.recorder.Close()
-	}
+	//
+	// THE KEY SEAM IS RESTORED AT ONCE, before any join: a mode whose `on` is
+	// false must not keep consuming the operator's keys while its capture winds
+	// down (the gate's own active() check refuses them too, so this is the
+	// bookkeeping half — the seat is back with its previous owner the moment the
+	// mode is off).
 	if ed := m.sess.VoiceEditor(); ed != nil && gate != nil {
 		// The chain is RESTORED, not cleared: whatever owner was at the seam
 		// before this mode entered is put back (nil when there was none, which is
@@ -1126,7 +1240,105 @@ func (m *voiceChatMode) shutdown() bool {
 	// (publishStatus writes no row of its own — it flags and wakes, see
 	// chatInput.PublishStatus).
 	m.publishStatus()
-	return true
+	if loopDone == nil || loopIsCaller {
+		// NOTHING TO JOIN: no loop was launched, or the loop itself is leaving
+		// (its own defer finishes the capture). The release is done here either
+		// way, which is the pre-existing order for a loop-driven exit (the loop
+		// runs finishCapture AFTER leave returns).
+		m.releaseRecorder()
+		return true, nil
+	}
+	t := &voiceTeardown{done: make(chan struct{}), lateRow: voiceNoteTeardownLate(voiceChatFinishWait)}
+	// THE PENDING TEARDOWN IS RECORDED so a LATER shutdown (the session's END,
+	// the next entry, a test's closing sweep) JOINS a join this call left in the
+	// background: an exit whose settleTeardown goroutine is still parked would
+	// otherwise outlive the mode it belongs to (Rule 15: a join is never dropped).
+	m.state.mu.Lock()
+	m.state.pendingTeardown = t.done
+	m.state.mu.Unlock()
+	go func() {
+		defer close(t.done)
+		select {
+		case <-loopDone:
+		case <-time.After(voiceChatFinishWait):
+			// THE JOIN RAN OUT OF ITS BOUND: the loop has not returned inside
+			// voiceChatFinishWait. It is REPORTED (settleTeardown prints lateRow)
+			// and the capture is released anyway, so the microphone is not held
+			// by a loop that never came back.
+			t.late.Store(true)
+			m.recordTeardownLate()
+		}
+		m.releaseRecorder()
+	}()
+	return true, t
+}
+
+// stopRound asks the recorder to abandon a round that is in flight, through the
+// optional voiceChatRoundCanceler seam. A recorder without one (a scripted double,
+// the one-window-per-process recorder) is unaffected — its Round returns on its
+// own — and the loop still exits on stop at its next select.
+func (m *voiceChatMode) stopRound() {
+	if c, ok := m.recorder.(voiceChatRoundCanceler); ok {
+		c.StopRound()
+	}
+}
+
+// releaseRecorder releases whatever the recorder holds for the mode's whole
+// life. It is the ONE call, made by the teardown's join half (and by teardown
+// directly when there is no loop to join), so the release happens once per exit.
+func (m *voiceChatMode) releaseRecorder() {
+	if m.recorder != nil {
+		m.recorder.Close()
+	}
+}
+
+// recordTeardownLate counts a join that ran out of its bound, so a case (and a
+// report) can tell "the teardown came back" from "the teardown had to be given
+// up on".
+func (m *voiceChatMode) recordTeardownLate() {
+	m.state.mu.Lock()
+	m.state.teardownLate++
+	m.state.mu.Unlock()
+}
+
+// teardownLateRun reports how many joins of this mode ran out of their bound.
+func (m *voiceChatMode) teardownLateRun() int {
+	m.state.mu.Lock()
+	defer m.state.mu.Unlock()
+	return m.state.teardownLate
+}
+
+// settleTeardown waits for ONE exit's join in the background and reports it if it
+// does not come back inside its bound. The wait itself is never silent: a row
+// that lands after the leaving note says the capture is still being released.
+func (m *voiceChatMode) settleTeardown(t *voiceTeardown) {
+	<-t.done
+	if t.late.Load() {
+		m.notice("%s\n", t.lateRow)
+	}
+}
+
+// shutdown stops the mode and WAITS for the capture loop to return before it
+// releases the recorder — the exit path's own join (the REPL's END, a test's
+// closing sweep), where nobody is waiting on a key.
+//
+// It reports whether the mode was ON, so a caller can tell "the mode was on and
+// is now down" from "it was already off".
+func (m *voiceChatMode) shutdown() bool {
+	wasOn, t := m.teardown()
+	if t != nil {
+		<-t.done
+	}
+	// A JOIN AN EARLIER leave LEFT IN THE BACKGROUND IS JOINED HERE TOO: the
+	// session's END must not exit while a settleTeardown goroutine is still
+	// parked on the loop it was told to wait for (see the pendingTeardown field).
+	m.state.mu.Lock()
+	pending := m.state.pendingTeardown
+	m.state.mu.Unlock()
+	if t == nil && pending != nil {
+		<-pending
+	}
+	return wasOn
 }
 
 // livePhase reports the mode's current phase — the read-out the status row asks

@@ -2,10 +2,10 @@
 """Google web search — 0-token websearch plugin script (W5, U1 python 迁移).
 
 走 search-bot VPS 跳板（GFW 本地直连 google.com 不通），三层来源：
-  1) 浏览器-SERP（CDP 主路径）：ssh searchbot → 有头 Chrome CDP 网关 (:9232)
+  1) 浏览器-SERP（CDP 主路径）：ssh searchbox → 有头 Chrome CDP 网关 (:9232)
      GET /search?q=…&n=… ，网关自己判定挑战页并返回结构化 JSON。
-  2) curl SERP    ：ssh searchbot 'curl https://www.google.com/search …'（udm=14 纯网页）。
-  3) News RSS 兜底：ssh searchbot curl news.google.com/rss/search（免 JS 的真实结果）。
+  2) curl SERP    ：ssh searchbox 'curl https://www.google.com/search …'（udm=14 纯网页）。
+  3) News RSS 兜底：ssh searchbox curl news.google.com/rss/search（免 JS 的真实结果）。
 
 访问路径（2026-08 实证，重要！）：
   - search-bot（DigitalOcean 机房）对 google.com/search 返回 enablejs 空壳（curl，
@@ -66,7 +66,7 @@ import xml.etree.ElementTree as ET
 # ---------------------------------------------------------------------------
 # Constants — single source of truth, no magic numbers inline (Rule 1)
 # ---------------------------------------------------------------------------
-SSH_HOST = os.environ.get("SSH_HOST", "searchbot")
+SSH_HOST = os.environ.get("SSH_HOST", "searchbox")
 SSH_OPTS = ["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", "-T"]  # 快速失败 + 非交互
 SSH_TIMEOUT_SEC = 30     # 整个 ssh 往返总超时（curl SERP/RSS，最坏 ~10s + 握手 2-6s）
 CDP_SSH_TIMEOUT_SEC = 40 # CDP 网关往返超时（页面加载 ~3.5s + 轮询 ~15s + 握手 2-6s）

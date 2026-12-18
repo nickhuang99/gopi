@@ -248,3 +248,9 @@ devdoc/DOC-INDEX.tsv
 
 # local-first test sandbox (never committed — a ledger is runtime state, not source)
 /.sandbox/
+
+# --- public-export managed: local websearch implementations ---
+# Your own websearch implementations live here (never committed); the
+# public placeholder scripts resolve plugins/websearch/local/<name>.py.
+/plugins/websearch/local/
+# --- end public-export managed ---

@@ -181,7 +181,7 @@ const (
 	bareScanComplete
 )
 
-// The BARE REPLY BUNDLE — the shape measured on searchbot (a pty relay that
+// The BARE REPLY BUNDLE — the shape measured on searchbox (a pty relay that
 // strips BOTH the `ESC ]` / `ESC P` introducers and the string terminators),
 // written here as one string so the test and the parser cannot disagree:
 //

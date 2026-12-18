@@ -24,7 +24,7 @@ queries.
 
 Wikipedia is GFW-blocked from mainland China, so like github/google the fetch
 goes through the search-bot VPS jump host when the direct route fails: try
-direct first (works abroad, fastest), fall back to `ssh searchbot curl` (works
+direct first (works abroad, fastest), fall back to `ssh searchbox curl` (works
 behind the GFW). All filtering/truncation happens inside this script so the
 agent only pays tokens for the distilled result.
 
@@ -83,9 +83,9 @@ SNIPPET_CHARS = 200        # snippet truncation length (contract limit)
 DIRECT_TIMEOUT_SEC = 5          # direct API timeout; exceeded -> fall back to ssh
 # The jump host is CONFIGURATION, never a constant: every other leg
 # (bing/github/google/web_fetch) reads it from SSH_HOST, so a host with no
-# `searchbot` ssh alias can point all five at its own jump box. Hardcoding it
+# `searchbox` ssh alias can point all five at its own jump box. Hardcoding it
 # here left this leg with no configuration surface at all.
-SSH_HOST = os.environ.get("SSH_HOST", "searchbot")
+SSH_HOST = os.environ.get("SSH_HOST", "searchbox")
 SSH_OPTS = ["-o", "ConnectTimeout=8", "-o", "BatchMode=yes", "-T"]  # fast-fail + non-interactive
 SSH_TIMEOUT_SEC = 40       # whole ssh round-trip cap (curl --max-time + handshake)
 REMOTE_CURL_MAX_TIME = 20  # remote curl --max-time per fetch
@@ -206,7 +206,7 @@ def fetch_via_ssh(url):
     The exit code is the whole diagnosis: `%{http_code}` reports the single
     literal `000` for a certificate refusal (rc=60), a DNS failure (rc=6), a
     refused connection (rc=7) AND a timeout (rc=28), so a caller reading only the
-    http code raised `wikipedia API HTTP 0 via searchbot` for all four — one
+    http code raised `wikipedia API HTTP 0 via searchbox` for all four — one
     sentence, no cause, and a reader with no lever at all.
     """
     b64 = base64.b64encode(url.encode()).decode()
@@ -224,7 +224,7 @@ def fetch_via_ssh(url):
     marker = "@@HTTP:"
     idx = out.find(marker)
     if idx < 0:
-        raise RuntimeError("ssh searchbot: no @@HTTP marker in output")
+        raise RuntimeError("ssh searchbox: no @@HTTP marker in output")
     line, _, rest = out[idx:].partition("\n")
     meta = line[len(marker):]
     body = rest
@@ -233,7 +233,7 @@ def fetch_via_ssh(url):
         # the only thing that tells one transport failure from another, so its
         # absence is REPORTED instead of guessed at (Rule 15).
         raise RuntimeError(
-            f"ssh searchbot: unexpected marker {line.strip()!r} "
+            f"ssh searchbox: unexpected marker {line.strip()!r} "
             f"(no RC: from the remote script — cannot tell what curl hit)")
     code, _, rc = meta.rpartition(" RC:")
     code, rc = code.strip(), rc.strip()
@@ -242,10 +242,10 @@ def fetch_via_ssh(url):
         # SHARED mapping's (Rule 14) and carries curl's own sentence with it.
         status, msg = curl_rc.classify(rc, curl_rc.stderr_excerpt(proc.stderr))
         raise RuntimeError(
-            f"wikipedia API via searchbot (http {code}): "
+            f"wikipedia API via searchbox (http {code}): "
             f"{curl_rc.status_phrase(status, msg)}")
     if code != str(HTTP_STATUS_OK):
-        raise RuntimeError(f"wikipedia API HTTP {code} via searchbot")
+        raise RuntimeError(f"wikipedia API HTTP {code} via searchbox")
     return body
 
 
@@ -305,10 +305,10 @@ def fetch_best(query, count, lang):
             urllib.error.HTTPError, OSError, json.JSONDecodeError) as e:
         last_err = e
     try:
-        return (*parse_results(fetch_via_ssh(url), lang), "searchbot")
+        return (*parse_results(fetch_via_ssh(url), lang), "searchbox")
     except (subprocess.TimeoutExpired, RuntimeError, OSError,
             json.JSONDecodeError) as e:
-        raise RuntimeError(f"direct ({last_err!r}) and searchbot ({e!r}) both failed")
+        raise RuntimeError(f"direct ({last_err!r}) and searchbox ({e!r}) both failed")
 
 
 def main():

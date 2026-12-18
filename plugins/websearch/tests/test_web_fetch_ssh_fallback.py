@@ -2,7 +2,7 @@
 """Regression guard for web_fetch.py's ssh->direct DEGRADATION and the two gates
 it must not dismantle.
 
-The defect it pins, measured 2026-11-30: on a machine with no `searchbot` ssh
+The defect it pins, measured 2026-11-30: on a machine with no `searchbox` ssh
 alias (or with SSH_HOST pointing at an unreachable jump box), EVERY page that is
 not in the 4-host CN whitelist returned
 
@@ -202,7 +202,7 @@ class TestTheOlderGateIsNotLoosened(unittest.TestCase):
 
 class TestWikiReadsTheSameKnob(unittest.TestCase):
     """The jump host is CONFIGURATION for every leg. wiki_search.py hardcoded
-    `searchbot`, so a machine that pointed the other four legs at its own jump
+    `searchbox`, so a machine that pointed the other four legs at its own jump
     box left this one aiming at a host that does not exist there."""
 
     def test_ssh_host_comes_from_the_environment(self):

@@ -15,7 +15,7 @@ were already repaired out of:
     `forced_status`/`forced_msg` that `fetch_en` had ALREADY computed, so even
     a repaired `fetch_en` could not reach the payload;
   * wiki read the code out of `@@HTTP:` and raised
-    `wikipedia API HTTP 0 via searchbot` for every one of those four causes.
+    `wikipedia API HTTP 0 via searchbox` for every one of those four causes.
 
 So two URLs with two different remedies produced one and the same sentence, and
 neither sentence named the cause. Measured identical-input evidence:

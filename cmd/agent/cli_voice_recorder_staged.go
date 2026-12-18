@@ -117,6 +117,16 @@ type voiceStagedStream struct {
 	// nothing per chunk: one channel, read once per wait, closed once.
 	done chan struct{}
 
+	// abort is closed by abortCapture (the recorder's StopRound): it makes a
+	// Next parked inside its window bound RETURN AT ONCE with the audio in hand
+	// (or errVoiceStreamClosed when there is none), so a stopped round does not
+	// hold the reader — or the finish's Drain behind it — for the rest of the
+	// window bound (task 01a28b33). It is built lazily (abortCh) so a stream
+	// literal in a test fixture needs no field set; a nil channel in a select is
+	// never ready, which is the correct reading of "this stream has no abort".
+	abort     chan struct{}
+	abortOnce sync.Once
+
 	// mu guards closed.
 	mu sync.Mutex
 	// closed is set by Close BEFORE the source is released, so Next can tell
@@ -312,8 +322,52 @@ func (s *voiceStagedStream) Next(seconds int) ([]byte, voiceWindowSpan, error) {
 			return audio, done, nil
 		case <-openDeadline:
 			return nil, span, s.noFirstSample()
+		case <-s.abortCh():
+			// THE CAPTURE WAS STOPPED (the mode left and the recorder's
+			// StopRound said so): the window ends NOW with whatever audio is in
+			// hand, rather than at its bound — which is what makes a stopped
+			// round return at once instead of holding the teardown for the whole
+			// window (task 01a28b33).
+			//
+			// AUDIO IN HAND IS HANDED OVER (Drain still transcribes it); an empty
+			// hand is the stream-closed sentinel, not the silent-source refusal:
+			// the capture did not go silent, the MODE LEFT, and reporting a device
+			// problem for an operator's Esc would be the wrong verdict (Rule 15).
+			if audio, sp, err := s.flush(pcm, span); err == nil {
+				return audio, sp, nil
+			}
+			return nil, span, errVoiceStreamClosed
 		}
 	}
+}
+
+// abortCh is the stream's stop channel for a window in flight, built on first
+// ask and read under mu so abortCapture and Next cannot race its creation.
+func (s *voiceStagedStream) abortCh() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.abort == nil {
+		s.abort = make(chan struct{})
+	}
+	return s.abort
+}
+
+// abortCapture stops the window in flight at once (close of the abort channel,
+// once). It does NOT close the stream or the source: the finish (Drain) still
+// transcribes the audio already in hand — it is a stop of the WAIT, not a
+// discard of the capture.
+func (s *voiceStagedStream) abortCapture() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	ch := s.abort
+	if ch == nil {
+		ch = make(chan struct{})
+		s.abort = ch
+	}
+	s.mu.Unlock()
+	s.abortOnce.Do(func() { close(ch) })
 }
 
 // finish closes a window at the cut the plan found: this round gets the audio up

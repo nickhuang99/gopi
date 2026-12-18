@@ -3,7 +3,7 @@ package tools
 // websearch_freeserp.go — FreeSerp (https://freeserp.ai) as a web_search LEG,
 // implemented in Go (net/http).
 //
-// WHY THIS LEG EXISTS (measured 2026-12-11, searchbot-free direct egress on this
+// WHY THIS LEG EXISTS (measured 2026-12-11, searchbox-free direct egress on this
 // host): the general web legs gopi already had were, on this machine, either
 // walled or metered —
 //

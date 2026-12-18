@@ -190,13 +190,17 @@ func voiceDeepseekUploadable(path string) (string, func(), error) {
 		return "", nil, fmt.Errorf("deepseek voice: stage transcoded audio: %w", err)
 	}
 	out := f.Name()
-	_ = f.Close()
+	if cerr := f.Close(); cerr != nil {
+		return "", nil, fmt.Errorf("deepseek voice: close staged transcode %s: %w", out, cerr)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), voiceDeepseekStopTimeoutSec*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "-v", "error", "-y", "-i", path,
 		"-ar", fmt.Sprintf("%d", voiceDeepseekTranscodeRateHz), "-ac", "1", "-c:a", "pcm_s16le", out)
 	if outBytes, cerr := cmd.CombinedOutput(); cerr != nil {
-		_ = os.Remove(out)
+		if rmErr := os.Remove(out); rmErr != nil && !os.IsNotExist(rmErr) {
+			fmt.Fprintf(os.Stderr, "[voice] could not remove the staged transcode %s: %v\n", out, rmErr)
+		}
 		return "", nil, fmt.Errorf("deepseek voice: transcode %s with %s: %w: %s",
 			filepath.Base(path), voiceDeepseekFFmpegBin, cerr, strings.TrimSpace(string(outBytes)))
 	}
