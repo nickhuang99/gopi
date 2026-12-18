@@ -535,8 +535,9 @@ money split    29.3% / 23.4% / 47.3%
 
 ### 自带 key
 
-gopi **不附带任何凭据**。它围绕 **DeepSeek** 构建；`settings.example.json` 里的模型名是占位符，
-换成你自己从 <https://platform.deepseek.com/> 拿的 key。
+gopi **不附带任何凭据**。它围绕 **DeepSeek** 构建；key 是你自己的，去
+<https://platform.deepseek.com/> 拿。（源码 clone 里的 `settings.example.json` 带的是占位符
+`PUT-YOUR-OWN-DEEPSEEK-KEY-HERE`，要替换掉它 —— 它从来不是真 key。）
 
 ```bash
 gopi config setup                 # 从模板生成 ~/.gopi/settings.json（幂等）
@@ -559,6 +560,10 @@ export ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'
 起个名字，立刻复制——完整 key 只显示一次；丢了就删掉重建。账户还要有余额调用才会成功（充值也在平台上）。
 按钮文案可能变化，以网站实际显示为准。**gopi 是自带 key 的工具：账号是你的，花费是你的，
 我们这边不做任何代理。**
+
+没有 key 时 gopi 照样能启动，所有不调用模型的命令照样能用 —— 它会告诉你缺哪个 key，
+而不是静默失败（`gopi config setup` 会标出这个 profile *还没 run-ready* 并点出要填的文件和字段；
+`gopi chat` 退出 1 并报 `deepseek: ANTHROPIC_AUTH_TOKEN not set`）。
 
 **模型指向谁。** 下面三行是这里有真实依据的供应商；其余你读到的，要么是兼容协议的
 再包装（表格最后一行），要么 gopi 根本没有证据。
