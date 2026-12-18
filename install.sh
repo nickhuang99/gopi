@@ -190,6 +190,15 @@ say ""
 say "installed: $target"
 "$target" --version >&2 || true
 
+say ""
+say "=== next steps ==="
+say "  $target config setup      # 1. create ~/.gopi/settings.json (a template) + the ledger"
+say "  \$EDITOR ~/.gopi/settings.json  # 2. put your DeepSeek API key in \"api_key\" (get one at https://platform.deepseek.com/ -> API keys)"
+say "  $target chat              # 3. talk"
+say "  (or export ANTHROPIC_AUTH_TOKEN='sk-...' instead of editing the file)"
+say "  no settings.example.json is shipped here: the prebuilt install has no repository files;"
+say "  the file 'config setup' writes is the template to edit. Details: INSTALL.md §3."
+
 # --- 7. Tell the truth about PATH -----------------------------------------
 case ":${PATH}:" in
     *":${bindir}:"*) ;;
