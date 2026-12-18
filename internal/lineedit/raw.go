@@ -300,6 +300,16 @@ type Terminal struct {
 	// counter exists for (task 01a25195-f595). Guarded by probeMu, read by
 	// EvacuatedAnswers.
 	evacuatedAnswers int
+
+	// answerCarry holds the tail of a READ that is a proper prefix of a
+	// terminal answer this run's startup queries asked for (see
+	// probeScanAnswer). A remote pty can split one reply across two reads; this
+	// buffer joins them instead of handing half an OSC 11 report to the decoder
+	// as typing. Guarded by probeMu.
+	answerCarry []byte
+	// answerCarryAt is when answerCarry was last appended to (the carry's own
+	// age bound, answerCarryWaitMS).
+	answerCarryAt time.Time
 }
 
 // Open puts in into raw mode (saving the snapshot first) and starts watching
@@ -575,6 +585,13 @@ func (t *Terminal) ReadEvent(buf []byte, timeoutMS int) (Event, error) {
 			return t.closeEvent(), nil
 		}
 		if n == 0 {
+			// A CARRIED PREFIX IS NOT HELD FOR EVER: if its continuation never
+			// arrives inside the carry bound, the bytes are returned as input
+			// rather than swallowed (Rule 15 — an unterminated prefix is not
+			// provably an answer).
+			if out := t.expireAnswerCarry(buf); len(out) > 0 {
+				return Event{Kind: EventInput, Bytes: len(out)}, nil
+			}
 			return Event{Kind: EventNone}, nil
 		}
 		// A DESCRIPTOR THAT IS NO LONGER OPEN ENDS THE READ. poll(2) reports
@@ -604,14 +621,39 @@ func (t *Terminal) ReadEvent(buf []byte, timeoutMS int) (Event, error) {
 			got, err := t.in.Read(buf)
 			if err != nil {
 				if err == io.EOF {
-					return Event{Kind: EventInput, Bytes: got, EOF: true}, nil
+					out := t.filterReadAnswers(buf, got)
+					return Event{Kind: EventInput, Bytes: len(out), EOF: true}, nil
 				}
 				if errIsEINTR(err) {
 					return Event{Kind: EventNone}, nil
 				}
 				return Event{}, fmt.Errorf("lineedit: read stdin: %w", err)
 			}
-			return Event{Kind: EventInput, Bytes: got}, nil
+			filtered := t.filterReadAnswers(buf, got)
+			if len(filtered) == 0 {
+				// The read held only terminal answers (now discarded) or a
+				// partial answer prefix (held for its continuation): there is
+				// no input to report.
+				if t.answerCarryPending() {
+					// Let the caller's read loop come back to collect the
+					// carried prefix if the next read does not complete it.
+					continue
+				}
+				return Event{Kind: EventNone}, nil
+			}
+			if len(filtered) != got {
+				// The read MIXED answers with the operator's own bytes: the
+				// answers are discarded, the typing is replayed FIRST on the
+				// next read (the prefetch queue is drained at ReadEvent entry),
+				// and this read returns the buffer's filtered copy only when
+				// the caller's buffer was already the destination.
+				t.addPrefetch(filtered)
+				if n := t.takePrefetch(buf); n > 0 {
+					return Event{Kind: EventInput, Bytes: n}, nil
+				}
+				continue
+			}
+			return Event{Kind: EventInput, Bytes: len(filtered)}, nil
 		}
 		if wakeIdx >= 0 && fds[wakeIdx].Revents&pollIn != 0 {
 			// A notification from inside the process (a status publish or
@@ -1012,4 +1054,95 @@ func (t *Terminal) SetInterruptHandler(fn func() bool) {
 		return
 	}
 	t.sigTarget.Store(&fn)
+}
+
+// filterReadAnswers applies the timing-independent answer grammar to the bytes
+// just read: complete terminal answers (OSC 11, CSI 6n/DA1/kitty, XTGETTCAP, in
+// escaped and bare spellings) are discarded, a trailing proper prefix (two
+// bytes or more) of one is held in answerCarry for a bounded continuation wait,
+// and every other byte is returned in buf in arrival order.
+func (t *Terminal) filterReadAnswers(buf []byte, got int) []byte {
+	if got <= 0 {
+		return nil
+	}
+	t.probeMu.Lock()
+	pending := append(append([]byte(nil), t.answerCarry...), buf[:got]...)
+	t.probeMu.Unlock()
+
+	deadline := time.Now().Add(answerCarryWaitMS * time.Millisecond)
+	for len(pending) >= 2 {
+		_, v := probeScanAnswer(pending)
+		if v == probeScanPrefix && time.Now().Before(deadline) {
+			fds := []pollFd{{Fd: int32(t.inputFD), Events: pollIn}}
+			pn, perr := poll(fds, answerCarrySliceMS)
+			if perr != nil || pn == 0 || fds[0].Revents&(pollIn|pollHup) == 0 {
+				break
+			}
+			tmp := make([]byte, probeReadBytes)
+			gn, rerr := fdRead(t.inputFD, tmp)
+			if gn <= 0 || rerr != nil {
+				break
+			}
+			pending = append(pending, tmp[:gn]...)
+			continue
+		}
+		break
+	}
+
+	out := make([]byte, 0, len(pending))
+	carry := []byte(nil)
+	for i := 0; i < len(pending); {
+		n, v := probeScanAnswer(pending[i:])
+		if n > 0 && v == probeScanComplete {
+			t.recordEvacuation(n)
+			i += n
+			continue
+		}
+		if v == probeScanPrefix && len(pending)-i >= 2 && len(pending)-i <= probePartialBytes {
+			carry = append([]byte(nil), pending[i:]...)
+			break
+		}
+		out = append(out, pending[i])
+		i++
+	}
+	t.probeMu.Lock()
+	t.answerCarry = carry
+	if len(carry) > 0 {
+		t.answerCarryAt = time.Now()
+	} else {
+		t.answerCarryAt = time.Time{}
+	}
+	t.probeMu.Unlock()
+	return out
+}
+
+// expireAnswerCarry releases a carried answer prefix whose continuation never
+// arrived inside answerCarryWaitMS: the bytes are returned as ordinary input
+// (an unterminated prefix is not provably an answer), so nothing is swallowed.
+func (t *Terminal) expireAnswerCarry(buf []byte) []byte {
+	t.probeMu.Lock()
+	if len(t.answerCarry) == 0 || time.Since(t.answerCarryAt) < answerCarryWaitMS*time.Millisecond {
+		t.probeMu.Unlock()
+		return nil
+	}
+	carry := t.answerCarry
+	t.answerCarry = nil
+	t.answerCarryAt = time.Time{}
+	t.probeMu.Unlock()
+	if len(carry) > len(buf) {
+		// Put the remainder back and hand over what fits (the prefetch queue
+		// keeps arrival order).
+		n := copy(buf, carry)
+		t.addPrefetch(carry[n:])
+		return buf[:n]
+	}
+	return append(buf[:0], carry...)
+}
+
+// answerCarryPending reports whether the read path is holding a partial answer
+// prefix waiting for its continuation.
+func (t *Terminal) answerCarryPending() bool {
+	t.probeMu.Lock()
+	defer t.probeMu.Unlock()
+	return len(t.answerCarry) > 0
 }

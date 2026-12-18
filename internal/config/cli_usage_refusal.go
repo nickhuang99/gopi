@@ -160,6 +160,17 @@ var hoistedValuedFlags = map[string]hoistedValuedFlag{
 			return ok
 		},
 	},
+	// --response-header-timeout SEC — a hoisted int knob whose value reaches
+	// the model transport; "chat" after it must be refused, not published into
+	// GOPI_RESPONSE_HEADER_TIMEOUT_SEC as a timeout. The knob's OWN parser
+	// decides (Rules 2/14).
+	ResponseHeaderTimeoutFlagName: {
+		shape: responseHeaderTimeoutShapeClaim,
+		parses: func(v string) bool {
+			_, err := ParseResponseHeaderTimeoutFlag(v)
+			return err == nil
+		},
+	},
 }
 
 // hoistRefusalReason is WHY a hoisted flag cannot take the token the

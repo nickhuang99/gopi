@@ -321,6 +321,9 @@ func newRawLoggerInTaskRunDir(dir string, id RunIdentity) (*RawLogger, error) {
 	}
 	runID := id.SessionID
 	path := filepath.Join(dir, runID+scratch.SessionRawLogFileSuffix)
+	if err := refuseAppendingOntoTornRawLog(path); err != nil {
+		return nil, err
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
 		return nil, fmt.Errorf("raw log: cannot open %s: %w", path, err)
@@ -340,6 +343,36 @@ func newRawLoggerInTaskRunDir(dir string, id RunIdentity) (*RawLogger, error) {
 	return &RawLogger{file: f, sink: f, buf: bufio.NewWriterSize(f, rawLogSyncThreshold), path: path, format: format}, nil
 }
 
+// refuseAppendingOntoTornRawLog is the WRITE-SIDE half of the torn-tail fix: a
+// raw log whose last record is torn (payload on disk, closing newline missing —
+// the disk-full cut) must NOT be appended to. A later run's resume header and
+// records written with O_APPEND would glue onto the torn payload and turn a
+// recoverable tail truncation into MID-FILE corruption that no reader can
+// separate (the 2026-12-17/18 incident, session 69057a67).
+//
+// The check runs BEFORE the file is opened for append, so a refusal leaves the
+// file byte-for-byte untouched. It measures through the ONE tail scanner
+// (rawlogfmt.TruncatedTail) — the same predicate the resume's tolerant recovery
+// uses — and the refusal names the file, the dropped byte count and the path
+// the operator can take (Rule 15: one cause, one sentence, never silent).
+//
+// A missing file (nothing to continue yet) and a legacy-framed log (no length
+// prelude, so TruncatedTail answers nil) pass through untouched.
+func refuseAppendingOntoTornRawLog(path string) error {
+	tail, err := rawlogfmt.TruncatedTail(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil // no file yet: the open below creates it, and an absent log has no torn tail
+		}
+		return fmt.Errorf("raw log: cannot inspect the tail of %s before appending — refusing to append blind: %w", path, err)
+	}
+	if tail == nil {
+		return nil
+	}
+	return fmt.Errorf("raw log: REFUSING to append to %s — %s; append onto the torn tail with O_APPEND would glue new records onto the half-written record and turn a recoverable truncation into mid-file corruption. Recover the complete prefix first (`GOPI_RESUME_REPAIR_TRUNCATED_TAIL=1 gopi chat --resume <session>`, or `rawlogfmt.RepairTruncatedTail`) which drops %d byte(s) from offset %d",
+		path, tail.Detail(), tail.Dropped(), tail.Offset)
+}
+
 // openRawLoggerAppending opens an EXISTING raw log and appends to it — the one
 // writer a resumed run uses (NewRawLoggerForResumedRun). It never creates
 // anything: a path that does not open is an ERROR naming the path, because a
@@ -353,6 +386,9 @@ func newRawLoggerInTaskRunDir(dir string, id RunIdentity) (*RawLogger, error) {
 func openRawLoggerAppending(path string, id RunIdentity) (*RawLogger, error) {
 	if v := os.Getenv(rawLogEnableEnv); strings.ToUpper(v) == rawLogDisabledValue {
 		return nil, nil
+	}
+	if err := refuseAppendingOntoTornRawLog(path); err != nil {
+		return nil, err
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {

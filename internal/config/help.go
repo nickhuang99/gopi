@@ -34,6 +34,7 @@ var Sections = []envSection{
 	}},
 	{"Agent runtime", []string{
 		"GOPI_TIMEOUT_SEC",
+		ResponseHeaderTimeoutEnv,
 		"GOPI_DEBUG",
 	}},
 	{"Logging", []string{
@@ -726,7 +727,7 @@ var commandIndex = []commandSection{
 		{"gopi tool keyword_search <query>", "Full-text search over the repo."},
 	}},
 	{"Chat & web:", [][2]string{
-		{"gopi chat [--tools]", "Interactive multi-turn REPL."},
+		{"gopi chat [--no-tools]", "Interactive multi-turn REPL."},
 		{"gopi web [--tools]", "Local browser chat UI (SSE)."},
 		// TWO ROWS ARE DELIBERATELY ABSENT HERE: `gopi ui` and `gopi cli`
 		// (operator ruling, 2026-10-06, task 01a10dba…). Both verbs still
@@ -786,6 +787,9 @@ var commandIndex = []commandSection{
 		{"gopi tool shot [--url URL|--self]", "Screenshot a URL or the local chat UI, for `vision_analyze`; `--wait-selector` waits for an SPA element."},
 		{"gopi tool vision_analyze <image>", "Image understanding / OCR via the vision model."},
 		{"gopi tool voice_input <audio>", "Speech to text. BARE records a mic and transcribes it with the `doubao` cloud engine (DEFAULT, uploaded) or `--engine local` (Fun-ASR-Nano); `--server` serves HTTP, `--client` records a mic — `gopi tool voice_input -h`."},
+		// The speech-OUTPUT side of the same dimension (DeepSeek TTS): one row,
+		// one line — the flag set lives on `gopi tool voice_output -h`.
+		{"gopi tool voice_output", "Text to speech: DeepSeek TTS → an audio file."},
 		{"gopi tool text2img <input.txt>", "Render a text file to PNG (pure Go, CJK)."},
 		// The character canvas is the TEXT-side counterpart of text2img, and it
 		// earns a front-door row because the alternative an agent reaches for

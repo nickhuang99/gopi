@@ -144,6 +144,7 @@ var FamilyLeaves = []FamilyLeaf{
 	{Family: Tool, Leaf: "tokens"},
 	{Family: Tool, Leaf: "vision_analyze"},
 	{Family: Tool, Leaf: "voice_input"},
+	{Family: Tool, Leaf: "voice_output"},
 	{Family: Tool, Leaf: Web},
 }
 

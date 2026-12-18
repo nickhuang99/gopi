@@ -153,6 +153,7 @@ type AudioEngineParam struct {
 	Streaming AudioStreamingParams `json:"streaming,omitempty"`
 	Sauc      AudioSaucParams      `json:"sauc,omitempty"`
 	Local     AudioLocalParams     `json:"local,omitempty"`
+	Deepseek  AudioDeepseekParams  `json:"deepseek,omitempty"`
 }
 
 // AudioEngineUnknown is one block or knob written in `audio_engine_param` that
@@ -168,7 +169,7 @@ type AudioEngineUnknown struct {
 }
 
 // audioBlockNames are the accepted block names in report order.
-var audioBlockNames = []string{AudioEngineRecording, AudioEngineStreaming, AudioEngineSauc, AudioEngineLocal}
+var audioBlockNames = []string{AudioEngineRecording, AudioEngineStreaming, AudioEngineSauc, AudioEngineLocal, AudioEngineDeepseek}
 
 // audioBlockFields maps each block to the knob names it accepts INSIDE it. ONE
 // table (Rule 13): the unknown-knob report, the help text and the tests all read
@@ -185,7 +186,8 @@ var audioBlockFields = map[string][]string{
 	AudioEngineSauc: {
 		AudioParamKeyAppID, AudioParamKeyToken, AudioParamKeyEndpoint, AudioParamKeyResourceID,
 	},
-	AudioEngineLocal: {AudioParamKeyModelsDir, AudioParamKeyRuntimeBin},
+	AudioEngineLocal:    {AudioParamKeyModelsDir, AudioParamKeyRuntimeBin},
+	AudioEngineDeepseek: {AudioDeepseekBaseURLKey},
 }
 
 // AudioLegacyKeyReplacement is the migration table: which pre-rename TOP-LEVEL
@@ -753,4 +755,45 @@ func AudioEngineUnknownError(unknown []AudioEngineUnknown) error {
 	}
 	return fmt.Errorf("settings %q carries %s — gopi does not ignore it: fix or remove "+
 		"the name(s) and run again", AudioEngineParamSettingsKey, strings.Join(parts, "; "))
+}
+
+// AudioDeepseekParams is the `deepseek` block: the DeepSeek official voice
+// endpoints (POST /v1/tools/asr, POST /v1/tools/tts) — the FALLBACK engine for
+// operators who hold a DeepSeek API key and no Volcengine account.
+//
+// IT CARRIES NO CREDENTIAL, and that absence is the design: the operator's
+// decision (2026-12-19) is that DeepSeek voice reuses the SAME `api_key` gopi
+// already resolves for the model endpoint (deepseek.ResolveClaudeAPIKey —
+// ANTHROPIC_AUTH_TOKEN > DEEPSEEK_API_KEY > settings api_key). A second key
+// field here would be a second credential for one account, and two copies of
+// one secret is how one of them is stale.
+type AudioDeepseekParams struct {
+	// BaseURL is the endpoint ROOT both voice paths derive from
+	// (`{base}/v1/tools/asr`, `{base}/v1/tools/tts`). Empty means the
+	// package's published default (deepseekvoice.DefaultBaseURL). The model
+	// endpoint's `base_url` is NOT reused: it usually ends in `/anthropic`,
+	// which is a different API surface from the tools endpoints.
+	BaseURL string `json:"base_url,omitempty"`
+}
+
+// Deepseek block knobs (Rule 1b: one spelling for the block, the knob, the env
+// name and the flag). The setting KEY inside a block is short and block-local
+// (`base_url`), so it is named once here and the file table above references it.
+const (
+	AudioDeepseekBaseURLEnv  = "GOPI_AUDIO_DEEPSEEK_BASE_URL"
+	AudioDeepseekBaseURLKey  = "base_url"
+	AudioDeepseekBaseURLFlag = "deepseek-base-url"
+	AudioEngineDeepseek      = "deepseek"
+)
+
+// ResolveAudioDeepseek returns the deepseek block with the environment applied
+// over the settings block (the same one-reader rule every other block obeys:
+// flag > env > settings > built-in default; the flag rung belongs to cmd/agent).
+func ResolveAudioDeepseek(cfg *Config) AudioDeepseekParams {
+	var p AudioDeepseekParams
+	if cfg != nil {
+		p = cfg.AudioEngineParam.Deepseek
+	}
+	overEnv(&p.BaseURL, AudioDeepseekBaseURLEnv, "")
+	return p
 }

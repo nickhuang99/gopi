@@ -205,8 +205,8 @@ const agentPrefix = "[gopi] "
 // switch — so both survive; dropping either would delete a neighbouring run's
 // advertised surface. The OFF switch is spelled from its constant (Rule 13), and
 // the replay word from its own, so neither can drift from the parser.
-var chatUsage = `Usage: gopi chat [--tools] [--no-editor] [` + chatFlagNoNotify + `|` + chatFlagNoEvents + `] [--no-color] [-v|--verbose] [--dump-screen[=PATH]|--no-dump-screen] [` + chatSgrStreamFlag + `[=PATH]|` + chatNoSgrStreamFlag + `] [` + chatSgrReplayFlag + ` SESSION|FILE] [--voice-audio FILE] [--resume [SESSION]] [--replay SESSION [` + chatFlagFromTurn + ` N]] [--policy POSTURE] [--film DIR [` + chatFlagOut + ` FILE.gif]] [` + config.ChatIdealGeometryFlagName + ` COLS` + config.ChatIdealGeometryDimSep + `ROWS] [` + config.AmbiguousWidthFlagName + ` ` + config.AmbiguousWidthWide + `|` + config.AmbiguousWidthNarrow + `] [` + config.ChatSurfaceTurnsFlagName + ` N] [raw-log-path|session-id]
-       gopi chat --once [-p|--prompt PROMPT] [--tools] [--max-turns N]
+var chatUsage = `Usage: gopi chat [--tools|--no-tools] [--no-editor] [` + chatFlagNoNotify + `|` + chatFlagNoEvents + `] [--no-color] [-v|--verbose] [--dump-screen[=PATH]|--no-dump-screen] [` + chatSgrStreamFlag + `[=PATH]|` + chatNoSgrStreamFlag + `] [` + chatSgrReplayFlag + ` SESSION|FILE] [--voice-audio FILE] [--resume [SESSION]] [--replay SESSION [` + chatFlagFromTurn + ` N]] [--policy POSTURE] [--film DIR [` + chatFlagOut + ` FILE.gif]] [` + config.ChatIdealGeometryFlagName + ` COLS` + config.ChatIdealGeometryDimSep + `ROWS] [` + config.AmbiguousWidthFlagName + ` ` + config.AmbiguousWidthWide + `|` + config.AmbiguousWidthNarrow + `] [` + config.ChatSurfaceTurnsFlagName + ` N] [raw-log-path|session-id]
+       gopi chat --once [-p|--prompt PROMPT] [--tools|--no-tools] [--max-turns N]
                         [--max-seconds S] [--stop-on TEXT]
 
 Start an interactive, multi-turn chat session. Unlike the single-shot
@@ -349,8 +349,16 @@ WHO READS IT — gopi itself, from inside, with no human in the loop:
                    run bash, search code, fetch the web, store memory —
                    inside the conversation, so you can ask for actual work
                    ("fix this failing test", "summarize yesterday's git
-                   log") without leaving the chat. Default off: plain
-                   conversational Q&A, no tools, cheapest path.
+                   log") without leaving the chat. ON BY DEFAULT (since
+                   2026-12-18; the opposite of Claude Code): a plain gopi
+                   chat runs with the toolset unless it is turned off. The
+                   first chat on a profile prints a one-time notice saying so.
+
+--no-tools         the per-run OFF switch: plain conversational Q&A, no
+                   tools, cheapest path — the escape hatch of the tools-by-
+                   default. For off FOR GOOD, use ` + config.ChatToolsEnv + `=0 or
+                   settings ` + config.ChatToolsSettingsKey + `: false (the chat_tools knob,
+                   also in ` + "`gopi --help-env`" + `).
 
 --pa               declare THIS session the operator's PA. Two consequences,
                    and both are stated so the word is never a silent power-up:
@@ -486,8 +494,19 @@ Examples:
 // the synopsis documents — is refused by name rather than quietly read as a
 // session seed (see chatRefuseUnknownToken).
 const (
-	// chatFlagTools is the tool-enabled chat switch ("ops mode").
+	// chatFlagTools is the tool-enabled chat switch ("ops mode"). Since the
+	// 2026-12-18 ruling tools are ON by default, so this word now means "I
+	// want tools" explicitly (it overrides both a GOPI_CHAT_TOOLS=0/settings
+	// chat_tools:false default and a resumed session that recorded no tools).
 	chatFlagTools = "--tools"
+	// chatFlagNoTools is the per-run OFF switch for the tool-enabled chat: the
+	// escape hatch of the tools-by-default ruling. Like --tools it is a session
+	// property when recorded: a session that ran without tools recorded
+	// --no-tools, and resuming it applies that record (unless THIS command
+	// line stated its own choice — chatApplyResumeFlags supersedes the record
+	// then, never silently drops it). "Off for good" is the settings knob
+	// chat_tools / GOPI_CHAT_TOOLS.
+	chatFlagNoTools = "--no-tools"
 	// chatFlagPa marks THIS session as the operator's PA: the role the operator's
 	// `agent_spawn` policy can authorise to start a worker (see
 	// internal/config/agentspawn_policy.go). The spelling lives there (Rule 13)
@@ -610,7 +629,7 @@ const (
 	// including the three this repair added to the vocabulary: a one-line usage
 	// that omits a flag the verb accepts is the same defect as a refusal list
 	// that omits it, one level up.
-	chatUsageLine = "usage: gopi chat [--tools] [--no-editor] [" + chatFlagNoNotify + "|" + chatFlagNoEvents + "] [--no-color] [-v|--verbose] " +
+	chatUsageLine = "usage: gopi chat [" + chatFlagTools + "|" + chatFlagNoTools + "] [--no-editor] [" + chatFlagNoNotify + "|" + chatFlagNoEvents + "] [--no-color] [-v|--verbose] " +
 		"[--dump-screen[=PATH]|--no-dump-screen] [--resume [SESSION]] [--replay SESSION] " +
 		"[" + chatSgrStreamFlag + "[=PATH]|" + chatNoSgrStreamFlag + "] [" + chatSgrReplayFlag + " SESSION|FILE] [--film DIR [" + chatFlagOut + " FILE.gif]] " +
 		"[" + chatGeometryFlag + " COLS" + config.ChatIdealGeometryDimSep + "ROWS] " +
@@ -688,6 +707,10 @@ func chatREPLFlags() []string {
 		HelpFlag,
 		HelpFlagLong,
 		chatFlagTools,
+		// --no-tools is --tools' per-run OFF switch (the escape hatch of the
+		// tools-by-default ruling), so it belongs to the same closed vocabulary
+		// the page advertises.
+		chatFlagNoTools,
 		chatFlagPa,
 		chatFlagNoEditor,
 		chatFlagNoNotify,
@@ -884,6 +907,13 @@ func chatResumeOptionWord(a string) bool {
 func chatResumeOptions() []string {
 	return []string{
 		chatFlagTools,
+		// --no-tools is recorded for the same reason --tools is: a session that
+		// ran without tools recorded --no-tools, and resuming it must not hand
+		// the model a toolset the original context never had. Both spellings
+		// are in the vocabulary because both are a property of the session that
+		// existed; the per-run precedence (command line wins) lives in
+		// chatApplyResumeFlags.
+		chatFlagNoTools,
 		// --pa is recorded for the same reason --tools is: the ROLE is a property
 		// of the session that existed, and a resumed run that dropped it would be
 		// a different session wearing the old one's id (a worker start from the
@@ -1157,6 +1187,13 @@ func chatREPLSwitch(a string, sess *chatSession, noEditor, noColor, verbose *boo
 	switch a {
 	case chatFlagTools:
 		sess.toolsEnabled = true
+		// An explicit --tools overrides a resumed session's recorded "no tools"
+		// as well as the chat_tools knob's OFF: the command line is the
+		// strongest channel (chatResumeSwitchApplied, the resume precedence).
+		sess.toolsStated = true
+	case chatFlagNoTools:
+		sess.toolsEnabled = false
+		sess.toolsStated = true
 	case chatFlagPa:
 		sess.paRole = true
 		// THE MARKER IS PUBLISHED THE MOMENT THE ROLE IS DECLARED (Rule 2: this is
@@ -1601,9 +1638,23 @@ type chatSession struct {
 
 	// toolsEnabled selects the tool-enabled turn runner: true → Agent.ChatOps
 	// (full toolset ReAct rounds, claude-code-style operations), false →
-	// Agent.Chat (lightweight Q&A, no tools). Flipped by the --tools flag
-	// and the /tools slash command.
+	// Agent.Chat (lightweight Q&A, no tools). ON by default since the 2026-12-18
+	// ruling (config.ChatToolsEnabled: GOPI_CHAT_TOOLS / settings chat_tools);
+	// flipped per run by --tools / --no-tools and mid-session by /tools.
 	toolsEnabled bool
+
+	// toolsStated records that THIS command line named --tools or --no-tools.
+	// It is what stops a resumed session's recorded options from overruling an
+	// explicit choice (the "command line is never removed by the record" rule
+	// the resume apply honors), and what keeps the one-time defaults warning
+	// from printing to an operator who already stated the choice.
+	toolsStated bool
+
+	// toolsSource is the channel that decided toolsEnabled at start-up
+	// (config.ChatToolsEnv / config.ChatToolsSettingsKey / the built-in). It is
+	// read only by the one-time defaults warning, so a run turned OFF by a knob
+	// can say WHICH knob did it rather than claiming the operator typed nothing.
+	toolsSource string
 
 	// noEventSlotWord records `--no-notify` / `--no-events`: the WORD this run
 	// was started with, or "" when it subscribes (the default). The word itself
@@ -2248,6 +2299,12 @@ func runChatWithInput(args []string, provided *chatInput) int {
 	// OFF), and silent on refusal — see cmd/agent/oom_guard.go.
 	oomGuardApply()
 	sess := &chatSession{witness: &chatTurnWitness{}}
+	// TOOLS BY DEFAULT (2026-12-18 ruling): the chat runs the tool-enabled ops
+	// turn runner unless an operator says otherwise — the command line
+	// (--no-tools), GOPI_CHAT_TOOLS, or settings chat_tools. That decision is
+	// config.ChatToolsEnabled's (the ONE resolver); the fields exist so the
+	// start-up warning can say WHICH channel chose OFF when one did.
+	sess.toolsEnabled, sess.toolsSource = config.ChatToolsEnabled()
 	// replay is this run's replay driver, non-nil exactly when `--replay` named a
 	// session (chat_replay.go). It is declared HERE, before the argv walk, because
 	// the walk is what decides it and everything below reads the one value.
@@ -4107,6 +4164,16 @@ func runChatWithInput(args []string, provided *chatInput) int {
 	// (see chat_keyboard_protocol.go).
 	keyboardVerdict := chatAnnounceKeyboardProtocol(input, verbose)
 	notices := chatStartupNotices(sess.toolsEnabled, dumper, surfaceIdentity, keyboardVerdict)
+	// THE ONE-TIME TOOLS-BY-DEFAULT NOTICE (2026-12-18 ruling): tools are ON by
+	// default now, and the first chat this profile runs says what that means and
+	// how to turn it off — once, via a profile-scoped marker (chat_tools_default.go).
+	// It rides the same held-notice channel as every other start-up line, so a
+	// boxed screen draws its short copy and a cooked run writes the full sentence.
+	// A replay/film run prints nothing (a picture being reproduced gets no fresh
+	// chrome line).
+	if msg := chatToolsDefaultNotice(sess, replayTarget != "" || filmSet || beatDriver != nil); msg != "" {
+		notices.add(msg, chatToolsDefaultNoticePanel())
+	}
 
 	// The screen itself: composed from this run's facts — with the section the
 	// start-up notices are moved into — and committed into the band. An empty

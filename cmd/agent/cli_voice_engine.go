@@ -82,6 +82,8 @@ func voiceEngineLabel(opts *voiceOptions) string {
 		return voiceEngineLabelDoubaoStream
 	case config.AudioEngineSauc:
 		return voiceSaucEngineLabel
+	case config.AudioEngineDeepseek:
+		return voiceDeepseekEngineLabel
 	}
 	return voiceEngineLabelLocal
 }
@@ -148,7 +150,7 @@ func voiceReportDoubaoPrivacy(opts *voiceOptions) {
 
 // voiceEngineValues are the accepted --engine / GOPI_VOICE_ENGINE / settings
 // values, in the order the help lists them.
-var voiceEngineValues = []string{config.AudioEngineLocal, config.AudioEngineRecording, config.AudioEngineStreaming, config.AudioEngineSauc}
+var voiceEngineValues = []string{config.AudioEngineLocal, config.AudioEngineRecording, config.AudioEngineStreaming, config.AudioEngineSauc, config.AudioEngineDeepseek}
 
 // voiceResolveEngine resolves the engine selection from the three rungs the
 // whole feature uses — explicit flag > env > settings — with

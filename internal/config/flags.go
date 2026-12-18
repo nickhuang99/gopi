@@ -374,6 +374,12 @@ func applyFlag(cfg *Config, flag, value string) error {
 		cfg.VisionModel = value
 	case "vision-base-url":
 		cfg.VisionBaseURL = value
+	case EndpointProtocolFlagName:
+		// The endpoint-protocol knob (--endpoint-protocol auto|anthropic|openai).
+		// A plain string flag — the ONE validator lives beside the resolver
+		// (config.EndpointProtocol), so the CLI, the env var and the settings key
+		// cannot drift into three opinions of what a protocol is (Rules 2/14/15).
+		cfg.EndpointProtocol = value
 	case OutputLanguageFlagName:
 		// The reply-language knob (--output-language zh-CN). The value is
 		// carried on the Config AND published into GOPI_OUTPUT_LANGUAGE before
@@ -407,6 +413,18 @@ func applyFlag(cfg *Config, flag, value string) error {
 		cfg.OOMGuard = &b
 	case ChatHistoryMaxMessagesFlagName:
 		return setInt(&cfg.ChatHistoryMaxMessages, flag, value)
+	case ResponseHeaderTimeoutFlagName:
+		// The HTTP transport's response-header timeout
+		// (--response-header-timeout SEC). Parsed through its OWN parser
+		// (ParseResponseHeaderTimeoutFlag), so the flag, the env var and the
+		// settings key share one shape and one refusal (Rules 2/14); 0 is a
+		// legal value (no limit), not "unset" — which is why the field is a
+		// pointer.
+		n, err := ParseResponseHeaderTimeoutFlag(value)
+		if err != nil {
+			return err
+		}
+		cfg.ResponseHeaderTimeoutSec = &n
 	case LowMemoryFlagName:
 		// The runtime low-memory mode switch (--low-memory). Boolean, parsed with
 		// the project's bool vocabulary; the env representation is written by the

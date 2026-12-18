@@ -92,6 +92,16 @@ type Config struct {
 	VisionModel   string `json:"vision_model,omitempty"`
 	VisionBaseURL string `json:"vision_base_url,omitempty"`
 
+	// EndpointProtocol declares which protocol the model endpoint speaks:
+	// "auto" (default — derive the Anthropic path the historical way, then on
+	// a 404 probe the sibling candidate paths and, if the endpoint is an
+	// OpenAI-only server, bridge in-process via internal/proxy), "anthropic"
+	// (the historical derived path only) or "openai" (bridge immediately).
+	// Read by config.EndpointProtocol through the ONE resolver
+	// (internal/config/endpoint_protocol.go), which takes the flag (published
+	// into the env by ApplyEnv) > env > this key > "auto".
+	EndpointProtocol string `json:"endpoint_protocol,omitempty"`
+
 	// DefaultDevice is the capture client's configured default device — tier 2
 	// of the voice-input device-selection policy. Empty means unconfigured, and
 	// the policy falls through to the system default capture (tier 3) and then
@@ -469,6 +479,14 @@ type Config struct {
 	// default, OFF, answers); non-nil = the file declared it, in BOTH directions.
 	LowMemory *bool `json:"low_memory,omitempty"`
 
+	// ChatTools is the `gopi chat` TOOLS-BY-DEFAULT switch (settings key
+	// "chat_tools"; env GOPI_CHAT_TOOLS): ON by default, and a declared false
+	// turns the chat's toolset off unless the command line says --tools. A
+	// POINTER for the same reason MemoryPrefetch is one: nil = the file did not
+	// mention the key (the built-in default, ON, answers); non-nil = the file
+	// declared it, in BOTH directions. Read by config.ChatToolsEnabled (Rule 2).
+	ChatTools *bool `json:"chat_tools,omitempty"`
+
 	// OOMGuard is the chat-startup OOM-killer protection switch (settings key
 	// "oom_guard"; env GOPI_OOM_GUARD; CLI --oom-guard), default OFF. When ON,
 	// a `gopi chat` process attempts, conservatively and silently, to adjust its
@@ -478,6 +496,17 @@ type Config struct {
 	// kernel is silent and never blocks startup. Read by config.OOMGuard (Rule 2,
 	// internal/config/oom_guard.go).
 	OOMGuard *bool `json:"oom_guard,omitempty"`
+
+	// ResponseHeaderTimeoutSec is the HTTP transport's RESPONSE-HEADER wait
+	// (settings key "response_header_timeout_sec"; env
+	// GOPI_RESPONSE_HEADER_TIMEOUT_SEC; CLI --response-header-timeout), in
+	// seconds; 0 = no limit. A POINTER because 0 is a DECLARATION here (no
+	// limit): nil = the file did not mention the key (the built-in default,
+	// ResponseHeaderTimeoutDefaultSec, answers); non-nil = the file declared a
+	// value in either direction. Read by config.ResolveResponseHeaderTimeout
+	// (Rule 2, internal/config/response_header_timeout.go) and consumed by
+	// deepseek's transport builder through the env var ApplyEnv publishes.
+	ResponseHeaderTimeoutSec *int `json:"response_header_timeout_sec,omitempty"`
 
 	// ChatHistoryMaxMessages is the LONG-SESSION CONTEXT CAP: the maximum number
 	// of conversation messages (sess.history, the seed of each chat turn) kept

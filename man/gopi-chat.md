@@ -13,8 +13,8 @@ gopi-chat - an interactive, multi-turn chat session on the gopi CLI
 <!-- BEGIN SYNOPSIS (copied verbatim from `gopi <verb> -h` by internal/standards/mancensus) -->
 
 ```
-gopi chat [--tools] [--no-editor] [--no-notify|--no-events] [--no-color] [-v|--verbose] [--dump-screen[=PATH]|--no-dump-screen] [--screen-stream[=PATH]|--no-screen-stream] [--screen-replay SESSION|FILE] [--voice-audio FILE] [--resume [SESSION]] [--replay SESSION [--from-turn N]] [--policy POSTURE] [--film DIR [--out FILE.gif]] [chat-ideal-geometry COLSxROWS] [ambiguous-width wide|narrow] [chat-surface-turns N] [raw-log-path|session-id]
-       gopi chat --once [-p|--prompt PROMPT] [--tools] [--max-turns N]
+gopi chat [--tools|--no-tools] [--no-editor] [--no-notify|--no-events] [--no-color] [-v|--verbose] [--dump-screen[=PATH]|--no-dump-screen] [--screen-stream[=PATH]|--no-screen-stream] [--screen-replay SESSION|FILE] [--voice-audio FILE] [--resume [SESSION]] [--replay SESSION [--from-turn N]] [--policy POSTURE] [--film DIR [--out FILE.gif]] [chat-ideal-geometry COLSxROWS] [ambiguous-width wide|narrow] [chat-surface-turns N] [raw-log-path|session-id]
+       gopi chat --once [-p|--prompt PROMPT] [--tools|--no-tools] [--max-turns N]
                         [--max-seconds S] [--stop-on TEXT]
 ```
 
@@ -69,7 +69,14 @@ is REFUSED BY NAME and points here, never read as a cap.
 
 `--tools`
 : tool-enabled chat ("ops mode"): the model may call the agent's tools
-mid-conversation.
+mid-conversation. **ON BY DEFAULT** since 2026-12-18 — the opposite of Claude
+Code — so a plain `gopi chat` runs with the toolset; the first chat on a
+profile prints a one-time notice saying so.
+
+`--no-tools`
+: the per-run OFF switch: plain conversational Q&A, no tools, cheapest path.
+For off FOR GOOD, use `GOPI_CHAT_TOOLS=0` or settings `chat_tools: false`
+(the `chat_tools` knob, also on `gopi --help-env`).
 
 `--no-color`
 : no colour or emphasis anywhere in the chat chrome.

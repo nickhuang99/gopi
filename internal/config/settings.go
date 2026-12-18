@@ -189,7 +189,7 @@ const (
 
 // AudioEngineEngineNames is the accepted set, in the order the help lists them —
 // ONE list, referenced by the parser, the validator and the help table (Rule 13).
-var AudioEngineEngineNames = []string{AudioEngineLocal, AudioEngineRecording, AudioEngineStreaming, AudioEngineSauc}
+var AudioEngineEngineNames = []string{AudioEngineLocal, AudioEngineRecording, AudioEngineStreaming, AudioEngineSauc, AudioEngineDeepseek}
 
 // ── the names this surface used BEFORE it was renamed (2026-10-09) ─────────
 //
@@ -673,7 +673,10 @@ var EnvVars = []envKey{
 	{AudioTokenEnv, "", "", "The TOKEN (the second half of the same credential PAIR) for both cloud streaming engines — `audio_engine_param.streaming.token` and `audio_engine_param.sauc.token`; same discipline as the APPID beside it. " + DoubaoAPIKeyNotPublishedClaim + ". A credential FILE named on an explicit channel still wins when it exists"},
 	{AudioLocalModelsEnv, "", "", "The LOCAL engine's weights directory (`audio_engine_param.local.models_dir`) — its first settings/env surface (until 2026-10-09 only --models existed, so a headless deployment had to spell the path every invocation). A path named here is EXPLICIT: the two-stage deployment search may not override it"},
 	{AudioLocalRuntimeEnv, "", "", "The LOCAL engine's runtime executable (`audio_engine_param.local.runtime_bin`, llama-funasr-cli; CLI: --runtime) — new surface, same reason and same explicitness contract as the weights directory beside it"},
+	{AudioDeepseekBaseURLEnv, "", "", "The deepseek voice engine's endpoint root (`audio_engine_param.deepseek.base_url`), from which BOTH of its URLs derive (`{base}/v1/tools/asr`, `{base}/v1/tools/tts`; CLI: --deepseek-base-url on `gopi tool voice_input`). Default https://api.deepseek.com. Reuses the `api_key` already configured for the model endpoint — a second key is never needed"},
 	{"GOPI_VISION_BASE_URL", "vision_base_url", "vision-base-url", "Vision API base URL (default https://api.deepseek.com/anthropic)"},
+	{EndpointProtocolEnv, EndpointProtocolSettingsKey, EndpointProtocolFlagName,
+		"Model endpoint protocol: auto (default — Anthropic path with 404 probing and in-process OpenAI proxy fallback), anthropic, or openai (bridge every request through the local Anthropic↔OpenAI translator). Use openai when base_url points at an OpenAI-only endpoint such as http://127.0.0.1:11434/v1"},
 
 	// `gopi tool tokens --compare` measurement endpoint. It is not a model and
 	// not a switch: it is where the tool asks what the SERVER counts for a
@@ -713,6 +716,14 @@ var EnvVars = []envKey{
 		"run leaves a record in the session directory (" + MemoryPrefetchRecordName + ") — Rule 35: no new " +
 		"persistent artifact outside the session dir that already exists"},
 
+	// Chat tools default (default ON, past the 2026-12 flip; escape via
+	// --no-tools on the chat verb or this knob's OFF).
+	{ChatToolsEnv, ChatToolsSettingsKey, "",
+		"`gopi chat` TOOLS BY DEFAULT (" + ChatToolsDefaultClaim + "): the chat runs the tool-enabled ops turn " +
+			"runner (read/write/edit/bash/…) unless this knob is false or the chat command line says --no-tools. " +
+			"`--no-tools` on the chat verb is the per-run OFF switch; GOPI_CHAT_TOOLS=0 or settings " +
+			"chat_tools:false turns it off for good. One knob, two channels (env > settings > built-in ON)"},
+
 	// Runtime low-memory mode (default OFF, opt-in). One knob, three channels.
 	{LowMemoryEnv, LowMemorySettingsKey, LowMemoryFlagName,
 		"RUNTIME LOW-MEMORY MODE (default OFF, opt-in): turns the memory-eager optional subsystems " +
@@ -729,6 +740,11 @@ var EnvVars = []envKey{
 			"(root/CAP_SYS_RESOURCE), otherwise a positive (deprioritize self) value any process may write; a " +
 			"kernel refusal is silent and never blocks startup. One knob, three channels (flag > env > settings)"},
 
+	// The HTTP transport's response-header timeout (first byte of a model
+	// response), default 120s; 0 = no limit. Read by
+	// config.ResolveResponseHeaderTimeout, consumed by deepseek's transport.
+	{ResponseHeaderTimeoutEnv, ResponseHeaderTimeoutSettingsKey, ResponseHeaderTimeoutFlagName,
+		ResponseHeaderTimeoutRowSummary},
 	// Long-session context cap (default 0 = unlimited).
 	{ChatHistoryMaxMessagesEnv, ChatHistoryMaxMessagesSettingsKey, ChatHistoryMaxMessagesFlagName,
 		"LONG-SESSION context cap: maximum number of conversation messages kept between chat turns " +
@@ -1013,7 +1029,8 @@ func isBoolKey(key string) bool {
 	switch key {
 	case "thinking", "hide_thinking", "keep_thinking", "compact", "debug", "allow_dangerous",
 		"compact_reference_only", "no_enforce_memory", "no_enforce_memory_consult", "scratch_gc",
-		MemoryPrefetchSettingsKey, LowMemorySettingsKey, OOMGuardSettingsKey, ScreenCaptureImageSettingsKey:
+		MemoryPrefetchSettingsKey, LowMemorySettingsKey, OOMGuardSettingsKey, ScreenCaptureImageSettingsKey,
+		ChatToolsSettingsKey:
 		return true
 	}
 	return false
@@ -1250,6 +1267,13 @@ func BootstrapEnvFromArgs(args []string) []string {
 		// export: `gopi --output-language en-GB chat` replies in en-GB even
 		// with GOPI_OUTPUT_LANGUAGE=zh-CN exported.
 		OutputLanguageFlagName: func(p string) { os.Setenv(OutputLanguageEnv, p) },
+		// --endpoint-protocol is hoisted for the same reason as
+		// --output-language: the knob exists for `gopi chat` (which returns
+		// from main() at the subcommand chain and never reaches the agent-path
+		// config block), so a flag parsed only there would be silently dropped.
+		// It writes the knob's env name — the ONE representation
+		// config.EndpointProtocol reads (Rule 2/13).
+		EndpointProtocolFlagName: func(p string) { os.Setenv(EndpointProtocolEnv, p) },
 		// --memory-prefetch is hoisted for exactly the reason above: this knob
 		// exists FOR `gopi chat`, which returns from main() at the subcommand chain
 		// and never reaches the agent-path config block, so a flag parsed only
@@ -1261,6 +1285,13 @@ func BootstrapEnvFromArgs(args []string) []string {
 		// --chat-history-max-messages is hoisted for the same reason (the knob
 		// exists for `gopi chat`, which returns from main() at the chain).
 		ChatHistoryMaxMessagesFlagName: func(p string) { os.Setenv(ChatHistoryMaxMessagesEnv, p) },
+		// --response-header-timeout is hoisted for the same reason: the knob
+		// exists for the model transport, which every face uses — including
+		// the ones that return from main() at the subcommand chain (chat, the
+		// verbs) before the agent-path config block. It writes the knob's env
+		// name (ResponseHeaderTimeoutEnv) — the ONE representation
+		// config.ResolveResponseHeaderTimeout reads (Rule 2/13).
+		ResponseHeaderTimeoutFlagName: func(p string) { os.Setenv(ResponseHeaderTimeoutEnv, p) },
 		// --low-memory is hoisted for the same reason --memory-prefetch is: the
 		// knob exists for `gopi chat` / `gopi memory`, both of which return from
 		// main() at the subcommand chain. The value is optional (a bare

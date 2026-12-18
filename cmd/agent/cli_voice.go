@@ -398,9 +398,11 @@ Flags:
                    note above), "{engineSauc}" (Volcengine v3 SAUC — the same
                    streaming job on the newer protocol, and the one whose
                    credential must be the legacy APPID/TOKEN pair; never the
-                   default) or "{engineLocal}" (Fun-ASR-Nano, the 910MB of
-                   weights, nothing leaves the machine; see the engine note
-                   above).
+                   default), "{engineDeepseek}" (DeepSeek official batch ASR
+                   — POST /v1/tools/asr, reuses the model endpoint's api_key,
+                   no second key; batch only, NO partials) or "{engineLocal}"
+                   (Fun-ASR-Nano, the 910MB of weights, nothing leaves the
+                   machine; see the engine note above).
                    Flag > $GOPI_AUDIO_ENGINE > settings.json "audio_engine" >
                    {engineDefault}. An unknown name is refused, never silently
                    ignored. The PRE-RENAME spelling — "voice_engine" /
@@ -427,6 +429,12 @@ Flags:
                    name ONE of the two AUC URLs outright, overriding the root.
                    Named, never inferred: a private endpoint is an explicit
                    choice.
+  --deepseek-base-url URL  the DeepSeek voice endpoints' ROOT (also
+                   $GOPI_AUDIO_DEEPSEEK_BASE_URL or settings.json
+                   "audio_engine_param.deepseek.base_url"; default
+                   https://api.deepseek.com). Both ASR and TTS derive from it
+                   ({base}/v1/tools/asr, {base}/v1/tools/tts). The api_key is
+                   the SAME one the model endpoint already uses.
   --doubao-stream-endpoint WSS_URL  the v2 realtime channel's endpoint
                    ($GOPI_AUDIO_STREAM_ENDPOINT / settings.json
                    "audio_engine_param.streaming.endpoint"; default the public
@@ -764,6 +772,9 @@ type voiceOptions struct {
 	// counterpart of --vision-base-url beside --vision-model). Empty means the
 	// published root; the URLs above, when set, win for the URL they name.
 	doubaoBaseURL string
+	// deepseekBaseURL is the DeepSeek voice endpoints' ROOT (flag rung
+	// --deepseek-base-url; env/settings rungs through config.ResolveAudioDeepseek).
+	deepseekBaseURL string
 	// doubaoStreamEndpoint is the STREAMING channel's wss:// URL. Empty means
 	// doubaostream.DefaultEndpoint.
 	doubaoStreamEndpoint string
@@ -819,7 +830,11 @@ const (
 	// the streaming URL. Named here with the per-URL flags above because the
 	// parser, the settings-source resolver and the help share one spelling
 	// (Rule 1b).
-	voiceFlagDoubaoBaseURL        = "doubao-base-url"
+	voiceFlagDoubaoBaseURL = "doubao-base-url"
+	// voiceFlagDeepseekBaseURL is the DeepSeek voice root's CLI rung; the
+	// constant itself lives in config beside the env and settings names (Rule 1b).
+	// Declared here so the flag vocabulary list and the parser read one spelling.
+
 	voiceFlagDoubaoStreamEndpoint = "doubao-stream-endpoint"
 	// Master's capture flags (--out/--recorder, see voiceOptions.out). Named
 	// here so the values never appear as bare literals. --out IS accepted by
@@ -897,6 +912,7 @@ var voiceFlagConstNames = map[string]string{
 	voiceFlagDoubaoSubmit:         voiceFlagDoubaoSubmit,
 	voiceFlagDoubaoQuery:          voiceFlagDoubaoQuery,
 	voiceFlagDoubaoBaseURL:        voiceFlagDoubaoBaseURL,
+	voiceFlagDeepseekBaseURL:      voiceFlagDeepseekBaseURL,
 	voiceFlagDoubaoStreamEndpoint: voiceFlagDoubaoStreamEndpoint,
 	voiceFlagOut:                  voiceFlagOut,
 	voiceFlagRecorder:             voiceFlagRecorder,
@@ -914,7 +930,7 @@ func voiceFlagMember(f string) bool {
 		voiceFlagDevice, voiceFlagSeconds, voiceFlagServerURL, voiceFlagAudioSource,
 		voiceFlagEngine, voiceFlagDoubaoKeyFile, voiceFlagDoubaoResource, voiceFlagDoubaoHotwords,
 		voiceFlagDoubaoSubmit, voiceFlagDoubaoQuery,
-		voiceFlagDoubaoBaseURL, voiceFlagDoubaoStreamEndpoint,
+		voiceFlagDoubaoBaseURL, voiceFlagDoubaoStreamEndpoint, voiceFlagDeepseekBaseURL,
 		voiceFlagOut, voiceFlagSelf, voiceFlagDisplay, voiceFlagRecord, voiceFlagVerbose,
 		voiceFlagRealtime:
 		return true
@@ -1198,6 +1214,9 @@ func parseVoiceArgs(args []string) (*voiceOptions, error) {
 	}
 	if fs.has(voiceFlagDoubaoBaseURL) {
 		opts.doubaoBaseURL = strings.TrimSpace(fs.get(voiceFlagDoubaoBaseURL))
+	}
+	if fs.has(voiceFlagDeepseekBaseURL) {
+		opts.deepseekBaseURL = strings.TrimSpace(fs.get(voiceFlagDeepseekBaseURL))
 	}
 	if fs.has(voiceFlagDoubaoStreamEndpoint) {
 		opts.doubaoStreamEndpoint = strings.TrimSpace(fs.get(voiceFlagDoubaoStreamEndpoint))
@@ -1507,6 +1526,8 @@ func voiceDepsReady(opts *voiceOptions) string {
 		return voiceStreamDepsReady(opts)
 	case config.AudioEngineSauc:
 		return voiceSaucDepsReady(opts)
+	case config.AudioEngineDeepseek:
+		return voiceDeepseekDepsReady()
 	}
 	if !voiceFilePresent(opts.runtime) {
 		return voiceLocalDeploymentMissing(fmt.Sprintf("runtime not found: %s", opts.runtime), opts)
@@ -1657,6 +1678,13 @@ func transcribeFileReport(opts *voiceOptions, audioPath string, runClock *voiceR
 		// the file-semantics one), so it returns through the same helper the
 		// batch and local arms use and lands in the same report shape.
 		return transcribeFileSauc(opts, audioPath, runClock)
+	case config.AudioEngineDeepseek:
+		// The DeepSeek ASR endpoint is BATCH — one upload, one answer at the
+		// end — so its first text IS its answer and it lands in the same
+		// report shape as the batch and local arms.
+		text, elapsed, err := transcribeFileDeepseek(opts, audioPath)
+		report = voiceFirstTextFromEngine(opts, text, elapsed, runClock)
+		return text, elapsed, report, err
 	}
 	text, elapsed, err := transcribeFileLocal(opts, audioPath)
 	report = voiceFirstTextFromEngine(opts, text, elapsed, runClock)
@@ -1822,6 +1850,13 @@ func runVoiceSubcommand(args []string) {
 	// the same reason — the process that uploads is the process that announces.
 	if needsEngine && voiceResolveEngine(opts) == config.AudioEngineSauc {
 		voiceReportSaucPrivacy(opts)
+	}
+	// The DeepSeek arm uploads too (to the vendor's /v1/tools/asr), and its
+	// disclosure is the same one-sentence contract the other cloud arms keep —
+	// same needsEngine guard: the process that uploads is the process that
+	// announces.
+	if needsEngine && voiceResolveEngine(opts) == config.AudioEngineDeepseek {
+		voiceReportDeepseekPrivacy(opts)
 	}
 	// The MIGRATION NOTICE, same guard and same reason as the disclosure above:
 	// a run that will read a pre-rename settings key or a pre-rename env var is

@@ -94,6 +94,10 @@ const (
 	// (a help page that advertises a value the parser refuses is the staleness
 	// this whole family of placeholders exists to prevent).
 	voiceEngineSaucPlaceholder = "{engineSauc}"
+	// voiceEngineDeepseekPlaceholder is the same mechanism for the DeepSeek
+	// engine's value — a FOURTH cloud arm whose name the help must not type
+	// (Rule 13: one spelling of each value).
+	voiceEngineDeepseekPlaceholder = "{engineDeepseek}"
 )
 
 // voiceSecondsPlaceholder is the capture length the usage text quotes. It is a
@@ -258,6 +262,7 @@ func voiceUsageText() string {
 		voiceEngineDoubaoPlaceholder, config.AudioEngineRecording,
 		voiceEngineStreamPlaceholder, config.AudioEngineStreaming,
 		voiceEngineSaucPlaceholder, config.AudioEngineSauc,
+		voiceEngineDeepseekPlaceholder, config.AudioEngineDeepseek,
 		voiceEngineLocalPlaceholder, config.AudioEngineLocal,
 		voiceEngineDefaultPlaceholder, config.AudioEngineDefault,
 		// The capture length is a PLACEHOLDER, not a number typed into the text:

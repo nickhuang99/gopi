@@ -340,6 +340,8 @@ var PositionalVerbs = []string{
 	"vision_analyze",
 	"voice-input",
 	"voice_input",
+	"voice-output",
+	"voice_output",
 	"web",
 	// The dash twins of the retired web tool words. `web_search`/`web_fetch`
 	// (class (b) below) are refused at argv[0] by their own arm; their
@@ -569,6 +571,7 @@ var aliasAddresses = map[string]string{
 	"proxy":           "tool proxy",
 	"vision_analyze":  "tool vision_analyze",
 	"voice_input":     "tool voice_input",
+	"voice_output":    "tool voice_output",
 	"text2img":        "tool text2img",
 	"code-search":     "tool code-search",
 	"keyword_search":  "tool keyword_search",
@@ -605,6 +608,7 @@ var aliasAddresses = map[string]string{
 	positionalVerbDashTwin(toolnames.ToolVisionAnalyze): cliverbs.Tool + " " + toolnames.ToolVisionAnalyze,
 	positionalVerbDashTwin(toolnames.ToolScreenCapture): cliverbs.Tool + " " + toolnames.ToolScreenCapture,
 	positionalVerbDashTwin(toolnames.ToolVoiceInput):    cliverbs.Tool + " " + toolnames.ToolVoiceInput,
+	positionalVerbDashTwin(toolnames.ToolVoiceOutput):   cliverbs.Tool + " " + toolnames.ToolVoiceOutput,
 	// The dash twins of the retired web words: their live home is the web
 	// SUB-group, whose spelling is `tool web <word>` — not `tool <word>`.
 	positionalVerbDashTwin(toolnames.ToolWebSearch): cliverbs.Tool + " " + cliverbs.Web + " " + cliverbs.WebSearch,

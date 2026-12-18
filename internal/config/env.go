@@ -267,6 +267,12 @@ func ApplyEnv(cfg *Config, fromFlags bool) {
 	setStr("GOPI_VISION_MODEL", cfg.VisionModel)
 	setStr("GOPI_VISION_BASE_URL", cfg.VisionBaseURL)
 
+	// Model endpoint protocol ("auto" | "anthropic" | "openai") — published
+	// into the ONE env representation the resolver (config.EndpointProtocol)
+	// reads, so the flag/settings channel meet the operator's export there
+	// (Rule 2). Fill-only when non-empty, like the knobs around it.
+	setStr(EndpointProtocolEnv, cfg.EndpointProtocol)
+
 	// Reply language: the settings-file channel reaches the ONE resolver
 	// (config.resolveOutputLanguage) through the same env representation the
 	// CLI flag and an operator export use (Rule 2 — one reader). Applied only
@@ -354,6 +360,14 @@ func ApplyEnv(cfg *Config, fromFlags bool) {
 	setInt(ChatHistoryMaxMessagesEnv, cfg.ChatHistoryMaxMessages)
 	if cfg.LowMemory != nil {
 		setBool(LowMemoryEnv, *cfg.LowMemory)
+	}
+	// The HTTP transport's response-header timeout. Published from a POINTER
+	// (0 is a legal declaration: no limit). Any non-nil value publishes its
+	// literal; the set() funnel above decides whether it may overwrite (the
+	// FLAG channel writes unconditionally, the settings channel fills an unset
+	// variable only — an operator's own export is never clobbered).
+	if cfg.ResponseHeaderTimeoutSec != nil {
+		set(ResponseHeaderTimeoutEnv, strconv.Itoa(*cfg.ResponseHeaderTimeoutSec))
 	}
 	if cfg.OOMGuard != nil {
 		setBool(OOMGuardEnv, *cfg.OOMGuard)

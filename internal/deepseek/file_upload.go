@@ -303,10 +303,32 @@ func HasFileBlocks(req *ClaudeRequest) bool {
 	}
 	for i := range req.Messages {
 		for j := range req.Messages[i].Content {
-			src := req.Messages[i].Content[j].Source
-			if src != nil && src.Type == claudeSourceTypeFile {
+			if contentBlockHasFileSource(req.Messages[i].Content[j]) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// contentBlockHasFileSource reports whether one content block references an
+// uploaded file — either directly on the block's own Source, or nested inside
+// a tool_result's content array (which ToolResultParts already decodes for
+// every shape: []ClaudeToolResultBlock, []ClaudeContentBlock, decoded
+// []interface{}, json.RawMessage). One decoder, not two (Rule 14): a file
+// reference inside a tool_result is still a file reference on the wire, so the
+// beta header decision must see it (the endpoint answers HTTP 400 without it).
+func contentBlockHasFileSource(b ClaudeContentBlock) bool {
+	if b.Source != nil && b.Source.Type == claudeSourceTypeFile {
+		return true
+	}
+	if b.Content == nil {
+		return false
+	}
+	_, images := ToolResultParts(b.Content)
+	for k := range images {
+		if images[k].Type == claudeSourceTypeFile {
+			return true
 		}
 	}
 	return false

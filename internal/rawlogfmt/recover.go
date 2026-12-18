@@ -33,6 +33,21 @@ import (
 	"strings"
 )
 
+// The tail-truncation shapes. They are named constants (Rule 1) because the
+// message they drive is a Rule 15 contract: one cause gets one sentence, and a
+// caller or a test refers to the KIND rather than matching English.
+const (
+	// TailReasonPayloadMissing — the file ends before the header's promised
+	// payload bytes are all on disk (the ordinary ENOSPC / SIGKILL cut).
+	TailReasonPayloadMissing = "payload-missing"
+	// TailReasonMissingTerminator — the promoted tail shape: the payload IS on
+	// disk in full, but the closing framing newline never landed (or the next
+	// O_APPEND write glued its record onto the payload, so the byte after the
+	// payload is not a terminator). Both are the same cut: this record was never
+	// closed, and truncating at its header is the complete prefix.
+	TailReasonMissingTerminator = "missing-terminator"
+)
+
 // TailTruncation is the measured shape of a cut-short log: where the file stops
 // being whole, and what the incomplete record promised versus what is on disk.
 // It is a REPORT, never a silent adjustment — Rule 15: the caller that tolerates
@@ -53,6 +68,9 @@ type TailTruncation struct {
 	Promised int
 	// Present is how many payload bytes the file actually held.
 	Present int
+	// Reason names which tail shape this is (TailReasonPayloadMissing or
+	// TailReasonMissingTerminator), so Detail() can say the right thing.
+	Reason string
 	// Removed reports whether the tail was truncated away and After is the
 	// resulting length. False means the file is untouched and the tail is still
 	// there for a later writer to append onto.
@@ -68,10 +86,20 @@ func (t TailTruncation) Dropped() int64 { return t.Size - t.Complete }
 // promised, what the disk held, and what was done about it. Rule 15 — a tolerated
 // truncation is REPORTED, never swallowed, so this sentence travels with every
 // resume that survived one.
+//
+// The two tail shapes carry DIFFERENT sentences (Rule 15: one cause per
+// sentence). The mid-payload cut keeps the wording the 2026-12-05 incident
+// printed; the missing-terminator cut is the shape the 2026-12-17/18 incident
+// produced, and says so in its own words — the payload is here, the newline is
+// not.
 func (t TailTruncation) Detail() string {
-	outcome := fmt.Sprintf("kept %d byte(s) of complete records and left the %d-byte incomplete tail in place", t.Complete, t.Dropped())
+	outcome := fmt.Sprintf("dropped the %d-byte incomplete tail from the recovery and kept %d byte(s) of complete records; the tail is left in place on disk", t.Dropped(), t.Complete)
 	if t.Removed {
 		outcome = fmt.Sprintf("dropped the %d-byte incomplete tail and kept %d byte(s) of complete records", t.Dropped(), t.Complete)
+	}
+	if t.Reason == TailReasonMissingTerminator {
+		return fmt.Sprintf("the record at offset %d has its complete %d-byte payload on disk but is missing its closing newline (the next byte is not %q, so the framing cannot continue from here — often a later append glued onto the torn record); %s",
+			t.Offset, t.Promised, string(RecordTerminator), outcome)
 	}
 	return fmt.Sprintf("the record at offset %d promised %d payload byte(s) and the file holds %d (unexpected EOF); %s",
 		t.Offset, t.Promised, t.Present, outcome)
@@ -84,6 +112,7 @@ type incompleteRecord struct {
 	offset   int64
 	promised int
 	present  int
+	reason   string
 }
 
 // TruncatedTail measures the file at path and reports the tail-truncation case,
@@ -125,6 +154,7 @@ func TruncatedTail(path string) (*TailTruncation, error) {
 		Offset:   tail.offset,
 		Promised: tail.promised,
 		Present:  tail.present,
+		Reason:   tail.reason,
 		After:    info.Size(),
 	}, nil
 }
@@ -201,19 +231,28 @@ func walkCompletePrefix(r io.Reader) (int64, *incompleteRecord, error) {
 		}
 		off += int64(n)
 		if n < length {
-			return start, &incompleteRecord{offset: start, promised: length, present: n}, nil
+			return start, &incompleteRecord{offset: start, promised: length, present: n, reason: TailReasonPayloadMissing}, nil
 		}
 		b, berr := br.ReadByte()
 		if berr != nil {
 			if errors.Is(berr, io.EOF) {
 				// The payload is whole but the framing newline that closes the record
 				// never made it to disk: the record is still incomplete.
-				return start, &incompleteRecord{offset: start, promised: length, present: n}, nil
+				return start, &incompleteRecord{offset: start, promised: length, present: n, reason: TailReasonMissingTerminator}, nil
 			}
 			return 0, nil, fmt.Errorf("raw log: tail scan: framing newline after offset %d: %w", start, berr)
 		}
 		if b != RecordTerminator {
-			return 0, nil, fmt.Errorf("%w: record at offset %d is not closed by %q", ErrMalformedRecord, start, string(RecordTerminator))
+			// THE TORN-THEN-APPENDED TAIL (2026-12-17/18 incident, session
+			// 69057a67): the payload is whole, but the byte that should close
+			// the record is not '\n' — the closing newline never landed, and
+			// the next O_APPEND write glued its own record onto the payload.
+			// The framing cannot continue from here, so this record's header
+			// offset IS the complete prefix: a recoverable tail boundary, with
+			// its own reason (Rule 15) so the caller can say what was cut.
+			// Non-header garbage (a line that is not a header at all) stays
+			// ErrMalformedRecord: genuine mid-file damage.
+			return start, &incompleteRecord{offset: start, promised: length, present: n, reason: TailReasonMissingTerminator}, nil
 		}
 		off++
 	}

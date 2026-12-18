@@ -115,6 +115,15 @@ var toolSpellingRows = []toolSpellingRow{
 		reason:      "a tool-derived command keeps the TOOL's underscore spelling (the documented exception)",
 	},
 	{
+		// voice_output is the SAME rule-1 exception as voice_input beside it: a
+		// tool-named CLI verb keeps the tool's underscore spelling, and its
+		// dash twin `voice-output` is the refused spelling.
+		underscored: toolnames.ToolVoiceOutput,
+		canonical:   toolnames.ToolVoiceOutput,
+		door:        toolGroupProg(toolnames.ToolVoiceOutput),
+		reason:      "a tool-derived command keeps the TOOL's underscore spelling (the documented exception)",
+	},
+	{
 		// ui_state is the ONE tool-shaped reader that is still DISPATCHED at top
 		// level (it reads a live chat screen, it is not a tool the agent calls),
 		// so its door is the word itself and its OWNER is the cliVerbs block —

@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/nickhuang99/gopi/internal/config"
 )
 
 const (
@@ -17,13 +19,16 @@ const (
 	defaultIdleConnTimeout     = 90 * time.Second
 	defaultTLSHandshakeTimeout = 10 * time.Second
 
-	// defaultResponseHeaderTimeout is the timeout for the first byte of a
-	// response. Generous on purpose: prefill of a large prompt is slow
-	// (measured ~16s for ~290K tokens, and grows with size) — a short
-	// timeout aborts and RETRIES the whole request, doubling its cost.
-	defaultResponseHeaderTimeout = 120 * time.Second
-	defaultDialTimeout           = 30 * time.Second
-	defaultDialKeepAlive         = 30 * time.Second
+	// defaultResponseHeaderTimeout is NOT named here: the default lives in
+	// internal/config (config.ResponseHeaderTimeoutDefaultSec, 120s) beside
+	// the ONE resolver (config.ResolveResponseHeaderTimeout), so the transport
+	// and the knob documentation cannot drift apart (Rules 2/13/14). The
+	// timeout for the first byte of a response is generous on purpose: prefill
+	// of a large prompt is slow (measured ~16s for ~290K tokens, and grows with
+	// size) — a short timeout aborts and RETRIES the whole request, doubling
+	// its cost.
+	defaultDialTimeout   = 30 * time.Second
+	defaultDialKeepAlive = 30 * time.Second
 
 	// SSE parser buffer size for coalescing micro-chunks.
 	defaultSSEReadBufSize = 4096
@@ -40,6 +45,21 @@ type Client struct {
 	// path appended verbatim to BaseURL (see Config.MessagesPath /
 	// claudeMessagesURL). Empty means the legacy suffix logic applies.
 	MessagesPath string
+
+	// Protocol, when non-empty, declares which protocol the endpoint speaks:
+	// "auto" (default — historical derived path, then a 404 probe of sibling
+	// candidates and the in-process OpenAI bridge when the endpoint turns out
+	// to be OpenAI-only), "anthropic" (derived path only, no probing) or
+	// "openai" (bridge every request through internal/proxy immediately).
+	// Empty means the process-level knob decides (config.EndpointProtocol:
+	// flag > env GOPI_ENDPOINT_PROTOCOL > settings endpoint_protocol > auto),
+	// so a directly-constructed client honours the operator's declaration.
+	Protocol string
+
+	// protocol holds the per-client endpoint-protocol state: whether the 404
+	// probe already ran, the URL adopted from a candidate, and the OpenAI
+	// bridge installed by the fallback (see endpoint_protocol.go).
+	protocol protocolState
 
 	// VisionModel is the resolved multimodal model (env > settings > default),
 	// captured at construction by NewVisionClient. VisionAnalyze uses it so a
@@ -74,8 +94,19 @@ type Client struct {
 
 // newHTTPClient builds the shared HTTP transport for DeepSeek API clients.
 // Tuned for low-latency streaming: connection pooling, TCP_NODELAY, and a
-// generous response-header timeout so SSE streams are never cut early.
+// response-header timeout RESOLVED from the knob (env / settings / default —
+// the flag is published into the env by config.ApplyEnv), so a slow-prefill
+// upstream can be given more room than the 120s default without editing code.
 func newHTTPClient() *http.Client {
+	timeoutSec, _ := config.ResolveResponseHeaderTimeout()
+	return newHTTPClientWithResponseHeaderTimeout(time.Duration(timeoutSec) * time.Second)
+}
+
+// newHTTPClientWithResponseHeaderTimeout builds the transport for an explicit
+// timeout. A ZERO duration leaves http.Transport.ResponseHeaderTimeout at its
+// zero value, which the standard library reads as "no timeout" — the knob's
+// documented 0 = no limit spelling.
+func newHTTPClientWithResponseHeaderTimeout(responseHeaderTimeout time.Duration) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
 			MaxIdleConns:          defaultMaxIdleConns,
@@ -83,7 +114,7 @@ func newHTTPClient() *http.Client {
 			IdleConnTimeout:       defaultIdleConnTimeout,
 			ForceAttemptHTTP2:     true,
 			TLSHandshakeTimeout:   defaultTLSHandshakeTimeout,
-			ResponseHeaderTimeout: defaultResponseHeaderTimeout,
+			ResponseHeaderTimeout: responseHeaderTimeout,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				conn, err := (&net.Dialer{
 					Timeout:   defaultDialTimeout,

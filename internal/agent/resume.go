@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/nickhuang99/gopi/internal/config"
 	"github.com/nickhuang99/gopi/internal/deepseek"
 	"github.com/nickhuang99/gopi/internal/rawlogfmt"
 	"github.com/nickhuang99/gopi/internal/scratch"
@@ -94,7 +95,16 @@ func LoadCheckpointWithSource(rawLogPath string) (*deepseek.ClaudeRequest, []dee
 		// resume is going to continue from a log whose tail was lost, so the
 		// operator learns it here — from the same place that decided the log could
 		// still answer — rather than from a silently shorter history.
-		log.Printf("\U0001f9f9 resume: %s: %s", rawLogPath, trunc.Detail())
+		//
+		// The announcement says what will happen to the torn tail: the default is
+		// to leave it in place (the resume works without it), and the write side
+		// will then refuse to append onto it — so the repair knob is named for an
+		// operator who wants the tail gone and appending resumed.
+		repairHint := ""
+		if !trunc.Removed {
+			repairHint = "; set " + resumeRepairTailEnv + "=" + config.EnvBoolOn + " to drop it and allow appending again"
+		}
+		log.Printf("\U0001f9f9 resume: %s: %s%s", rawLogPath, trunc.Detail(), repairHint)
 	}
 	if len(rawBody) == 0 {
 		recovered, dumpErr := loadCheckpointFromDump(rawLogPath)

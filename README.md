@@ -908,8 +908,8 @@ gopi is **not** "does everything". These are deliberate trade-offs, not a to-do 
 | What you want | Where |
 |---|---|
 | **Install on a fresh machine, and exactly what is required** | [`INSTALL.md`](INSTALL.md) |
-| **Every CLI verb in full** | [`COMMANDS.md`](COMMANDS.md) — 421 lines, by verb |
-| **Every config key's default, precedence, and the line that reads it** | [`CONFIG.md` (raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md) — 1649 lines. GitHub's blob view refuses files this large; use the raw link or `gopi --help-env`. |
+| **Every CLI verb in full** | [`COMMANDS.md`](COMMANDS.md) — 439 lines, by verb |
+| **Every config key's default, precedence, and the line that reads it** | [`CONFIG.md` (raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md) — 1758 lines. GitHub's blob view refuses files this large; use the raw link or `gopi --help-env`. |
 | **The official description of a subsystem** | [`man/`](man/) — 14 pages |
 | **Why the code looks this way** | [`PROJECT.md`](PROJECT.md) — 43 engineering rules |
 | **The measurements behind design decisions** | [`devdoc/`](devdoc/) — each declares its doc-class on line 1 |

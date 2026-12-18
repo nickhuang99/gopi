@@ -415,6 +415,20 @@ func chatApplyResumeFlags(sess *chatSession, noEditor, noColor, verbose *bool,
 			applied = append(applied, f)
 			continue
 		}
+		if f == chatFlagTools || f == chatFlagNoTools {
+			// The tools switch is the ONE that now has two spellings, and the
+			// command line is never removed by the record: a run that stated
+			// --tools or --no-tools keeps its own choice, and the recorded word
+			// is reported as superseded.
+			if sess.toolsStated {
+				superseded = append(superseded, f)
+				continue
+			}
+			if chatREPLSwitch(f, sess, noEditor, noColor, verbose) {
+				applied = append(applied, f)
+			}
+			continue
+		}
 		if chatREPLSwitch(f, sess, noEditor, noColor, verbose) {
 			applied = append(applied, f)
 		}

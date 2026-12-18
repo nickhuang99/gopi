@@ -288,6 +288,12 @@ line, so the entries below name the address that runs.
 - **`gopi tool voice_input`** — speech-to-text via Fun-ASR-Nano
   (`cmd/agent/cli_voice.go:21`); a CLI verb only, because transcription happens
   before the model sees anything (`internal/toolnames/names.go:170`).
+  The DeepSeek fallback engine is `--engine deepseek` (`POST /v1/tools/asr`,
+  reusing the model endpoint's `api_key`; batch only — see
+  `devdoc/deepseek-voice-api.md`).
+- **`gopi tool voice_output`** — text to speech via the DeepSeek TTS endpoint
+  (`POST /v1/tools/tts`), writing the audio to `--out speech.wav`
+  (`cmd/agent/cli_voice_deepseek.go`).
 
 ### 3.5 Searching the code and the web
 
@@ -352,6 +358,7 @@ line, so the entries below name the address that runs.
 | draw a diagram/table in characters | `gopi tool canvas FILE` | the cell-grid renderer, CJK-safe (`cmd/agent/cli_canvas.go`) |
 | make a GIF from PNG frames | `gopi tool gif …` | the time dimension of the picture surface (`cmd/agent/cli_gif.go:124`) |
 | read text out of an image | `gopi tool vision_analyze <png>` | the vision tool as a command (`cmd/agent/cli_vision.go:43`) |
+| turn text into a spoken audio file | `gopi tool voice_output "<text>" --out speech.wav` | DeepSeek TTS (`cmd/agent/cli_voice_deepseek.go`) |
 | search the code by symbol | `gopi tool code-search <symbol>` | the `code_search` mirror (`cmd/agent/cli_code_search.go:92`) |
 | search code/docs by text | `gopi tool keyword_search "<regex>"` | the `keyword_search` mirror (`cmd/agent/cli_keyword_search.go:174`) |
 | search the web | `gopi web search "<query>"` | the grouped form of the tool (`cmd/agent/cli_web.go:115`) |

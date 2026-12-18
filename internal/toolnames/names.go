@@ -168,6 +168,12 @@ const (
 	// model tool, because transcription happens before the model sees
 	// anything: the text lands in the user's input box for review.
 	ToolVoiceInput = "voice_input"
+	// ToolVoiceOutput is the speech-SYNTHESIS entry point (text → audio file,
+	// DeepSeek TTS). Same class as ToolVoiceInput beside it: a CLI verb only,
+	// no model tool — a synthesized file is an artifact the operator asked for
+	// by running the verb, not something the model decides to produce inside
+	// a reasoning loop.
+	ToolVoiceOutput = "voice_output"
 	// ToolScreenCapture is the live-X11-desktop capture tool (the "eye" of
 	// the computer-use loop). Its value is the exact tool_use name the LLM
 	// emits; the CLI mirror is CliVerbScreenCapture (the same string, so

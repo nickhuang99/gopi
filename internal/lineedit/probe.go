@@ -118,6 +118,14 @@ const (
 	// probeDrainReads bounds how many reads that evacuation makes, so a
 	// terminal that keeps writing cannot keep the exit path here.
 	probeDrainReads = 16
+	// answerCarryWaitMS bounds how long the read path waits for the
+	// continuation of a reply prefix it already holds (a pty can split one
+	// escape answer across two reads). It is a bound on ONE liveness poll
+	// inside the caller's own wait, never a fixed answer window: the answer
+	// grammar, not a timer, decides what is discarded.
+	answerCarryWaitMS = 30
+	// answerCarrySliceMS is the poll slice used inside that carry wait.
+	answerCarrySliceMS = 5
 )
 
 // probeDepthQueries is HOW MANY questions in the probe's own query list ask for
@@ -1258,4 +1266,223 @@ func (p *probeParse) applyCapability(name, value string) {
 		p.m.RGB = value != "" && value != "0"
 		p.m.depthAnswers++
 	}
+}
+
+// scanProbeAnswer classifies the bytes at p[0:] against the STRICT answer
+// grammar of every query the probes write at startup: the keyboard-protocol
+// reply (`CSI ? … u`), DA1 (`CSI ? … c`), the cursor position report
+// (`CSI … R`), the OSC 11 background-colour report and XTGETTCAP answers
+// (`DCS 1+r` / `DCS 0+r`), plus the bare forms scanBareReplyBundle claims.
+//
+// WHY THIS EXISTS beside probeReplyLen: probeReplyLen accepts ANY CSI/OSC/DCS
+// string, which is fine while a probe owns the descriptor for a bounded window
+// but wrong at the editor's read seam — an arrow key (`CSI A`) is a CSI too, and
+// stripping it as an "answer" would eat the operator's typing. A late answer
+// arriving after the fixed probe tails closed (a remote SSH/Termux round trip
+// of 100ms+) is still an ANSWER, so the read path needs a grammar that claims
+// exactly the shapes a terminal can answer our questions with, and never a key.
+//
+// Verdicts mirror the bare scanner: probeScanComplete (n = byte length),
+// probeScanPrefix (p is a proper prefix; hold for the next read), probeScanNo.
+const (
+	probeScanNo = iota
+	probeScanPrefix
+	probeScanComplete
+)
+
+// probeScanAnswer is the one classifier the read path uses for both the ESC
+// introducer forms and the bare (introducer-stripped) bundles.
+func probeScanAnswer(p []byte) (int, int) {
+	if len(p) == 0 {
+		return 0, probeScanPrefix
+	}
+	if p[0] != 0x1b {
+		n, v := scanBareReplyBundle(p)
+		switch v {
+		case bareScanComplete:
+			return n, probeScanComplete
+		case bareScanPrefix:
+			return 0, probeScanPrefix
+		}
+		return 0, probeScanNo
+	}
+	if len(p) < 2 {
+		return 0, probeScanPrefix
+	}
+	switch p[1] {
+	case sgr.CSIStart:
+		return probeScanCSI(p)
+	case sgr.OSCIntro:
+		return probeScanOSC11(p)
+	case sgr.DCS[1]:
+		return probeScanDCS(p)
+	}
+	return 0, probeScanNo
+}
+
+// probeScanCSI claims only the three CSI replies the startup queries ask for:
+// CPR (digits/semicolons then `R`), DA1 (`?` + params then `c`) and the
+// keyboard protocol reply (`?` + digits then `u`). Any other CSI — an arrow key,
+// an SGR mouse report, a paste marker — is NOT an answer (probeScanNo).
+func probeScanCSI(p []byte) (int, int) {
+	if len(p) < 3 {
+		return 0, probeScanPrefix
+	}
+	i := 2
+	private := p[i] == sgr.PrivatePrefix
+	if private {
+		i++
+	}
+	bodyStart := i
+	// Parameters: digits and ';' only until the final byte.
+	for i < len(p) {
+		c := p[i]
+		if c >= sgr.FinalByteMin && c <= sgr.FinalByteMax {
+			switch {
+			case !private && c == finalCPR && i > bodyStart:
+				return i + 1, probeScanComplete
+			case private && c == sgr.FinalDA1:
+				return i + 1, probeScanComplete
+			case private && c == sgr.FinalCSIu && i > bodyStart:
+				return i + 1, probeScanComplete
+			}
+			return 0, probeScanNo
+		}
+		if !((c >= '0' && c <= '9') || c == ';') {
+			return 0, probeScanNo
+		}
+		if i-bodyStart >= probePartialBytes {
+			return 0, probeScanNo
+		}
+		i++
+	}
+	return 0, probeScanPrefix
+}
+
+// probeScanOSC11 claims `ESC ] 11 ; rgb:<payload>` terminated by BEL or ST —
+// the exact OSC 11 report the background-colour query asks for. Any other OSC
+// (a title sequence, an OSC 8 hyperlink) is left to the operator.
+func probeScanOSC11(p []byte) (int, int) {
+	head := sgr.OSC + bareOSC11Head
+	for k := 0; k < len(head); k++ {
+		if k >= len(p) {
+			return 0, probeScanPrefix
+		}
+		if p[k] != head[k] {
+			return 0, probeScanNo
+		}
+	}
+	for i := len(head); i < len(p); i++ {
+		if p[i] == oscBEL {
+			return i + 1, probeScanComplete
+		}
+		if p[i] == sgr.Esc {
+			if i+1 >= len(p) {
+				return 0, probeScanPrefix
+			}
+			if p[i+1] == oscSTFinal {
+				return i + 2, probeScanComplete
+			}
+			return 0, probeScanNo
+		}
+		if i-len(head) >= bareDCSMaxValueHexLen {
+			return 0, probeScanNo
+		}
+	}
+	return 0, probeScanPrefix
+}
+
+// probeScanDCS claims an XTGETTCAP answer (`ESC P 1 + r …` or `ESC P 0 + r …`,
+// optional spaces around the punctuation) terminated by BEL or ST, whose hex
+// name is one of the capabilities the probe asked for. Anything else is not an
+// answer.
+func probeScanDCS(p []byte) (int, int) {
+	i := 2
+	// Optional leading spaces before the status digit (ctlseqs spells the
+	// answer with spaces; real terminals omit them).
+	for i < len(p) && p[i] == ' ' {
+		i++
+	}
+	if i >= len(p) {
+		return 0, probeScanPrefix
+	}
+	if p[i] != bareDCSStatusValid && p[i] != bareDCSStatusUnknown {
+		return 0, probeScanNo
+	}
+	i++
+	rest := []byte{'+', 'r'}
+	for _, want := range rest {
+		if i >= len(p) {
+			return 0, probeScanPrefix
+		}
+		if p[i] == ' ' {
+			i++
+			if i >= len(p) {
+				return 0, probeScanPrefix
+			}
+		}
+		if p[i] != want {
+			return 0, probeScanNo
+		}
+		i++
+	}
+	// The hex payload up to the terminator must contain a capability name this
+	// probe asked for at its head (dense or spaced spelling is decoded by
+	// interpretAnswers; here the strict check keeps a random DCS from being
+	// claimed as an answer).
+	payloadStart := i
+	for i < len(p) {
+		if p[i] == oscBEL {
+			return probeScanDCSFinish(payloadStart, i, p, i+1)
+		}
+		if p[i] == sgr.Esc {
+			if i+1 >= len(p) {
+				return 0, probeScanPrefix
+			}
+			if p[i+1] == oscSTFinal {
+				return probeScanDCSFinish(payloadStart, i, p, i+2)
+			}
+			return 0, probeScanNo
+		}
+		if i-payloadStart >= bareDCSMaxValueHexLen {
+			return 0, probeScanNo
+		}
+		i++
+	}
+	return 0, probeScanPrefix
+}
+
+// probeScanDCSFinish validates the payload [start:end) of a DCS answer against
+// the capability names the probe asks and returns the terminator-inclusive end.
+func probeScanDCSFinish(start, end int, p []byte, total int) (int, int) {
+	payload := strings.ToLower(string(p[start:end]))
+	for _, hx := range bareCapabilityHexNames() {
+		if strings.HasPrefix(payload, hx) {
+			return total, probeScanComplete
+		}
+	}
+	return 0, probeScanNo
+}
+
+// stripProbeAnswers removes COMPLETE terminal answers — in every wire spelling
+// the startup queries can be answered in — from a raw input read, keeping all
+// other bytes in order. It is the timing-independent seam: a reply that arrives
+// after the fixed probe windows (a remote round trip of 100ms or more) is still
+// an answer, not the operator's typing. Only strict answer grammar is removed
+// (probeScanAnswer); partial or near-miss bytes stay input (Rule 15).
+func stripProbeAnswers(p []byte) []byte {
+	if len(p) == 0 {
+		return p
+	}
+	out := make([]byte, 0, len(p))
+	for i := 0; i < len(p); {
+		n, v := probeScanAnswer(p[i:])
+		if n > 0 && v == probeScanComplete {
+			i += n
+			continue
+		}
+		out = append(out, p[i])
+		i++
+	}
+	return out
 }

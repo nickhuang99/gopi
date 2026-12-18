@@ -388,6 +388,16 @@ var verbAliases = []verbAlias{
 		reason:    "draw a character canvas from a script (cells, layers, CJK-safe); `gopi tool canvas` is the command",
 	},
 	{
+		// The leaf the tool group serves and the top level does not — the same
+		// class as `canvas` above and refused for the same reason: a bare
+		// `gopi voice_output` must not fall through to the bare-prompt path
+		// and buy a real agent run.
+		alias:     CliVerbVoiceOutput,
+		canonical: toolHome(CliVerbVoiceOutput),
+		retired:   true,
+		reason:    "synthesize speech (DeepSeek TTS) and write an audio file; `gopi tool voice_output` is the command",
+	},
+	{
 		// The bare word the group serves and the top level does not (task
 		// 01a19be7…, 2026-11-02). `gopi tool tokens` is its one door, and until
 		// this row existed the bare word was in NO vocabulary — measured in an

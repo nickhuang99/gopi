@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/nickhuang99/gopi/internal/cliverbs"
 	"github.com/nickhuang99/gopi/internal/taskverbs"
+	"github.com/nickhuang99/gopi/internal/toolnames"
 	"github.com/nickhuang99/gopi/internal/tools"
 )
 
@@ -174,6 +175,11 @@ const (
 	// that holds no CJK font. Named through cliverbs so the positional guard's
 	// leaf vocabulary and this dispatch word are one definition (Rule 14).
 	CliVerbCanvas = cliverbs.Canvas
+	// CliVerbVoiceOutput is the `gopi tool voice_output` verb — synthesize
+	// speech with the DeepSeek TTS endpoint and write an audio file. The
+	// tool's own underscore spelling (the ToolVoiceOutput constant), reached
+	// only through the tool group like every other local tool.
+	CliVerbVoiceOutput = toolnames.ToolVoiceOutput
 	// CliVerbSandbox is the `gopi tool sandbox` verb — the ONE agent-sandbox
 	// initializer's CLI face (create/show). It exists so a script, a briefing or
 	// a human gets the STANDARD private profile by asking for it, instead of

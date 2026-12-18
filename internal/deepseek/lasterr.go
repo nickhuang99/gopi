@@ -86,7 +86,7 @@ func (lf *LastHTTPFailure) RecordForTest(status int, body []byte, stream bool) {
 
 // recordClientFailure is the package-level hook the send paths call.
 func (c *Client) recordClientFailure(status int, body []byte, stream bool, terr error) {
-	c.LastErrDetail.record(status, body, c.claudeMessagesURL(), stream, terr)
+	c.LastErrDetail.record(status, body, c.resolvedMessagesURL(), stream, terr)
 }
 
 // Named constants — Rule 1.

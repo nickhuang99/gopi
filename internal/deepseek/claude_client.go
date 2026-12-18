@@ -995,7 +995,7 @@ func (c *Client) claudeChatLadderRoundtrip(ctx context.Context, req *ClaudeReque
 		return 0, nil, fmt.Errorf("deepseek: failed to marshal request: %w", err)
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.claudeMessagesURL(), bytes.NewReader(reqBody))
+		c.resolvedMessagesURL(), bytes.NewReader(reqBody))
 	if err != nil {
 		return 0, nil, fmt.Errorf("deepseek: failed to create request: %w", err)
 	}
@@ -1092,13 +1092,18 @@ func (c *Client) ClaudeChat(ctx context.Context, req *ClaudeRequest) (*ClaudeRes
 	// and a slice json.Marshal allocated is never written to again, so a later
 	// mutation of req cannot reach the bytes already sent.
 	var sentReqBody []byte
+	// Explicit declaration (settings/env/flag "endpoint_protocol": "openai")
+	// installs the in-process Anthropic→OpenAI bridge before the first send;
+	// "auto" leaves it to the 404 probe below (endpoint_protocol.go).
+	c.maybeInstallDeclaredBridge()
+	resolvedURL := c.resolvedMessagesURL()
 	operation := func() (*http.Response, error) {
 		reqBody, err := json.Marshal(req)
 		if err != nil {
 			return nil, fmt.Errorf("deepseek: failed to marshal request: %w", err)
 		}
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
-			c.claudeMessagesURL(), bytes.NewReader(reqBody))
+			resolvedURL, bytes.NewReader(reqBody))
 		if err != nil {
 			return nil, fmt.Errorf("deepseek: failed to create request: %w", err)
 		}
@@ -1125,6 +1130,20 @@ func (c *Client) ClaudeChat(ctx context.Context, req *ClaudeRequest) (*ClaudeRes
 	}
 
 	resp, err := c.retryDo(ctx, operation)
+	if err != nil && c.recoverFromNotFound(ctx, lastHTTPStatus, req.Model) {
+		// One retry after the 404 probe adopted a candidate URL or the
+		// in-process OpenAI bridge (endpoint_protocol.go). The probe runs at
+		// most once per client, so this can fire once per round at most.
+		lastHTTPStatus, lastHTTPBody = 0, nil
+		resolvedURL = c.resolvedMessagesURL()
+		resp, err = c.retryDo(ctx, operation)
+	}
+	if err != nil && lastHTTPStatus == http.StatusNotFound {
+		// A 404 is a ROUTE problem, never a request-shape problem: no
+		// minimal-core re-send can reach a path that does not exist. Return
+		// the error with the actionable endpoint hint (endpoint_protocol.go).
+		return nil, c.notFoundError(err, lastHTTPBody)
+	}
 	if err != nil {
 		// DETERMINISTIC 4xx (provider-neutral): one minimal-core degradation
 		// re-send — strip all optional/extension params, keep the greatest
@@ -1263,13 +1282,15 @@ func (c *Client) ClaudeChatStream(ctx context.Context, req *ClaudeRequest) (<-ch
 	// the full rationale). This path records what it SENT, including
 	// `"stream":true`, instead of re-serializing req afterwards.
 	var sentReqBody []byte
+	c.maybeInstallDeclaredBridge()
+	resolvedURL := c.resolvedMessagesURL()
 	operation := func() (*http.Response, error) {
 		reqBody, err := json.Marshal(req)
 		if err != nil {
 			return nil, fmt.Errorf("deepseek: failed to marshal request: %w", err)
 		}
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
-			c.claudeMessagesURL(), bytes.NewReader(reqBody))
+			resolvedURL, bytes.NewReader(reqBody))
 		if err != nil {
 			return nil, fmt.Errorf("deepseek: failed to create request: %w", err)
 		}
@@ -1297,6 +1318,14 @@ func (c *Client) ClaudeChatStream(ctx context.Context, req *ClaudeRequest) (<-ch
 	}
 
 	resp, err := c.retryDo(ctx, operation)
+	if err != nil && c.recoverFromNotFound(ctx, lastHTTPStatus, req.Model) {
+		lastHTTPStatus, lastHTTPBody = 0, nil
+		resolvedURL = c.resolvedMessagesURL()
+		resp, err = c.retryDo(ctx, operation)
+	}
+	if err != nil && lastHTTPStatus == http.StatusNotFound {
+		return nil, c.notFoundError(err, lastHTTPBody)
+	}
 	if err != nil {
 		// DETERMINISTIC 4xx on the STREAMING path: no client-side minimal-core
 		// re-send here. The agent layer owns the stream→non-stream fallback
@@ -1339,7 +1368,7 @@ func (c *Client) claudeStreamLadderRoundtrip(ctx context.Context, req *ClaudeReq
 		return 0, nil, fmt.Errorf("deepseek: failed to marshal request: %w", err)
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.claudeMessagesURL(), bytes.NewReader(reqBody))
+		c.resolvedMessagesURL(), bytes.NewReader(reqBody))
 	if err != nil {
 		return 0, nil, fmt.Errorf("deepseek: failed to create request: %w", err)
 	}

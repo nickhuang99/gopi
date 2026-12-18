@@ -206,6 +206,11 @@ var toolLeafCommands = []toolLeafCommand{
 		desc: "Draw a character canvas from a line-oriented script (size / layer / box / text / arrow / bar / legend) and print it.",
 	},
 	{
+		word: CliVerbVoiceOutput,
+		form: "<text> | --text-file FILE --out speech.wav [--voice stella|tide] [--format wav|pcm]",
+		desc: "Text to speech via the DeepSeek TTS endpoint — writes the audio to a file.",
+	},
+	{
 		word: CliVerbTokens,
 		form: "--file <path> | --prompt '<text>' | …",
 		desc: "Count tokens: a text file, a session's verification rows, or a request against its server number.",
@@ -349,6 +354,7 @@ var toolSubcommandPredicates = map[string]func([]string) bool{
 	CliVerbSandbox:              isSandboxSubcommand,
 	toolnames.ToolText2img:      isText2imgSubcommand,
 	toolnames.ToolVoiceInput:    isVoiceSubcommand,
+	CliVerbVoiceOutput:          isVoiceOutputSubcommand,
 	CliVerbWeb:                  isWebSubcommand,
 }
 

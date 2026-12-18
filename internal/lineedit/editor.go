@@ -2024,7 +2024,12 @@ func (e *Editor) applyRead(data []byte) (Result, bool, error) {
 	// read that is nothing but such answers carries no input, and a read that
 	// MIXES an answer with typing keeps the typing, in order. Rule 15: only an
 	// exactly-matching bundle is removed; any near-miss stays the operator's.
-	data = stripBareReplyBundles(data)
+	// THE ANSWER GRAMMAR IS TIMING-INDEPENDENT HERE: a reply that arrives
+	// after the fixed probe windows (remote SSH/Termux latency) is still the
+	// terminal's answer to a query this run wrote, never the operator's typing.
+	// Full introducer forms (ESC ]11;rgb…, ESC [r;cR, ESC P1+r…) and the bare
+	// bundles are both claimed; any non-answer byte stays input, in order.
+	data = stripProbeAnswers(data)
 	if len(data) == 0 {
 		return Result{}, false, nil
 	}
