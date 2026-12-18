@@ -25,8 +25,23 @@ Or build from source (Go 1.24+, nothing else). `--depth 1` is 35 MB instead of
 git clone --depth 1 https://github.com/nickhuang99/gopi.git && cd gopi && make build
 ```
 
-Then `gopi config setup` (idempotent) and `gopi chat`. **One API key** is all it
-takes to talk to a model.
+Then, from zero to a model reply (**one API key** is all it takes; `gopi` below is
+`./bin/gopi` if you built from source and did not `make install`):
+
+```bash
+gopi config setup                # 1. create ~/.gopi/settings.json (a template) + the ledger
+$EDITOR ~/.gopi/settings.json    # 2. put your DeepSeek API key in "api_key"
+gopi chat                        # 3. talk
+```
+
+Get a key at <https://platform.deepseek.com/> → **API keys** → **Create an API key** (copy it
+right away — the full key is shown once). Never put a real key in a file you commit. If you
+prefer not to edit the file, export it in your shell instead — the env var wins:
+`export ANTHROPIC_AUTH_TOKEN='sk-...'` and `export ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'`.
+**Note for the prebuilt install:** `install.sh` downloads one binary and no repository
+files, so there is no `settings.example.json` on disk — the settings file is the template
+`gopi config setup` wrote for you (a source clone also has `settings.example.json`). Full
+details: [INSTALL.md](INSTALL.md).
 
 
 **Delegation by default.** Most coding agents stop and ask before each step —
@@ -73,21 +88,41 @@ chain ([recipe](docs/quickstart.md)).*
 
 ## The 30-second version
 
+**Prebuilt** (no toolchain):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nickhuang99/gopi/master/install.sh | sh
+```
+
+**Or from source** (Go 1.24+):
+
 ```bash
 git clone --depth 1 https://github.com/nickhuang99/gopi.git && cd gopi
 make build
 ./bin/gopi --version
 ```
 
-Then:
+Then, in both cases (`gopi` below is `./bin/gopi` if you built from source and did not
+`make install`):
 
 ```bash
-./bin/gopi config setup      # idempotent: fills in what is missing, touches nothing that exists
-./bin/gopi chat              # start talking
+gopi config setup                # idempotent: creates ~/.gopi/settings.json (a template) + ledger
+$EDITOR ~/.gopi/settings.json    # put your DeepSeek API key in "api_key"
+gopi chat                        # start talking
 ```
 
-You need **Go 1.24+** to build, and **one API key** to talk to a model.
-Nothing else — no Node, no Python, no Docker, no `node_modules`.
+The key is yours: get one at <https://platform.deepseek.com/> → **API keys** → **Create an API
+key**, and copy it immediately (it is shown once). The whole settings file is three lines:
+
+```json
+{ "api_key": "sk-...", "base_url": "https://api.deepseek.com/anthropic", "model": "deepseek-flash" }
+```
+
+Or skip the file and export `ANTHROPIC_AUTH_TOKEN='sk-...'` (plus `ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'`);
+the environment variable wins over the file. Without a key, `gopi config setup` still exits 0
+and says the profile is **not run-ready**, naming the file and the field to fill; every
+command that does not call a model still works. `gopi config show` tells you which key is in
+force without printing it. Nothing else is needed — no Node, no Python, no Docker, no `node_modules`.
 
 ---
 
@@ -562,12 +597,29 @@ gopi ships **no credentials**. It is built around **DeepSeek**; the model name i
 <https://platform.deepseek.com/>.
 
 ```bash
-cp settings.example.json ~/.gopi/settings.json
-$EDITOR ~/.gopi/settings.json       # replace "PUT-YOUR-OWN-DEEPSEEK-KEY-HERE"
+gopi config setup                 # writes ~/.gopi/settings.json from a template (idempotent)
+$EDITOR ~/.gopi/settings.json     # set "api_key" to your key, then confirm with: gopi config show
 ```
 
-Without a key gopi still starts, and every command that does not call a model still
-works — it tells you which key is missing instead of failing silently.
+If you cloned the repository, `settings.example.json` is there as a fuller annotated template
+(it also carries the optional paths/notify/voice keys) — copy it over the file `config setup`
+just created, then replace the `PUT-YOUR-OWN-DEEPSEEK-KEY-HERE` placeholder. **A prebuilt
+install (`install.sh`) ships no repository files, so there is no `settings.example.json` on
+disk**; the template `gopi config setup` wrote is the file to edit.
+
+Or skip the file and use an environment variable:
+
+```bash
+export ANTHROPIC_AUTH_TOKEN='sk-your-own-deepseek-key'
+export ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'
+```
+
+Get a key at <https://platform.deepseek.com/>: sign in, open **API keys** in the left menu,
+click **Create API key**, name it, and copy the key at once — the full key is shown only
+once; if you lose it, revoke it and create a new one. The account also needs a balance for
+calls to succeed (top-up is on the platform too). The exact button labels may change —
+follow what the site shows. **gopi is a bring-your-own-key tool: an account is yours, the
+spend is yours, and nothing is proxied through us.**
 
 **Which model to point it at.** The three rows below are the providers with a real story
 here; anything else you may have read is either a compatible re-skin (last row) or
@@ -689,9 +741,9 @@ and `devdoc/audio-engine-config-surface.md`.
 ### Verify the install
 
 ```bash
-gopi config setup     # idempotent provisioning
+gopi config setup     # idempotent provisioning; reports run-ready vs NOT run-ready
 gopi config show      # the config IN FORCE, and which channel decided each value
-gopi chat             # start talking
+gopi chat             # start talking (needs a key — see "Bring your own key" above)
 ```
 
 `gopi config show` prints the **parsed result**, not the file, and beside each value
@@ -819,8 +871,11 @@ gopi is **not** "does everything". These are deliberate trade-offs, not a to-do 
 - **No MCP.** There is a plugin tree, but no Model Context Protocol client. Adding MCP
   means a new protocol plus a resident connection, which trades against "zero
   dependencies, one binary". **Awaiting a ruling, not awaiting implementation.**
-- **No hosted install script.** No `curl … | sh`. A script that comes off the network
-  and runs with your privileges is a dependency not pulled in lightly.
+- **The hosted install script is the one code we ship unbuilt — and it is checksum-verified.**
+  `install.sh` is a ~10 KB POSIX shell script that downloads the release binary, checks its
+  published sha256, proves it executes, and puts it in `~/.local/bin`. It does **not** verify a
+  signature (there is no signing key), so treat the checksum as an integrity check against
+  transport corruption, not as provenance. Building from source is the other supported path.
 - **It will not install software on someone else's machine for you.** Gathering
   evidence, probing and verifying are allowed; "install a third-party agent so a test
   can run once" is forbidden.
