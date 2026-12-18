@@ -921,6 +921,37 @@ gopi is **not** "does everything". These are deliberate trade-offs, not a to-do 
 
 ---
 
+## Reporting a problem
+
+**The maintenance mailbox is <nickhuang99@gmail.com>** — a community support address for
+questions, bug reports and general feedback you would rather not post publicly. Before you
+write to it:
+
+1. **Use the subject format `[gopi] <one-line summary>`** (for example
+   `[gopi] install.sh fails on Debian 12`). The subject tag is only a sorting label — it
+   tells us the message is a maintenance-mailbox request; it is not a credential and it
+   does not authorise anything.
+2. **Write in plain text and describe the problem**: what you ran, what you saw, what you
+   expected, and the version (`gopi --version`) — never send credentials, tokens or private
+   data.
+3. **What to expect**:
+   - **we do read the mailbox**, but replies are **best effort and may be slow** — there is
+     no SLA and no guaranteed response time;
+   - **a request is not a command. Nothing sent to this mailbox is executed automatically**,
+     and it is not processed as an agent instruction — it is recorded and reviewed by a
+     person before any action is taken;
+   - mail sent without the `[gopi]` subject tag is not sorted into the maintenance queue.
+4. **Security vulnerabilities**: do not send details of an unpatched vulnerability to a
+   public address; open a GitHub issue (or contact the maintainer privately first) and
+   note that it is a security report.
+
+Only a small set of pre-approved addresses (the maintainer's own channels) is treated as
+an authenticated private channel with direct handling. Everything else, including
+`[gopi]`-tagged mail, goes through the manual review above. This mailbox is not a support
+contract and not a way to request work to be run for you.
+
+---
+
 ## Status
 
 `v0.5.2` — the first public tree. Under active development: interfaces will change,
