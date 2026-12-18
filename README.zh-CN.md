@@ -852,3 +852,50 @@ revision: <你构建时那个提交>
 ## 许可证
 
 MIT —— 见 [`LICENSE`](LICENSE)。
+
+## 常见问题（FAQ）
+
+### 连本地 Ollama / OpenAI 兼容模型报 `404 page not found`
+
+gopi 说的是 **Anthropic Messages API**：默认 POST 到 `{base_url}/anthropic/messages`。
+而 Ollama 的 Anthropic 兼容端点在 `/v1/messages`，OpenAI 兼容端点在 `/v1/chat/completions`。
+
+如果你把 `base_url` 写成 `http://127.0.0.1:11434/v1`（OpenAI 风格的 base），gopi 会拼出
+`http://127.0.0.1:11434/v1/anthropic/messages`，Ollama 没有这个路由 —— 于是 404。
+模型端点回 404 说明是**路径/协议不匹配**，不是模型慢。
+
+**解法（Ollama，Anthropic 兼容）**：把 `base_url` 末尾的 `/v1` 去掉，并加 `messages_path`：
+
+```json
+{
+  "base_url": "http://127.0.0.1:11434",
+  "messages_path": "/v1/messages",
+  "model": "<你的模型，如 qwen3-coder>",
+  "api_key": "ollama"
+}
+```
+
+`messages_path` 是 settings.json 专用键（见 `CONFIG.md`）：非空时请求 URL 就是
+`{base_url}{messages_path}` 原样拼接 → `http://127.0.0.1:11434/v1/messages`。
+参考：[Ollama: Anthropic compatibility](https://docs.ollama.com/api/anthropic-compatibility)。
+
+**如果你的服务只支持 OpenAI 协议**（没有 Anthropic 端点），用 gopi 的协议代理挡在前面：
+
+```bash
+gopi tool proxy --upstream openai \
+  --openai-base-url http://127.0.0.1:11434/v1 \
+  --openai-model <model> --openai-key <key> --listen 127.0.0.1:8099
+```
+
+然后把 `base_url` 指向 `http://127.0.0.1:8099`。
+
+**怎么判断我的端点说哪种协议？** 发一个 Anthropic 形状的请求试试：
+
+```bash
+curl -s http://127.0.0.1:11434/v1/messages \
+  -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
+  -d '{"model":"<m>","max_tokens":32,"messages":[{"role":"user","content":"hi"}]}'
+```
+
+它能回答 → 端点说 Anthropic 协议（用 `messages_path=/v1/messages`）；只有 `/v1/chat/completions`
+能回答 → 是 OpenAI 协议（用 `gopi tool proxy`）。

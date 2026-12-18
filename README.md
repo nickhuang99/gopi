@@ -940,3 +940,52 @@ which is why it is not written down here.
 ## License
 
 MIT — see [`LICENSE`](LICENSE).
+
+## FAQ
+
+### Connecting a local Ollama / OpenAI-compatible model returns `404 page not found`
+
+gopi speaks the **Anthropic Messages API**: by default it POSTs to
+`{base_url}/anthropic/messages`. Ollama serves its Anthropic-compatible endpoint at
+`/v1/messages`, and its OpenAI-compatible endpoint at `/v1/chat/completions`.
+
+If you set `base_url` to `http://127.0.0.1:11434/v1` (an OpenAI-style base), gopi composes
+`http://127.0.0.1:11434/v1/anthropic/messages`, which Ollama does not serve — hence the 404.
+A 404 from the model endpoint means a **path/protocol mismatch**, not a slow model.
+
+**Fix (Ollama, Anthropic-compatible):** drop `/v1` from `base_url` and set `messages_path`:
+
+```json
+{
+  "base_url": "http://127.0.0.1:11434",
+  "messages_path": "/v1/messages",
+  "model": "<your model, e.g. qwen3-coder>",
+  "api_key": "ollama"
+}
+```
+
+`messages_path` is a settings-only key (`CONFIG.md`): when non-empty, the request URL is
+`{base_url}{messages_path}` verbatim → `http://127.0.0.1:11434/v1/messages`.
+References: [Ollama: Anthropic compatibility](https://docs.ollama.com/api/anthropic-compatibility).
+
+**If your server only speaks the OpenAI protocol** (no Anthropic endpoint), put gopi's
+protocol proxy in front:
+
+```bash
+gopi tool proxy --upstream openai \
+  --openai-base-url http://127.0.0.1:11434/v1 \
+  --openai-model <model> --openai-key <key> --listen 127.0.0.1:8099
+```
+
+then point `base_url` at `http://127.0.0.1:8099`.
+
+**Which protocol does my endpoint speak?** Try an Anthropic-shaped request:
+
+```bash
+curl -s http://127.0.0.1:11434/v1/messages \
+  -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' \
+  -d '{"model":"<m>","max_tokens":32,"messages":[{"role":"user","content":"hi"}]}'
+```
+
+If that answers, the endpoint speaks the Anthropic protocol (use `messages_path=/v1/messages`);
+if only `/v1/chat/completions` answers, it is OpenAI-protocol (use `gopi tool proxy`).
