@@ -592,9 +592,9 @@ GLM if you want; we just do not pretend the two cost the same.
 
 ### Bring your own key
 
-gopi ships **no credentials**. It is built around **DeepSeek**; the model name in
-`settings.example.json` is a placeholder you replace with your own key from
-<https://platform.deepseek.com/>.
+gopi ships **no credentials**. It is built around **DeepSeek**; the key is yours, from
+<https://platform.deepseek.com/>. (A source clone's `settings.example.json` carries a
+placeholder `PUT-YOUR-OWN-DEEPSEEK-KEY-HERE` to replace — never a real key.)
 
 ```bash
 gopi config setup                 # writes ~/.gopi/settings.json from a template (idempotent)
@@ -620,6 +620,11 @@ once; if you lose it, revoke it and create a new one. The account also needs a b
 calls to succeed (top-up is on the platform too). The exact button labels may change —
 follow what the site shows. **gopi is a bring-your-own-key tool: an account is yours, the
 spend is yours, and nothing is proxied through us.**
+
+Without a key gopi still starts, and every command that does not call a model still works —
+it tells you which key is missing instead of failing silently (`gopi config setup` marks the
+profile *not run-ready* and names the file/field; `gopi chat` exits 1 with
+`deepseek: ANTHROPIC_AUTH_TOKEN not set`).
 
 **Which model to point it at.** The three rows below are the providers with a real story
 here; anything else you may have read is either a compatible re-skin (last row) or
