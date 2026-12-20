@@ -759,6 +759,42 @@ with what you wrote, that is the page to read.
 **run**. macOS cross-compiles but has never been executed, Windows does not compile, and
 no other distribution is tested; the honest list is [`INSTALL.md` §6](INSTALL.md).
 
+### Using voice: talk to it, and hear its reply (1/2/3)
+
+`gopi chat` already runs with its tools on. Two voice features sit on top, and both
+work with **one key** — the DeepSeek key you already set — when the model endpoint is
+DeepSeek:
+
+**Dictation (speech → text).** Inside `gopi chat`:
+
+1. Type `/voice` and press Enter — voice mode starts (the status line turns to `rec`).
+2. Talk. Each transcript is appended to the editing line as it is recognised; the
+   screen shows `rec` while recording and `stt` while transcribing.
+3. Press **Esc** to stop, then **Enter** to send the line. (`/voice stop` also stops.
+   Typing `/v` opens a completion menu with two entries, `/voice` and `/version` —
+   write `/voice` or pick it and press Enter.)
+
+**Spoken replies (text → speech).** `/tts` is **ON by default for a DeepSeek model**
+(the model's final reply is read aloud after each turn):
+
+- `/tts` — toggle on/off for this session
+- `/tts off` — stop speaking (use this in an open-plan office)
+- `/tts on` — speak again
+- `/tts status` — the current state
+
+Turn it off for good in one of three channels: `--no-tts` on the command line,
+`GOPI_CHAT_TTS=0` in the environment, or `"chat_tts": false` in `settings.json`
+(the row in [CONFIG.md](CONFIG.md)). A non-DeepSeek model starts with `/tts` OFF and
+says nothing; `/tts` never speaks the reasoning stream, only the final reply, and it
+skips speaking while `/voice` is recording.
+
+**Where the settings file lives, per OS.** Linux (and macOS *if* you build from
+source; untested) — `~/.gopi/settings.json`. On Windows use WSL and the Linux path
+applies; a native Windows build does not exist. Setting `GOPI_HOME=/some/dir` moves
+the whole profile to `/some/dir/.gopi/` (settings, ledger and sessions together);
+`GOPI_SETTINGS` points at one specific settings file. `gopi config show` prints
+which file is actually in force.
+
 ---
 
 ## What it can do

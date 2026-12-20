@@ -685,6 +685,38 @@ gopi chat             # 开始对话（需要 key —— 见上文「自带 key�
 **平台：Ubuntu 22.04 LTS、x86-64、Go 1.24.x** —— 唯一跑过的组合。
 macOS、Windows、ARM、其他发行版都没测过；诚实清单在 [`INSTALL.md` §6](INSTALL.md)。
 
+### 语音：对着它说，听它念出来（1/2/3）
+
+`gopi chat` 默认就带工具在跑。语音是叠在上面的两件事，只要一个 key（你已经填好的
+那个 DeepSeek key）就能用 —— 模型端点是 DeepSeek 时：
+
+**听写（语音 → 文字）。** 在 `gopi chat` 里：
+
+1. 输入 `/voice` 并回车 —— 进入语音模式（状态行变成 `rec`）。
+2. 说话。每一段识别结果会**追加**到输入行；屏幕上 `rec` 表示正在录，`stt` 表示在转写。
+3. 按 **Esc** 停止，再按 **回车** 把这一行发出去。（`/voice stop` 也能停。
+   只打 `/v` 会弹补全菜单，里面有 `/voice` 和 `/version` 两项 —— 写全 `/voice`，
+   或在菜单里选它再回车。）
+
+**朗读回复（文字 → 语音）。** `/tts` 对 DeepSeek 模型是**默认开启**的（每轮把模型的
+最终回复念出来）：
+
+- `/tts` —— 本次会话里开关切换
+- `/tts off` —— 关掉（在开放办公室里用这个）
+- `/tts on` —— 再打开
+- `/tts status` —— 当前状态
+
+想永久关掉，三个通道任选：命令行加 `--no-tts`、环境变量 `GOPI_CHAT_TTS=0`、
+或 `settings.json` 里 `"chat_tts": false`（行见 [CONFIG.md](CONFIG.md)）。
+非 DeepSeek 模型启动时 `/tts` 是关的、并且不打任何提示行；`/tts` 只念最终回复，
+**不念思考过程**，而且 `/voice` 正在录音时它会跳过朗读。
+
+**配置文件在不同系统上放哪。** Linux（macOS 若从源码构建则相同，未实测）——
+`~/.gopi/settings.json`。Windows 用 WSL，按 Linux 的路径来；原生 Windows 版本不存在。
+设 `GOPI_HOME=/some/dir` 会把整个 profile 移到 `/some/dir/.gopi/`（配置文件、账本、
+会话一起）；`GOPI_SETTINGS` 只指定那一个配置文件。`gopi config show` 会打印实际
+生效的是哪一个文件。
+
 ---
 
 ## 它能做什么
