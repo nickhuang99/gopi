@@ -94,14 +94,14 @@
 #
 # Env knobs (all optional; the defaults below are this file's definition site):
 #   GOPI_WORKER_LAUNCHER=~/bin/gopi-worker-up.sh  the single launcher
-#   GOPI_WORKER_REPO=~/work/GoPi                  the checkout the launcher uses
+#   GOPI_WORKER_REPO=~/work/gopi                  the checkout the launcher uses
 #   GOPI_WORKER_N=1                               workers to ask for
 #   GOPI_WORKER_AUTOSTART_LOG=<gopi-dir>/logs/worker-autostart.log
 set -uo pipefail
 
 SELF="${0##*/}"
 LAUNCHER="${GOPI_WORKER_LAUNCHER:-$HOME/bin/gopi-worker-up.sh}"
-REPO="${GOPI_WORKER_REPO:-$HOME/work/GoPi}"
+REPO="${GOPI_WORKER_REPO:-$HOME/work/gopi}"
 N="${GOPI_WORKER_N:-1}"
 # The agent-session guard's refusal status, named (never an inline 3): the
 # FAILED line must spell out the code an operator reads, and a comparison

@@ -450,6 +450,11 @@ func applyFlag(cfg *Config, flag, value string) error {
 		cfg.RawLog = value
 	case "raw-log-dir":
 		cfg.RawLogDir = value
+	case RawLogMaxBytesFlagName:
+		// Stored as given and resolved by ONE function (config.RawLogMaxBytes /
+		// ParseRawLogMaxBytes): validating here would put a second opinion of
+		// what a size is in the parser (Rules 2/13/14).
+		cfg.RawLogMaxBytes = value
 	case "websearch-scripts-dir":
 		cfg.WebSearchScripts = value
 	case "db":

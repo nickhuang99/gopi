@@ -58,6 +58,8 @@ const (
 	// voice endpoints — the CLI rung of the three-channel knob whose env and
 	// settings rungs are config.AudioDeepseekBaseURLEnv / the deepseek block.
 	voiceFlagDeepseekBaseURL = config.AudioDeepseekBaseURLFlag
+	// voiceFlagDeepseekAPIKey is the CLI rung of the audio engine's own key.
+	voiceFlagDeepseekAPIKey = config.AudioDeepseekAPIKeyFlag
 	// voiceDeepseekFFmpegBin is the transcoder the mp3 path invokes.
 	voiceDeepseekFFmpegBin = "ffmpeg"
 	// voiceDeepseekTranscodeRateHz is the sampled rate the vendor accepts as
@@ -78,37 +80,75 @@ func voiceDeepseekBaseURL(opts *voiceOptions) string {
 	if cfg, err := config.FromSettingsFile(config.ResolveSettingsPath()); err == nil && cfg != nil {
 		base = config.ResolveAudioDeepseek(cfg).BaseURL
 	}
-	if v := strings.TrimSpace(opts.deepseekBaseURL); v != "" {
-		base = v
+	if opts != nil {
+		if v := strings.TrimSpace(opts.deepseekBaseURL); v != "" {
+			base = v
+		}
 	}
 	return deepseekvoice.BaseURLOf(base)
 }
 
-// voiceDeepseekAPIKey resolves the ONE DeepSeek key gopi already holds for the
-// model endpoint — the same resolver the agent loop uses, so the voice arm and
-// the model cannot disagree about which key is configured (Rule 2).
-func voiceDeepseekAPIKey() (string, error) {
-	cfg, err := deepseek.LoadConfig(deepseek.SettingsPath())
+// voiceDeepseekCredential resolves the DeepSeek voice engine's API key and the
+// SOURCE label a notice may print (never the value). Precedence (Rule 2, one
+// resolution): flag --deepseek-api-key > $GOPI_AUDIO_DEEPSEEK_API_KEY >
+// settings audio_engine_param.deepseek.api_key > the model endpoint's key
+// (ANTHROPIC_AUTH_TOKEN > DEEPSEEK_API_KEY > settings api_key, through
+// deepseek.ResolveClaudeAPIKeyWithSource). A placeholder on any rung is refused
+// before the request, naming the channel it came from.
+func voiceDeepseekCredential(opts *voiceOptions) (string, string, error) {
+	if opts != nil {
+		if v := strings.TrimSpace(opts.deepseekAPIKey); v != "" {
+			where := "--" + config.AudioDeepseekAPIKeyFlag
+			if err := deepseek.RefusePlaceholderCredential(where, v); err != nil {
+				return "", "", fmt.Errorf("deepseek voice: %w", err)
+			}
+			return v, where, nil
+		}
+	}
+	cfg, err := config.FromSettingsFile(config.ResolveSettingsPath())
 	if err != nil {
-		return "", fmt.Errorf("deepseek voice: read settings: %w", err)
+		return "", "", fmt.Errorf("deepseek voice: read settings: %w", err)
 	}
-	key, kerr := deepseek.ResolveClaudeAPIKey(cfg)
+	if p, src := config.ResolveAudioDeepseekWithSource(cfg); strings.TrimSpace(p.APIKey) != "" {
+		if err := deepseek.RefusePlaceholderCredential(src, p.APIKey); err != nil {
+			return "", "", fmt.Errorf("deepseek voice: %w", err)
+		}
+		return p.APIKey, src, nil
+	}
+	mcfg, err := deepseek.LoadConfig(deepseek.SettingsPath())
+	if err != nil {
+		return "", "", fmt.Errorf("deepseek voice: read settings: %w", err)
+	}
+	key, src, kerr := deepseek.ResolveClaudeAPIKeyWithSource(mcfg)
 	if kerr != nil {
-		return "", fmt.Errorf("deepseek voice needs the DeepSeek API key the model endpoint already uses: %w", kerr)
+		return "", "", fmt.Errorf("deepseek voice needs a DeepSeek API key (set %s, audio_engine_param.deepseek.api_key, or the model endpoint's key): %w", config.AudioDeepseekAPIKeyEnv, kerr)
 	}
-	return key, nil
+	return key, src, nil
+}
+
+// voiceDeepseekAPIKey keeps the value-only call shape for the request arms; the
+// source is what the notice prints.
+func voiceDeepseekAPIKey() (string, error) {
+	key, _, err := voiceDeepseekCredential(nil)
+	return key, err
 }
 
 // voiceDeepseekPrivacyNotice is the line every DeepSeek upload announces —
 // the same disclosure contract the Volcengine cloud arms keep: WHAT leaves
 // (the audio), WHERE it goes (the resolved endpoint), and HOW to get back
-// (--engine local). It carries no key value.
+// (--engine local). It prints the credential's SOURCE (channel name or path)
+// and never a key value.
 func voiceDeepseekPrivacyNotice(opts *voiceOptions) string {
+	cred := "unresolvable"
+	if _, src, err := voiceDeepseekCredential(opts); err == nil {
+		cred = "from " + src
+	}
 	return fmt.Sprintf(
-		"[voice] PRIVACY — engine %s UPLOADS the audio to %s%s; the recording leaves this machine. credential: the DeepSeek api_key already configured for the model endpoint. %s",
+		"[voice] PRIVACY — engine %s UPLOADS the audio to %s%s; the recording leaves this machine. credential: %s. %s",
 		config.AudioEngineDeepseek,
 		voiceDeepseekBaseURL(opts),
 		deepseekvoice.ASRPath,
+		cred,
 		voiceBackToLocalHint())
 }
 
@@ -119,8 +159,8 @@ func voiceReportDeepseekPrivacy(opts *voiceOptions) {
 // voiceDeepseekDepsReady answers "can this arm run?" BEFORE any audio moves:
 // a resolvable API key is the one dependency (there are no weights, no
 // runtime, no resource id).
-func voiceDeepseekDepsReady() string {
-	if _, err := voiceDeepseekAPIKey(); err != nil {
+func voiceDeepseekDepsReady(opts *voiceOptions) string {
+	if _, _, err := voiceDeepseekCredential(opts); err != nil {
 		return err.Error()
 	}
 	return ""
@@ -130,7 +170,7 @@ func voiceDeepseekDepsReady() string {
 // signature and error discipline as transcribeFileDoubao so every caller stays
 // engine-blind.
 func transcribeFileDeepseek(opts *voiceOptions, audioPath string) (string, time.Duration, error) {
-	key, err := voiceDeepseekAPIKey()
+	key, _, err := voiceDeepseekCredential(opts)
 	if err != nil {
 		return "", 0, err
 	}
@@ -248,6 +288,8 @@ var voiceOutputUsage = "usage: gopi tool voice_output <text> | --text-file FILE 
 	"  endpoint (ANTHROPIC_AUTH_TOKEN / DEEPSEEK_API_KEY / settings.json api_key);\n" +
 	"  no second key. Endpoint root: settings audio_engine_param.deepseek.base_url,\n" +
 	"  $" + config.AudioDeepseekBaseURLEnv + ", or --" + voiceFlagDeepseekBaseURL + ".\n" +
+	"  Key: settings audio_engine_param.deepseek.api_key, $" + config.AudioDeepseekAPIKeyEnv + ",\n" +
+	"  or --" + voiceFlagDeepseekAPIKey + " (outrank the model endpoint's key).\n" +
 	"  Limits: " + fmt.Sprintf("%d", deepseekvoice.MaxTTSTextRunes) + " characters per call.\n"
 
 // isVoiceOutputSubcommand reports whether argv begins with the voice_output
@@ -271,6 +313,7 @@ func runVoiceOutputSubcommand(args []string) int {
 	voiceID := ""
 	format := ""
 	baseURL := ""
+	apiKey := ""
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
@@ -279,7 +322,7 @@ func runVoiceOutputSubcommand(args []string) int {
 			return 0
 		case a == "--"+voiceOutputFlagOut || a == "--"+voiceOutputFlagVoice ||
 			a == "--"+voiceOutputFlagFormat || a == "--"+voiceOutputFlagTextFile ||
-			a == "--"+voiceFlagDeepseekBaseURL:
+			a == "--"+voiceFlagDeepseekBaseURL || a == "--"+voiceFlagDeepseekAPIKey:
 			if i+1 >= len(args) {
 				fmt.Fprintf(os.Stderr, "gopi tool voice_output: %s needs a value\n\n%s\n", a, voiceOutputUsage)
 				return voiceOutputExitUsage
@@ -297,6 +340,8 @@ func runVoiceOutputSubcommand(args []string) int {
 				textFile = strings.TrimSpace(v)
 			case "--" + voiceFlagDeepseekBaseURL:
 				baseURL = strings.TrimSpace(v)
+			case "--" + voiceFlagDeepseekAPIKey:
+				apiKey = strings.TrimSpace(v)
 			}
 		case strings.HasPrefix(a, "-") && a != "-":
 			fmt.Fprintf(os.Stderr, "gopi tool voice_output: unknown flag %q\n\n%s\n", a, voiceOutputUsage)
@@ -337,7 +382,7 @@ func runVoiceOutputSubcommand(args []string) int {
 		return voiceOutputExitUsage
 	}
 
-	key, err := voiceDeepseekAPIKey()
+	key, credSrc, err := voiceDeepseekCredential(&voiceOptions{deepseekAPIKey: apiKey})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gopi tool voice_output: %v\n", err)
 		return voiceOutputExitError
@@ -346,8 +391,8 @@ func runVoiceOutputSubcommand(args []string) int {
 	if resolvedBase == "" {
 		resolvedBase = voiceDeepseekBaseURL(&voiceOptions{})
 	}
-	fmt.Fprintf(os.Stderr, "[voice] PRIVACY — engine %s SAVES synthesized speech locally; the TEXT is sent to %s%s\n",
-		config.AudioEngineDeepseek, deepseekvoice.BaseURLOf(resolvedBase), deepseekvoice.TTSPath)
+	fmt.Fprintf(os.Stderr, "[voice] PRIVACY — engine %s SAVES synthesized speech locally; the TEXT is sent to %s%s. credential: from %s\n",
+		config.AudioEngineDeepseek, deepseekvoice.BaseURLOf(resolvedBase), deepseekvoice.TTSPath, credSrc)
 
 	speech, err := deepseekvoice.Speak(context.Background(), deepseekvoice.TTSOptions{
 		APIKey:  key,

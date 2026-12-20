@@ -715,25 +715,34 @@ func BuildClaudeRequest(model string, msgs []Message, systemPrompt, projectConte
 // api_key > error. The Anthropic-compatible endpoint uses the same DeepSeek
 // key, so DEEPSEEK_API_KEY is a valid fallback.
 func ResolveClaudeAPIKey(cfg *Config) (string, error) {
+	key, _, err := ResolveClaudeAPIKeyWithSource(cfg)
+	return key, err
+}
+
+// ResolveClaudeAPIKeyWithSource is ResolveClaudeAPIKey plus the SOURCE label the
+// caller may print (Rule 2: the key a run uses and the origin it reports come
+// from one resolution). The label names the channel and never the value.
+func ResolveClaudeAPIKeyWithSource(cfg *Config) (string, string, error) {
 	if k := os.Getenv(config.APIKeyEnv); k != "" {
 		if err := refusePlaceholderCredential(config.APIKeyEnv, k); err != nil {
-			return "", err
+			return "", "", err
 		}
-		return k, nil
+		return k, "env " + config.APIKeyEnv, nil
 	}
 	if k := os.Getenv(config.APIKeyFallbackEnv); k != "" {
 		if err := refusePlaceholderCredential(config.APIKeyFallbackEnv, k); err != nil {
-			return "", err
+			return "", "", err
 		}
-		return k, nil
+		return k, "env " + config.APIKeyFallbackEnv, nil
 	}
 	if cfg != nil && cfg.APIKey != "" {
-		if err := refusePlaceholderCredential("settings.json "+config.APIKeySettingsKey, cfg.APIKey); err != nil {
-			return "", err
+		const where = "settings.json " + config.APIKeySettingsKey
+		if err := refusePlaceholderCredential(where, cfg.APIKey); err != nil {
+			return "", "", err
 		}
-		return cfg.APIKey, nil
+		return cfg.APIKey, where, nil
 	}
-	return "", fmt.Errorf("deepseek: ANTHROPIC_AUTH_TOKEN not set (env, DEEPSEEK_API_KEY, or ~/.gopi/settings.json)")
+	return "", "", fmt.Errorf("deepseek: ANTHROPIC_AUTH_TOKEN not set (env, DEEPSEEK_API_KEY, or ~/.gopi/settings.json)")
 }
 
 // refusePlaceholderCredential stops a DOCUMENTED EXAMPLE from being sent as a
@@ -750,6 +759,13 @@ func ResolveClaudeAPIKey(cfg *Config) (string, error) {
 // The predicate is config's own (CredentialValueIsPlaceholder), the same one
 // `gopi config setup` asks before it claims "run-ready" — one question, one
 // answer (Rule 14), so the report and the client cannot disagree.
+// RefusePlaceholderCredential is the exported spelling of the same predicate so
+// other credential channels (the audio engine's own key) refuse placeholders
+// identically and name the channel (Rule 14: one question, one answer).
+func RefusePlaceholderCredential(where, value string) error {
+	return refusePlaceholderCredential(where, value)
+}
+
 func refusePlaceholderCredential(where, value string) error {
 	placeholder, marker := config.CredentialValueIsPlaceholder(value)
 	if !placeholder {

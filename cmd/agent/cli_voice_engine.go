@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/nickhuang99/gopi/internal/config"
+	"github.com/nickhuang99/gopi/internal/deepseek"
 	"github.com/nickhuang99/gopi/internal/doubaoasr"
+	"github.com/nickhuang99/gopi/internal/pricing"
 )
 
 // The voice_input ENGINE SEAM.
@@ -190,7 +192,7 @@ func voiceResolveEngine(opts *voiceOptions) string {
 	}
 	cfg, err := config.FromSettingsFile(config.ResolveSettingsPath())
 	if err != nil || cfg == nil {
-		return config.AudioEngineDefault
+		return voiceDefaultEngine(nil)
 	}
 	// cfg.AudioEngine already carries the settings rung AND the pre-rename
 	// translation (the load path folds "voice_engine" in and maps the old
@@ -198,6 +200,111 @@ func voiceResolveEngine(opts *voiceOptions) string {
 	// here; the call below is idempotent for a name that is already current.
 	if v := strings.TrimSpace(cfg.AudioEngine); v != "" {
 		return audioEngineName(v)
+	}
+	return voiceDefaultEngine(cfg)
+}
+
+// voiceAudioEnvNames are the ENVIRONMENT channels that carry audio-engine
+// configuration. The engine selector itself (AudioEngineEnv / its pre-rename
+// name) has already answered above; this list is what "the operator configured
+// some audio at all" means below the flag/env engine rungs — naming any of
+// these is a statement about the audio surface, so the unconfigured-DeepSeek
+// fallback (voiceDefaultEngine) must NOT override it.
+func voiceAudioEnvNames() []string {
+	names := []string{
+		config.AudioAPIKeyEnv,
+		config.AudioKeyFileEnv,
+		config.AudioAPIBaseURLEnv,
+		config.AudioResourceIDEnv,
+		config.AudioHotwordsEnv,
+		config.AudioAppIDEnv,
+		config.AudioTokenEnv,
+		config.AudioStreamEndpointEnv,
+		config.AudioLocalModelsEnv,
+		config.AudioLocalRuntimeEnv,
+		config.AudioDeepseekAPIKeyEnv,
+		config.AudioDeepseekBaseURLEnv,
+	}
+	return append(names, config.AudioLegacyParamEnvNames...)
+}
+
+// voiceSettingsCarryAudioConfig reports whether the settings DOCUMENT carries
+// any audio configuration at all — the engine selector, the nested parameter
+// block, or any pre-rename audio key.
+func voiceSettingsCarryAudioConfig(cfg *config.Config) bool {
+	if cfg == nil {
+		return false
+	}
+	if strings.TrimSpace(cfg.AudioEngine) != "" {
+		return true
+	}
+	keys := []string{
+		config.AudioEngineSettingsKey,
+		config.AudioEngineParamSettingsKey,
+		config.AudioEngineLegacySettingsKey,
+	}
+	keys = append(keys, config.AudioLegacyParamSettingsKeys...)
+	for _, k := range keys {
+		if cfg.SettingsCarriesKeyInDecoded(k) {
+			return true
+		}
+	}
+	return false
+}
+
+// voiceEnvCarriesAudioConfig reports whether the environment names any audio
+// configuration (the parameter channels above, or a pre-rename engine env).
+func voiceEnvCarriesAudioConfig() bool {
+	if strings.TrimSpace(os.Getenv(config.AudioEngineLegacyEnv)) != "" {
+		return true
+	}
+	for _, name := range voiceAudioEnvNames() {
+		if strings.TrimSpace(os.Getenv(name)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// voiceDeepseekDefaultAvailable reports whether the model endpoint is DeepSeek
+// AND a DeepSeek API key resolves — the operator ruling of 2026-12-19: a
+// configuration with NO audio configuration at all defaults to the DeepSeek ASR
+// engine when, and only when, the operator already uses a DeepSeek LLM with a
+// resolvable key. Both questions go through the model endpoint's OWN resolvers
+// (deepseek.ResolveModel, pricing.ProviderOfModel, and
+// deepseek.ResolveClaudeAPIKeyWithSource) so the answer cannot disagree with
+// the key the agent itself would use (Rule 2).
+func voiceDeepseekDefaultAvailable() bool {
+	dcfg, err := deepseek.LoadConfig(deepseek.SettingsPath())
+	if err != nil {
+		return false
+	}
+	model := strings.ToLower(strings.TrimSpace(deepseek.ResolveModel(dcfg)))
+	if pricing.ProviderOfModel(model) != pricing.DeepSeek {
+		return false
+	}
+	if _, _, kerr := deepseek.ResolveClaudeAPIKeyWithSource(dcfg); kerr != nil {
+		return false
+	}
+	return true
+}
+
+// voiceDefaultEngine is the TERMINAL default of the engine resolution chain,
+// reached ONLY when no channel chose an engine. It is the ONE place the
+// 2026-12-19 operator ruling lives:
+//
+//   - NO audio configuration at all (no audio settings key, no audio env
+//     channel) AND the LLM is DeepSeek with a resolvable key → the DeepSeek
+//     ASR engine (config.AudioEngineDeepseek);
+//   - anything else → config.AudioEngineDefault (unchanged behaviour).
+//
+// The condition is deliberately narrow: any explicit audio configuration
+// (an audio_engine value, an audio_engine_param block, a legacy key, or an
+// audio env channel) keeps the historical default, and a missing key or a
+// non-DeepSeek model keeps it too — never a silent swap.
+func voiceDefaultEngine(cfg *config.Config) string {
+	if !voiceSettingsCarryAudioConfig(cfg) && !voiceEnvCarriesAudioConfig() && voiceDeepseekDefaultAvailable() {
+		return config.AudioEngineDeepseek
 	}
 	return config.AudioEngineDefault
 }

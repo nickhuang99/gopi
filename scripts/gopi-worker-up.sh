@@ -144,7 +144,11 @@ readonly STAT_NAME=stat  # <root>/<pid>/stat — carries starttime (field $STAT_
 SELF="${0##*/}"
 
 N="${GOPI_WORKER_N:-2}"
-REPO="${GOPI_WORKER_REPO:-$HOME/work/GoPi}"
+# The default checkout is the live one (lowercase `gopi`), never the 2026-10
+# `~/work/GoPi` snapshot that still exists on HP: that path holds a stale
+# binary whose worker loop refuses the retired `--worker-log-root` argv the old
+# installed launcher passed. The knob still wins when a caller sets it.
+REPO="${GOPI_WORKER_REPO:-$HOME/work/gopi}"
 # bin is the launcher's ONE definition of where the gopi binary lives (Rule
 # 1b/13: the bin/<name> path is spelled once, here, and the check, its message
 # and the launch below all read this variable). It is DERIVED from REPO on

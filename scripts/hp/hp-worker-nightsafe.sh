@@ -92,7 +92,7 @@
 # Env knobs (the window bounds are knobs so the behaviour is testable without
 # waiting for a wall clock):
 #   GOPI_WORKER_LAUNCHER=~/bin/gopi-worker-up.sh  the single launcher
-#   GOPI_WORKER_REPO=~/work/GoPi                  the checkout the launcher uses
+#   GOPI_WORKER_REPO=~/work/gopi                  the checkout the launcher uses
 #   GOPI_WORKER_N=1                               workers to ask for
 #   GOPI_NIGHT_START_HOUR=23                      window opens (local hour)
 #   GOPI_NIGHT_END_HOUR=9                         window closes (local hour)
@@ -101,7 +101,7 @@ set -uo pipefail
 
 SELF="${0##*/}"
 LAUNCHER="${GOPI_WORKER_LAUNCHER:-$HOME/bin/gopi-worker-up.sh}"
-REPO="${GOPI_WORKER_REPO:-$HOME/work/GoPi}"
+REPO="${GOPI_WORKER_REPO:-$HOME/work/gopi}"
 N="${GOPI_WORKER_N:-1}"
 START_HOUR="${GOPI_NIGHT_START_HOUR:-23}"
 END_HOUR="${GOPI_NIGHT_END_HOUR:-9}"

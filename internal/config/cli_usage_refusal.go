@@ -171,6 +171,16 @@ var hoistedValuedFlags = map[string]hoistedValuedFlag{
 			return err == nil
 		},
 	},
+	// --raw-log-max-bytes SIZE — a hoisted knob carrying a size; "chat" after it
+	// must be refused (and not eat the verb), not published as a cap. The
+	// knob's OWN parser decides (Rules 2/14).
+	RawLogMaxBytesFlagName: {
+		shape: rawLogMaxBytesShapeClaim,
+		parses: func(v string) bool {
+			_, ok := ParseRawLogMaxBytes(v)
+			return ok
+		},
+	},
 }
 
 // hoistRefusalReason is WHY a hoisted flag cannot take the token the

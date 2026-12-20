@@ -282,6 +282,11 @@ const (
 	ShapeRunRecord = shapeIDToken + JSONLSuffix
 	// ShapeRawHTTPLog is a raw HTTP log's shape ("<uuid>.raw.log").
 	ShapeRawHTTPLog = shapeIDToken + ".raw.log"
+	// ShapeRawHTTPLogRotated is a ROTATED raw-log segment's shape
+	// ("<uuid>.1.raw.log" — the size cap in internal/agent/rawlog_rotation.go
+	// renames the previous segment aside with the declared suffix kept; the
+	// segment index is a number run, so ShapeOf maps it to shapeNumToken).
+	ShapeRawHTTPLogRotated = shapeIDToken + "." + shapeNumToken + ".raw.log"
 	// ShapeCrashDump is a crash dump's shape ("<uuid>.dump.json").
 	ShapeCrashDump = shapeIDToken + ".dump.json"
 	// ShapeSessionCrashDump is the bare session's crash dump shape.
@@ -433,7 +438,7 @@ var families = []Family{
 		Tree:     TreeSessionRaw,
 		Reason:   "the whole family: the session-raw tree's namespace predicate IS this shape (EntryKindTreeFileSuffix + SessionRawLogFileSuffix)",
 		Match: func(e Entry2) bool {
-			return !e.Dir && e.Where == WhereContainer && strings.HasSuffix(e.Shape, ShapeRawHTTPLog)
+			return !e.Dir && e.Where == WhereContainer && (strings.HasSuffix(e.Shape, ShapeRawHTTPLog) || strings.HasSuffix(e.Shape, ShapeRawHTTPLogRotated))
 		},
 	},
 	{

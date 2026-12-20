@@ -153,7 +153,7 @@ func rawLogHeaderNamesSession(path, runID string) bool {
 // the field that ends both header forms, so a field equal to `session=<runID>`
 // is a whole field of a header, never a substring of a longer id or of a body.
 func rawLogHeaderLineNamesSession(line, want string) bool {
-	if !strings.HasPrefix(line, rawLogHeaderPrefix) && !strings.HasPrefix(line, rawLogResumeHeaderPrefix) {
+	if !strings.HasPrefix(line, rawLogHeaderPrefix) && !strings.HasPrefix(line, rawLogResumeHeaderPrefix) && !strings.HasPrefix(line, rawLogRotatedHeaderPrefix) {
 		return false
 	}
 	for _, field := range strings.Fields(line) {

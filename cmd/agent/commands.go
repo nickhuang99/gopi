@@ -910,6 +910,10 @@ func chatNativeUsage(word string) (string, bool) {
 		// recorder enforces and the refusal sentences are one const block's
 		// reading, and /help voice must document the SAME window the loop keeps.
 		return voiceChatUsage, true
+	case chatTtsCommandName:
+		// /TTS's block lives in chat_tts.go — one definition, shared by the
+		// table entry, /help tts and the REPL arm.
+		return chatTtsUsage, true
 	}
 	return "", false
 }
@@ -1007,6 +1011,16 @@ var slashCommands = map[string]*Command{
 		Name:  chatThinkingCommandName,
 		Usage: chatThinkingUsage,
 		Run:   slashThinkingCommand,
+	},
+	chatTtsCommandName: {
+		// /TTS is the table's DISCOVERABILITY half (chat_tts.go): the switch it
+		// flips is the REPL's own ttsMode, which Run(args, CommandContext) does
+		// not carry — so the REPL answers the word in its own switch arm and this
+		// entry documents it, answers its help request, and REFUSES by name on a
+		// carrier that holds no agent (Rule 15).
+		Name:  chatTtsCommandName,
+		Usage: chatTtsUsage,
+		Run:   slashTtsCommand,
 	},
 	// /VERSION is the ARTIFACT's own question, and it is deliberately a table
 	// word rather than a REPL arm: every value it prints is embedded in this

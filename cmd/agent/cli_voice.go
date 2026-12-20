@@ -404,6 +404,12 @@ Flags:
                    (Fun-ASR-Nano, the 910MB of weights, nothing leaves the
                    machine; see the engine note above).
                    Flag > $GOPI_AUDIO_ENGINE > settings.json "audio_engine" >
+                   {engineDefault}. When the settings document and the
+                   environment carry NO audio configuration at all, and the
+                   model is a DeepSeek one with a resolvable API key, the
+                   default falls back to "{engineDeepseek}" (it reuses the model
+                   endpoint's key). Any explicit audio configuration, a
+                   non-DeepSeek model or an unresolvable key keeps
                    {engineDefault}. An unknown name is refused, never silently
                    ignored. The PRE-RENAME spelling — "voice_engine" /
                    $GOPI_VOICE_ENGINE on the selector, "doubao" and
@@ -433,8 +439,11 @@ Flags:
                    $GOPI_AUDIO_DEEPSEEK_BASE_URL or settings.json
                    "audio_engine_param.deepseek.base_url"; default
                    https://api.deepseek.com). Both ASR and TTS derive from it
-                   ({base}/v1/tools/asr, {base}/v1/tools/tts). The api_key is
-                   the SAME one the model endpoint already uses.
+                   ({base}/v1/tools/asr, {base}/v1/tools/tts).
+  --deepseek-api-key KEY  the DeepSeek voice engine's OWN key (also
+                   $GOPI_AUDIO_DEEPSEEK_API_KEY or settings.json
+                   "audio_engine_param.deepseek.api_key"). Outranks the model
+                   endpoint's key; unset falls back to it. Never printed.
   --doubao-stream-endpoint WSS_URL  the v2 realtime channel's endpoint
                    ($GOPI_AUDIO_STREAM_ENDPOINT / settings.json
                    "audio_engine_param.streaming.endpoint"; default the public
@@ -775,6 +784,9 @@ type voiceOptions struct {
 	// deepseekBaseURL is the DeepSeek voice endpoints' ROOT (flag rung
 	// --deepseek-base-url; env/settings rungs through config.ResolveAudioDeepseek).
 	deepseekBaseURL string
+	// deepseekAPIKey is the DeepSeek voice engine's OWN key (flag rung
+	// --deepseek-api-key; env/settings rungs through config.ResolveAudioDeepseek).
+	deepseekAPIKey string
 	// doubaoStreamEndpoint is the STREAMING channel's wss:// URL. Empty means
 	// doubaostream.DefaultEndpoint.
 	doubaoStreamEndpoint string
@@ -913,6 +925,7 @@ var voiceFlagConstNames = map[string]string{
 	voiceFlagDoubaoQuery:          voiceFlagDoubaoQuery,
 	voiceFlagDoubaoBaseURL:        voiceFlagDoubaoBaseURL,
 	voiceFlagDeepseekBaseURL:      voiceFlagDeepseekBaseURL,
+	voiceFlagDeepseekAPIKey:       voiceFlagDeepseekAPIKey,
 	voiceFlagDoubaoStreamEndpoint: voiceFlagDoubaoStreamEndpoint,
 	voiceFlagOut:                  voiceFlagOut,
 	voiceFlagRecorder:             voiceFlagRecorder,
@@ -931,6 +944,7 @@ func voiceFlagMember(f string) bool {
 		voiceFlagEngine, voiceFlagDoubaoKeyFile, voiceFlagDoubaoResource, voiceFlagDoubaoHotwords,
 		voiceFlagDoubaoSubmit, voiceFlagDoubaoQuery,
 		voiceFlagDoubaoBaseURL, voiceFlagDoubaoStreamEndpoint, voiceFlagDeepseekBaseURL,
+		voiceFlagDeepseekAPIKey,
 		voiceFlagOut, voiceFlagSelf, voiceFlagDisplay, voiceFlagRecord, voiceFlagVerbose,
 		voiceFlagRealtime:
 		return true
@@ -1217,6 +1231,9 @@ func parseVoiceArgs(args []string) (*voiceOptions, error) {
 	}
 	if fs.has(voiceFlagDeepseekBaseURL) {
 		opts.deepseekBaseURL = strings.TrimSpace(fs.get(voiceFlagDeepseekBaseURL))
+	}
+	if fs.has(voiceFlagDeepseekAPIKey) {
+		opts.deepseekAPIKey = strings.TrimSpace(fs.get(voiceFlagDeepseekAPIKey))
 	}
 	if fs.has(voiceFlagDoubaoStreamEndpoint) {
 		opts.doubaoStreamEndpoint = strings.TrimSpace(fs.get(voiceFlagDoubaoStreamEndpoint))
@@ -1527,7 +1544,7 @@ func voiceDepsReady(opts *voiceOptions) string {
 	case config.AudioEngineSauc:
 		return voiceSaucDepsReady(opts)
 	case config.AudioEngineDeepseek:
-		return voiceDeepseekDepsReady()
+		return voiceDeepseekDepsReady(opts)
 	}
 	if !voiceFilePresent(opts.runtime) {
 		return voiceLocalDeploymentMissing(fmt.Sprintf("runtime not found: %s", opts.runtime), opts)

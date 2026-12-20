@@ -187,7 +187,7 @@ var audioBlockFields = map[string][]string{
 		AudioParamKeyAppID, AudioParamKeyToken, AudioParamKeyEndpoint, AudioParamKeyResourceID,
 	},
 	AudioEngineLocal:    {AudioParamKeyModelsDir, AudioParamKeyRuntimeBin},
-	AudioEngineDeepseek: {AudioDeepseekBaseURLKey},
+	AudioEngineDeepseek: {AudioDeepseekBaseURLKey, AudioDeepseekAPIKeyKey},
 }
 
 // AudioLegacyKeyReplacement is the migration table: which pre-rename TOP-LEVEL
@@ -761,12 +761,14 @@ func AudioEngineUnknownError(unknown []AudioEngineUnknown) error {
 // endpoints (POST /v1/tools/asr, POST /v1/tools/tts) — the FALLBACK engine for
 // operators who hold a DeepSeek API key and no Volcengine account.
 //
-// IT CARRIES NO CREDENTIAL, and that absence is the design: the operator's
-// decision (2026-12-19) is that DeepSeek voice reuses the SAME `api_key` gopi
-// already resolves for the model endpoint (deepseek.ResolveClaudeAPIKey —
-// ANTHROPIC_AUTH_TOKEN > DEEPSEEK_API_KEY > settings api_key). A second key
-// field here would be a second credential for one account, and two copies of
-// one secret is how one of them is stale.
+// THE CREDENTIAL HAS ITS OWN CHANNEL AND A FALLBACK (2026-12-19 epic
+// 01a28b3e): the DeepSeek ASR/TTS engine may hold its OWN api_key
+// (`deepseek.api_key` / $GOPI_AUDIO_DEEPSEEK_API_KEY / --deepseek-api-key) so
+// an operator running the model endpoint on ANOTHER provider (e.g. GLM via
+// ANTHROPIC_AUTH_TOKEN) can still use DeepSeek voice. When the audio key is
+// unset the engine falls back to the model-endpoint key
+// (deepseek.ResolveClaudeAPIKey — ANTHROPIC_AUTH_TOKEN > DEEPSEEK_API_KEY >
+// settings api_key), so a single-key setup keeps working unchanged.
 type AudioDeepseekParams struct {
 	// BaseURL is the endpoint ROOT both voice paths derive from
 	// (`{base}/v1/tools/asr`, `{base}/v1/tools/tts`). Empty means the
@@ -774,6 +776,10 @@ type AudioDeepseekParams struct {
 	// endpoint's `base_url` is NOT reused: it usually ends in `/anthropic`,
 	// which is a different API surface from the tools endpoints.
 	BaseURL string `json:"base_url,omitempty"`
+	// APIKey is the DeepSeek VOICE engine's own credential, inline. NEVER
+	// printed or logged: `gopi config show` redacts it by leaf name
+	// (AudioCredentialParamNames). Empty means "use the model endpoint's key".
+	APIKey string `json:"api_key,omitempty"`
 }
 
 // Deepseek block knobs (Rule 1b: one spelling for the block, the knob, the env
@@ -783,17 +789,46 @@ const (
 	AudioDeepseekBaseURLEnv  = "GOPI_AUDIO_DEEPSEEK_BASE_URL"
 	AudioDeepseekBaseURLKey  = "base_url"
 	AudioDeepseekBaseURLFlag = "deepseek-base-url"
+	AudioDeepseekAPIKeyEnv   = "GOPI_AUDIO_DEEPSEEK_API_KEY"
+	AudioDeepseekAPIKeyKey   = AudioParamKeyAPIKey
+	AudioDeepseekAPIKeyFlag  = "deepseek-api-key"
 	AudioEngineDeepseek      = "deepseek"
+)
+
+// AudioDeepseekCredentialSource* are the SOURCE labels ResolveAudioDeepseekWithSource
+// reports (Rule 1b/13: one spelling for the message and the tests). The privacy
+// notice prints the source and never a key value.
+const (
+	AudioDeepseekCredentialSourceEnv      = "env " + AudioDeepseekAPIKeyEnv
+	AudioDeepseekCredentialSourceSettings = AudioEngineParamSettingsKey + "." + AudioEngineDeepseek + "." + AudioParamKeyAPIKey
 )
 
 // ResolveAudioDeepseek returns the deepseek block with the environment applied
 // over the settings block (the same one-reader rule every other block obeys:
 // flag > env > settings > built-in default; the flag rung belongs to cmd/agent).
 func ResolveAudioDeepseek(cfg *Config) AudioDeepseekParams {
+	p, _ := ResolveAudioDeepseekWithSource(cfg)
+	return p
+}
+
+// ResolveAudioDeepseekWithSource is ResolveAudioDeepseek's own body plus the
+// answer to "where did APIKey come from" — empty when neither the env nor the
+// settings block states an audio key (the caller then falls back to the model
+// key). The value a run uses and the source it prints come from ONE resolution
+// (Rule 2).
+func ResolveAudioDeepseekWithSource(cfg *Config) (AudioDeepseekParams, string) {
 	var p AudioDeepseekParams
 	if cfg != nil {
 		p = cfg.AudioEngineParam.Deepseek
 	}
+	source := ""
+	if p.APIKey != "" {
+		source = AudioDeepseekCredentialSourceSettings
+	}
 	overEnv(&p.BaseURL, AudioDeepseekBaseURLEnv, "")
-	return p
+	if v := os.Getenv(AudioDeepseekAPIKeyEnv); v != "" {
+		p.APIKey = v
+		source = AudioDeepseekCredentialSourceEnv
+	}
+	return p, source
 }

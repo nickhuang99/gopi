@@ -131,7 +131,19 @@ type RawLogger struct {
 	// The zero value is rawlogfmt.FormatLegacy, so a RawLogger built by hand in a
 	// test (RawLogger{file: f}) keeps the framing its literal bytes would have.
 	format rawlogfmt.Format
-	mu     sync.Mutex
+	// rotateCap is this logger's size cap in bytes (config.RawLogMaxBytes; 0 =
+	// unlimited). Reaching it ROTATES the segment (rawlog_rotation.go). A
+	// RawLogger built by hand in a test (RawLogger{file: f}) keeps the zero
+	// value = no rotation, so an injected sink never rotates.
+	rotateCap int64
+	// written is the CURRENT segment's size on disk at the last flush/sync;
+	// buffered adds what has been written to the buffer since. Their sum is the
+	// size the cap is judged against (rotateIfNeededLocked).
+	written int64
+	// runID is the session id the rotated-segment header names (the witness the
+	// prior-run scan reads).
+	runID string
+	mu    sync.Mutex
 }
 
 // rawLogContinueFormat answers which framing a RawLogger opened on path must
@@ -340,7 +352,26 @@ func newRawLoggerInTaskRunDir(dir string, id RunIdentity) (*RawLogger, error) {
 	} else {
 		writeRawLogResumeHeader(f, path, RunIdentity{SessionID: runID, ResumedFrom: rawLogResumeSource(id)})
 	}
-	return &RawLogger{file: f, sink: f, buf: bufio.NewWriterSize(f, rawLogSyncThreshold), path: path, format: format}, nil
+	return newRawLoggerOnFile(f, path, format, runID), nil
+}
+
+// newRawLoggerOnFile builds a RawLogger over an already-opened file: ONE
+// constructor for all three creation doors, so the size-cap wiring (rotateCap,
+// written, runID) cannot be present on two of them and missing on the third.
+func newRawLoggerOnFile(f *os.File, path string, format rawlogfmt.Format, runID string) *RawLogger {
+	rl := &RawLogger{
+		file:      f,
+		sink:      f,
+		buf:       bufio.NewWriterSize(f, rawLogSyncThreshold),
+		path:      path,
+		format:    format,
+		rotateCap: rawLogConfiguredCapBytes(),
+		runID:     runID,
+	}
+	if fi, err := f.Stat(); err == nil {
+		rl.written = fi.Size()
+	}
+	return rl
 }
 
 // refuseAppendingOntoTornRawLog is the WRITE-SIDE half of the torn-tail fix: a
@@ -402,7 +433,7 @@ func openRawLoggerAppending(path string, id RunIdentity) (*RawLogger, error) {
 		return nil, ferr
 	}
 	writeRawLogResumeHeader(f, path, id)
-	return &RawLogger{file: f, sink: f, buf: bufio.NewWriterSize(f, rawLogSyncThreshold), path: path, format: format}, nil
+	return newRawLoggerOnFile(f, path, format, id.SessionID), nil
 }
 
 // writeRawLogResumeHeader appends the resume witness to a raw log this run
@@ -489,7 +520,7 @@ func newRawLoggerInDir(dir, runUUID string) (*RawLogger, error) {
 		_ = f.Close() //stylegate:ignore the handle is abandoned because the framing could not be decided; that error is returned
 		return nil, ferr
 	}
-	rl := &RawLogger{file: f, sink: f, buf: bufio.NewWriterSize(f, rawLogSyncThreshold), path: path, format: format}
+	rl := newRawLoggerOnFile(f, path, format, runUUID)
 	// THE HEADER IS ALREADY ON DISK (writeRawLogHeader writes straight to the
 	// file), so the framing detector above sees a header-only file and answers
 	// "this run decides" — which it does. Nothing else has to be re-decided.
@@ -610,6 +641,7 @@ func (rl *RawLogger) syncLocked() error {
 	if err := rl.buf.Flush(); err != nil {
 		return rl.reportWriteFailureLocked(err)
 	}
+	rl.written += int64(rl.buffered)
 	rl.buffered = 0
 	rl.noteWriteRecoveredLocked()
 	if rl.file == nil {
@@ -699,6 +731,15 @@ func (rl *RawLogger) LogFunc() func(tag, annotation string, payload []byte) {
 		}
 		rl.mu.Lock()
 		defer rl.mu.Unlock()
+		// THE SIZE CAP (rawlog_rotation.go): rotate BEFORE buffering when this
+		// record would push the segment past the cap, so the record lands whole
+		// in the fresh segment. A rotation that fails is REPORTED on stderr and
+		// the record is still written to the current segment — the cap is a
+		// hygiene bound, never a reason to lose the record (Rule 15: the
+		// failure is named, never swallowed).
+		if rerr := rl.rotateIfNeededLocked(len(record)); rerr != nil {
+			fmt.Fprintf(os.Stderr, "[gopi] %s: size-cap rotation failed: %v — continuing in the current segment\n", rawLogLabel, rerr)
+		}
 		n, werr := rl.buf.Write(record)
 		if werr != nil {
 			// THE CALLBACK CANNOT RETURN AN ERROR, so the escalation rule is the

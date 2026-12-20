@@ -673,7 +673,8 @@ var EnvVars = []envKey{
 	{AudioTokenEnv, "", "", "The TOKEN (the second half of the same credential PAIR) for both cloud streaming engines — `audio_engine_param.streaming.token` and `audio_engine_param.sauc.token`; same discipline as the APPID beside it. " + DoubaoAPIKeyNotPublishedClaim + ". A credential FILE named on an explicit channel still wins when it exists"},
 	{AudioLocalModelsEnv, "", "", "The LOCAL engine's weights directory (`audio_engine_param.local.models_dir`) — its first settings/env surface (until 2026-10-09 only --models existed, so a headless deployment had to spell the path every invocation). A path named here is EXPLICIT: the two-stage deployment search may not override it"},
 	{AudioLocalRuntimeEnv, "", "", "The LOCAL engine's runtime executable (`audio_engine_param.local.runtime_bin`, llama-funasr-cli; CLI: --runtime) — new surface, same reason and same explicitness contract as the weights directory beside it"},
-	{AudioDeepseekBaseURLEnv, "", "", "The deepseek voice engine's endpoint root (`audio_engine_param.deepseek.base_url`), from which BOTH of its URLs derive (`{base}/v1/tools/asr`, `{base}/v1/tools/tts`; CLI: --deepseek-base-url on `gopi tool voice_input`). Default https://api.deepseek.com. Reuses the `api_key` already configured for the model endpoint — a second key is never needed"},
+	{AudioDeepseekBaseURLEnv, "", "", "The deepseek voice engine's endpoint root (`audio_engine_param.deepseek.base_url`), from which BOTH of its URLs derive (`{base}/v1/tools/asr`, `{base}/v1/tools/tts`; CLI: --deepseek-base-url on `gopi tool voice_input`). Default https://api.deepseek.com. The credential is `audio_engine_param.deepseek.api_key` / $GOPI_AUDIO_DEEPSEEK_API_KEY / --deepseek-api-key when set, else the model endpoint's api_key"},
+	{AudioDeepseekAPIKeyEnv, "", "", "The deepseek voice engine's OWN API key INLINE — `audio_engine_param.deepseek.api_key` (CLI: --deepseek-api-key on `gopi tool voice_input` / `gopi tool voice_output`). Outranks the model-endpoint key (ANTHROPIC_AUTH_TOKEN > DEEPSEEK_API_KEY > settings api_key) so the model and the ASR engine can hold different credentials (e.g. LLM=GLM, ASR=DeepSeek). " + DoubaoAPIKeyNotPublishedClaim + "; a placeholder is refused before any request. `gopi config show` renders it as `<set: N chars>`"},
 	{"GOPI_VISION_BASE_URL", "vision_base_url", "vision-base-url", "Vision API base URL (default https://api.deepseek.com/anthropic)"},
 	{EndpointProtocolEnv, EndpointProtocolSettingsKey, EndpointProtocolFlagName,
 		"Model endpoint protocol: auto (default — Anthropic path with 404 probing and in-process OpenAI proxy fallback), anthropic, or openai (bridge every request through the local Anthropic↔OpenAI translator). Use openai when base_url points at an OpenAI-only endpoint such as http://127.0.0.1:11434/v1"},
@@ -723,6 +724,15 @@ var EnvVars = []envKey{
 			"runner (read/write/edit/bash/…) unless this knob is false or the chat command line says --no-tools. " +
 			"`--no-tools` on the chat verb is the per-run OFF switch; GOPI_CHAT_TOOLS=0 or settings " +
 			"chat_tools:false turns it off for good. One knob, two channels (env > settings > built-in ON)"},
+
+	// Chat TTS default (default ON for DeepSeek, escape via --no-tts on the
+	// chat verb, /tts off in the session, or this knob's OFF).
+	{ChatTtsEnv, ChatTtsSettingsKey, "",
+		"`gopi chat` /tts SPEAK-REPLY BY DEFAULT (" + ChatTtsDefaultClaim + " for a DeepSeek model): each turn's " +
+			"final reply is spoken aloud through the DeepSeek TTS endpoint and the system audio player unless this " +
+			"knob is false. A non-DeepSeek model starts OFF and prints no refusal line. `--no-tts` on the chat verb " +
+			"is the per-run OFF switch; `/tts off` silences the current session; GOPI_CHAT_TTS=0 or settings " +
+			"chat_tts:false turns it off for good. One knob, two channels (env > settings > built-in ON)"},
 
 	// Runtime low-memory mode (default OFF, opt-in). One knob, three channels.
 	{LowMemoryEnv, LowMemorySettingsKey, LowMemoryFlagName,
@@ -878,6 +888,7 @@ var EnvVars = []envKey{
 	// Logging
 	{"GOPI_RAW_LOG", "raw_log", "raw-log", "Raw HTTP log: on (default) or off"},
 	{"GOPI_RAW_LOG_DIR", "raw_log_dir", "raw-log-dir", "Raw log directory (default ~/.gopi/raw)"},
+	{RawLogMaxBytesEnv, RawLogMaxBytesSettingsKey, RawLogMaxBytesFlagName, RawLogMaxBytesRowSummary},
 
 	// Tools
 	{"GOPI_TOOL_TIMEOUT_SEC", "tool_timeout_sec", "tool-timeout", "read/write/edit timeout (seconds, default 30)"},
@@ -1030,7 +1041,7 @@ func isBoolKey(key string) bool {
 	case "thinking", "hide_thinking", "keep_thinking", "compact", "debug", "allow_dangerous",
 		"compact_reference_only", "no_enforce_memory", "no_enforce_memory_consult", "scratch_gc",
 		MemoryPrefetchSettingsKey, LowMemorySettingsKey, OOMGuardSettingsKey, ScreenCaptureImageSettingsKey,
-		ChatToolsSettingsKey:
+		ChatToolsSettingsKey, ChatTtsSettingsKey:
 		return true
 	}
 	return false
@@ -1321,6 +1332,13 @@ func BootstrapEnvFromArgs(args []string) []string {
 		// serves. It writes the knob's env name through the knob's OWN
 		// publisher, so the flag has one spelling and one writer (Rule 2/13/14).
 		ChatSurfaceTurnsFlagName: PublishChatSurfaceTurnsFlag,
+		// --raw-log-max-bytes is hoisted for the same reason: the cap must reach
+		// `gopi chat` / `gopi --session` (which return from main() at the
+		// subcommand chain and never reach the agent-path config block), so a
+		// flag parsed only there would be silently dropped by the very verb
+		// whose raw log it bounds. It writes the knob's env name through the
+		// knob's OWN publisher (Rule 2/13/14).
+		RawLogMaxBytesFlagName: PublishRawLogMaxBytesFlag,
 		// --film-terminal is hoisted for the same reason one line up: the knob
 		// exists FOR `gopi chat --film`, which returns from main() at the
 		// subcommand chain and never reaches the agent-path config block, so a

@@ -417,6 +417,10 @@ type voiceChatSession interface {
 type voiceChatMode struct {
 	// sess is what the mode reaches the console and the editing line through.
 	sess voiceChatSession
+	// verbose prints the per-transcript `[voice] <text>` row. By default the
+	// transcript already lands on the editing line (VoiceInsertLine), so the
+	// display-area copy is duplication; only a verbose run asks for it.
+	verbose bool
 	// state is the shared mode state (see chatVoiceState).
 	state chatVoiceState
 	// recorder is the seam the loop records and transcribes through. It is an
@@ -1435,6 +1439,15 @@ func (m *voiceChatMode) notice(format string, args ...any) {
 	m.sess.VoiceNoticeStyled(fmt.Sprintf(format, args...))
 }
 
+// noticeTranscript writes the `[voice] <text>` row for ONE transcript. The text
+// is ALREADY on the editing line (VoiceInsertLine), so the display-area copy is
+// duplication and is printed only under --verbose.
+func (m *voiceChatMode) noticeTranscript(text string) {
+	if m.verbose {
+		m.notice("%s\n", voiceNoteTranscript(text))
+	}
+}
+
 // markLoopGoroutine records that the CALLING goroutine is this entry's capture
 // loop. It returns the RESTORE, which the caller defers, so the id is cleared
 // when the loop returns.
@@ -1510,6 +1523,10 @@ func (m *voiceChatMode) liveLoop(entry int, stop chan struct{}, loopDone chan st
 	// ONE accumulator per entry, for the window loop's reason: the noise floor it
 	// learns belongs to THIS room and THIS microphone.
 	liveVAD := m.newSilenceVAD()
+	// THE SILENCE NOTE SPEAKS ONCE PER SILENT RUN, on this arm too — the same
+	// latch as the window loop above: one line for a quiet room, re-armed by an
+	// utterance that carried text.
+	liveSilentNoticed := false
 	// THE BOUND IS BOUND TO THE RECORDER BEFORE THE FIRST UTTERANCE, because the
 	// packets that feed it are sent from inside Live: a hook installed afterwards
 	// would miss exactly the audio the verdict is about. A recorder that does not
@@ -1571,7 +1588,7 @@ func (m *voiceChatMode) liveLoop(entry int, stop chan struct{}, loopDone chan st
 		// sentence follows. (Measured on this very arm's sibling: printing it only
 		// after "is there another utterance?" dropped the last sentence's text row.)
 		if report.SilenceExit && report.Text != "" && !m.stale(entry) {
-			m.notice("%s\n", voiceNoteTranscript(report.Text))
+			m.noticeTranscript(report.Text)
 		}
 		if report.SilenceExit {
 			// THE BOUND ENDED THE UTTERANCE — nothing failed, and the exit is
@@ -1605,7 +1622,9 @@ func (m *voiceChatMode) liveLoop(entry int, stop chan struct{}, loopDone chan st
 		// the text row of the last sentence of a finite capture, while the text
 		// itself had already been settled onto the line.)
 		if report.Text != "" {
-			m.notice("%s\n", voiceNoteTranscript(report.Text))
+			m.noticeTranscript(report.Text)
+			// TEXT ARRIVED: the silent run is over; a later empty utterance speaks again.
+			liveSilentNoticed = false
 		}
 		if report.CaptureEnded {
 			// THE SOURCE IS SPENT, so there is nothing for another utterance to
@@ -1623,8 +1642,9 @@ func (m *voiceChatMode) liveLoop(entry int, stop chan struct{}, loopDone chan st
 			m.leave(chatVoiceLeftByCaptureEnded)
 			return
 		}
-		if report.Text == "" {
+		if report.Text == "" && !liveSilentNoticed {
 			m.notice("%s\n", voiceNoteSilent(voiceChatWindowSeconds))
+			liveSilentNoticed = true
 		}
 	}
 }
@@ -1769,6 +1789,14 @@ func (m *voiceChatMode) loop(entry int, stop chan struct{}, loopDone chan struct
 	// reader (config.ResolveVoiceSilenceExitSeconds), so the loop and any row that
 	// reports the bound cannot disagree.
 	vad := m.newSilenceVAD()
+	// THE SILENCE NOTE IS PRINTED ONCE PER SILENT RUN (not once per 6 s window):
+	// a quiet room used to write the same "no text in the last Ns window …"
+	// line every window, scroll-spamming the console without adding a fact. A
+	// window that carries TEXT resets the latch, so a later silence speaks once
+	// again. The split-silent row below is NOT gated — it reports a DIFFERENT
+	// fact (this window was cut inside speech), and keeping its behaviour is
+	// part of the contract.
+	silentNoticed := false
 	for {
 		select {
 		case <-stop:
@@ -1926,14 +1954,17 @@ func (m *voiceChatMode) loop(entry int, stop chan struct{}, loopDone chan struct
 		if text == "" {
 			if split {
 				m.notice("%s\n", voiceNoteSplitSilent(extended, voiceChatWindowSeconds))
-			} else {
+			} else if !silentNoticed {
 				m.notice("%s\n", voiceNoteSilent(voiceChatWindowSeconds))
+				silentNoticed = true
 			}
 			if !m.pause(stop, entry) {
 				return
 			}
 			continue
 		}
+		// TEXT ARRIVED: the silent run is over, so the next silence speaks again.
+		silentNoticed = false
 		// THE TEXT IS APPENDED, at the END of the line, through the editor's one
 		// insert road (which the read loop applies). A false is REPORTED: the
 		// insert road refused it (no editor, or its backlog is full) and a
@@ -1943,7 +1974,7 @@ func (m *voiceChatMode) loop(entry int, stop chan struct{}, loopDone chan struct
 			m.fail(fmt.Errorf("the transcript could not be inserted into the input line (the editor's insert road refused it)"))
 			return
 		}
-		m.notice("%s\n", voiceNoteTranscript(text))
+		m.noticeTranscript(text)
 		// A WINDOW CUT INSIDE SPEECH IS REPORTED, and only that case: it is the
 		// one boundary where a word can be split across two windows, so the
 		// operator learns why a word might look broken instead of concluding the
@@ -1996,7 +2027,7 @@ func (m *voiceChatMode) finishCapture() {
 			m.notice("%s\n", voiceNoteFailed(fmt.Errorf("the last windows of the capture could not be inserted into the input line (the editor's insert road refused it)")))
 			return
 		}
-		m.notice("%s\n", voiceNoteTranscript(text))
+		m.noticeTranscript(text)
 	}
 	// A FINISH THAT RAN OUT OF BUDGET IS REPORTED, never left to be inferred from
 	// a shorter transcript: the operator learns that part of what they said just

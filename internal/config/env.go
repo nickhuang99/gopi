@@ -383,6 +383,7 @@ func ApplyEnv(cfg *Config, fromFlags bool) {
 	// Logging
 	setStr("GOPI_RAW_LOG", cfg.RawLog)
 	setStr("GOPI_RAW_LOG_DIR", cfg.RawLogDir)
+	setStr(RawLogMaxBytesEnv, cfg.RawLogMaxBytes)
 
 	// Tools
 	setInt("GOPI_TOOL_TIMEOUT_SEC", cfg.ToolTimeoutSec)

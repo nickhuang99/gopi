@@ -360,6 +360,13 @@ WHO READS IT — gopi itself, from inside, with no human in the loop:
                    settings ` + config.ChatToolsSettingsKey + `: false (the chat_tools knob,
                    also in ` + "`gopi --help-env`" + `).
 
+--no-tts           the per-run OFF switch of the speak-reply default: a plain
+                   ` + "`gopi chat`" + ` on a DeepSeek model speaks each turn's final
+                   reply aloud (` + "/tts`" + `, default ON for DeepSeek; a non-DeepSeek
+                   model starts OFF silently). For off FOR GOOD, use
+                   ` + config.ChatTtsEnv + `=0 or settings ` + config.ChatTtsSettingsKey + `: false
+                   (the chat_tts knob, also in ` + "`gopi --help-env`" + `).
+
 --pa               declare THIS session the operator's PA. Two consequences,
                    and both are stated so the word is never a silent power-up:
                    (1) the role marker ` + config.PaSessionEnv + ` is exported into this
@@ -507,6 +514,11 @@ const (
 	// then, never silently drops it). "Off for good" is the settings knob
 	// chat_tools / GOPI_CHAT_TOOLS.
 	chatFlagNoTools = "--no-tools"
+	// chatFlagNoTts is the per-run OFF switch for the speak-reply default
+	// (chat_tts.go): a plain DeepSeek chat speaks its final reply unless this
+	// run says `--no-tts` or the chat_tts knob is OFF. "Off for good" is the
+	// settings knob chat_tts / GOPI_CHAT_TTS.
+	chatFlagNoTts = "--no-tts"
 	// chatFlagPa marks THIS session as the operator's PA: the role the operator's
 	// `agent_spawn` policy can authorise to start a worker (see
 	// internal/config/agentspawn_policy.go). The spelling lives there (Rule 13)
@@ -629,7 +641,7 @@ const (
 	// including the three this repair added to the vocabulary: a one-line usage
 	// that omits a flag the verb accepts is the same defect as a refusal list
 	// that omits it, one level up.
-	chatUsageLine = "usage: gopi chat [" + chatFlagTools + "|" + chatFlagNoTools + "] [--no-editor] [" + chatFlagNoNotify + "|" + chatFlagNoEvents + "] [--no-color] [-v|--verbose] " +
+	chatUsageLine = "usage: gopi chat [" + chatFlagTools + "|" + chatFlagNoTools + "] [" + chatFlagNoTts + "] [--no-editor] [" + chatFlagNoNotify + "|" + chatFlagNoEvents + "] [--no-color] [-v|--verbose] " +
 		"[--dump-screen[=PATH]|--no-dump-screen] [--resume [SESSION]] [--replay SESSION] " +
 		"[" + chatSgrStreamFlag + "[=PATH]|" + chatNoSgrStreamFlag + "] [" + chatSgrReplayFlag + " SESSION|FILE] [--film DIR [" + chatFlagOut + " FILE.gif]] " +
 		"[" + chatGeometryFlag + " COLS" + config.ChatIdealGeometryDimSep + "ROWS] " +
@@ -711,6 +723,7 @@ func chatREPLFlags() []string {
 		// tools-by-default ruling), so it belongs to the same closed vocabulary
 		// the page advertises.
 		chatFlagNoTools,
+		chatFlagNoTts,
 		chatFlagPa,
 		chatFlagNoEditor,
 		chatFlagNoNotify,
@@ -914,6 +927,10 @@ func chatResumeOptions() []string {
 		// existed; the per-run precedence (command line wins) lives in
 		// chatApplyResumeFlags.
 		chatFlagNoTools,
+		// --no-tts is recorded for the same reason --no-tools is: a session
+		// that ran without speech recorded it, and resuming it must not start
+		// speaking replies the original context never heard.
+		chatFlagNoTts,
 		// --pa is recorded for the same reason --tools is: the ROLE is a property
 		// of the session that existed, and a resumed run that dropped it would be
 		// a different session wearing the old one's id (a worker start from the
@@ -1194,6 +1211,9 @@ func chatREPLSwitch(a string, sess *chatSession, noEditor, noColor, verbose *boo
 	case chatFlagNoTools:
 		sess.toolsEnabled = false
 		sess.toolsStated = true
+	case chatFlagNoTts:
+		// The per-run OFF switch of the speak-reply default (chat_tts.go).
+		sess.ttsNoTts = true
 	case chatFlagPa:
 		sess.paRole = true
 		// THE MARKER IS PUBLISHED THE MOMENT THE ROLE IS DECLARED (Rule 2: this is
@@ -1649,6 +1669,11 @@ type chatSession struct {
 	// the resume apply honors), and what keeps the one-time defaults warning
 	// from printing to an operator who already stated the choice.
 	toolsStated bool
+
+	// ttsNoTts records `--no-tts` on this command line: the per-run OFF switch
+	// of the speak-reply default (chat_tts.go, config.ChatTtsEnabled). The tts
+	// mode is built with this taken into account.
+	ttsNoTts bool
 
 	// toolsSource is the channel that decided toolsEnabled at start-up
 	// (config.ChatToolsEnv / config.ChatToolsSettingsKey / the built-in). It is
@@ -4409,6 +4434,18 @@ func runChatWithInput(args []string, provided *chatInput) int {
 	// resolution is the ONE reader of the two channels, so the flag and the env
 	// cannot be read in two places and disagree.
 	voiceMode := newChatVoiceMode(input, chatVoiceRecorder(chatVoiceAudioPath(voiceAudio)))
+	// TTS MODE (/tts, chat_tts.go). Built ONCE per session beside the voice mode
+	// and wired to it: `voiceActive` is how the speech hook knows a microphone is
+	// open, so a turn ending during /voice skips the playback (the mic must not
+	// record its own output).
+	ttsMode := newChatTtsMode(voiceMode.active, ag.Model)
+	if sess.ttsNoTts {
+		ttsMode.set(false)
+	}
+	// THE DISPLAY-AREA TRANSCRIPT COPY IS VERBOSE-ONLY: the transcript is already
+	// on the editing line (VoiceInsertLine), so the `[voice] <text>` row would be
+	// a second copy of the same sentence unless the operator asked for it with -v.
+	voiceMode.verbose = verbose
 	// THE VOICE SEAM IS PLUGGED HERE (task 01a116b0): the status row asks the mode
 	// for its live phase through the source's ONE read-out hook, so the row paints
 	// "rec" / "stt" while `/voice` is on and nothing at all when it is not.
@@ -5139,6 +5176,13 @@ func runChatWithInput(args []string, provided *chatInput) int {
 				}
 				chatConfigHandleLine(input, ag)
 				continue
+			case "/" + chatTtsCommandName:
+				// /TTS: speak the model's final reply aloud via DeepSeek TTS
+				// (chat_tts.go). Answered HERE and never dispatched — the switch
+				// is the REPL's own per-session state, which the shared table
+				// cannot see.
+				chatTtsHandleLine(input, ag, ttsMode, msg)
+				continue
 			case "/" + chatThinkingCommandName:
 				// /THINKING: show or hide the model's LIVE reasoning display for
 				// the rest of this session (chat_thinking.go). Answered HERE and
@@ -5726,6 +5770,13 @@ func runChatWithInput(args []string, provided *chatInput) int {
 		// witness to consult on the ordinary path and shortened nothing
 		// (measured 2026-11-04: 13.789s / 13.798s / 13.807s).
 		sess.witness.mark()
+
+		// TTS speak hook (chat_tts.go): the turn's FINAL reply text is `result` —
+		// never the reasoning stream, never tool payloads, never the notices
+		// printed above. SpeakReply is silent when /tts is off.
+		if !interrupted {
+			ttsMode.SpeakReply(input, ag.Model, result)
+		}
 
 		// Track per-turn iteration + token counts for the final session_end.
 		// One turn = one logical iteration regardless of internal ReAct

@@ -38,7 +38,7 @@ var Sections = []envSection{
 		"GOPI_DEBUG",
 	}},
 	{"Logging", []string{
-		"GOPI_RAW_LOG", "GOPI_RAW_LOG_DIR",
+		"GOPI_RAW_LOG", "GOPI_RAW_LOG_DIR", RawLogMaxBytesEnv,
 	}},
 	{"Tools (bash / file / websearch / memory)", []string{
 		"GOPI_TOOL_TIMEOUT_SEC", "GOPI_BASH_TIMEOUT_SEC", "GOPI_BASH_IDLE_SEC",
@@ -796,7 +796,7 @@ var commandIndex = []commandSection{
 		// otherwise is hand-escaped ASCII whose columns shift the moment a CJK
 		// label appears (one glyph = two cells). One line only: the vocabulary
 		// lives on `gopi tool canvas -h`.
-		{"gopi tool canvas [FILE|-]", "Cell-grid character canvas from a script (CJK-safe)."},
+		{"gopi tool canvas [FILE|-]", "Character canvas from a script (CJK-safe)."},
 		{"gopi tool text2img-verify", "Render the `知` sample at N px (IoU check)."},
 		{"gopi tool proxy", "Anthropic/OpenAI protocol proxy."},
 		{"gopi tool sandbox <subcommand>", "The ONE standard agent sandbox; `gopi tool sandbox -h`."},

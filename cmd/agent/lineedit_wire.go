@@ -1668,6 +1668,7 @@ var chatSessionHints = map[string]string{
 	chatInfoCommandName:    "this session's id, paths and mode",
 	chatScreenCommandName:  "capture the screen as a file for the next turn",
 	chatContextCommandName: "export the context the model received, to a file",
+	chatTtsCommandName:     "speak the final reply aloud (DeepSeek TTS)",
 }
 
 // chatSessionAliasNote describes a spelling that is the SAME behaviour as another
@@ -1760,7 +1761,7 @@ func candidateHint(name string) string {
 // The words are REFERENCES, not literals (Rule 13): quit/exit/clear/tools/help
 // name the same constants the dispatcher switches on and the commands.go
 // registry prints.
-var chatSessionWords = []string{quitCommandName, exitCommandName, webClearAliasName, toolsCommandName, helpCommandName, chatQueueCommandName, chatVoiceCommandName, chatScreenCommandName}
+var chatSessionWords = []string{quitCommandName, exitCommandName, webClearAliasName, toolsCommandName, helpCommandName, chatQueueCommandName, chatVoiceCommandName, chatScreenCommandName, chatTtsCommandName}
 
 // slashCandidateHint uses the command's own one-line summary as the menu hint —
 // the help table and the menu therefore say the same thing about a command.

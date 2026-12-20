@@ -288,6 +288,14 @@ type Config struct {
 	// --- logging ---
 	RawLog    string `json:"raw_log,omitempty"` // "on" | "off"
 	RawLogDir string `json:"raw_log_dir,omitempty"`
+	// RawLogMaxBytes is the single-file SIZE CAP of a session's raw HTTP log
+	// (settings key "raw_log_max_bytes"; env GOPI_RAW_LOG_MAX_BYTES; CLI
+	// --raw-log-max-bytes): when the live log reaches it the writer rotates to
+	// a fresh segment at the same path, keeping one previous segment. A
+	// non-negative byte count or a unit spelling (128KiB / 64MiB / 1GiB); 0 =
+	// unlimited. Read by config.RawLogMaxBytes (Rule 2), which reports an
+	// unusable value on stderr and lets the next channel decide (Rule 15).
+	RawLogMaxBytes string `json:"raw_log_max_bytes,omitempty"`
 
 	// --- tools (bash / file / websearch / memory) ---
 	BashTimeoutSec int `json:"bash_timeout_sec,omitempty"`
@@ -486,6 +494,15 @@ type Config struct {
 	// mention the key (the built-in default, ON, answers); non-nil = the file
 	// declared it, in BOTH directions. Read by config.ChatToolsEnabled (Rule 2).
 	ChatTools *bool `json:"chat_tools,omitempty"`
+
+	// ChatTts is the `gopi chat` SPEAK-REPLY-BY-DEFAULT switch (settings key
+	// "chat_tts"; env GOPI_CHAT_TTS): ON by default for a DeepSeek model, and
+	// a declared false silences /tts unless the operator turns it on in the
+	// session. A POINTER for the same reason ChatTools is one: nil = the file
+	// did not mention the key (the built-in default, ON, answers); non-nil =
+	// the file declared it, in BOTH directions. Read by config.ChatTtsEnabled
+	// (Rule 2).
+	ChatTts *bool `json:"chat_tts,omitempty"`
 
 	// OOMGuard is the chat-startup OOM-killer protection switch (settings key
 	// "oom_guard"; env GOPI_OOM_GUARD; CLI --oom-guard), default OFF. When ON,
