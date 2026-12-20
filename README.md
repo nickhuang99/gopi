@@ -438,6 +438,12 @@ Every release carries a ready-to-run binary, built by GitHub Actions:
 |---|---|
 | Linux x86-64 | `gopi_<version>_linux_amd64` |
 | Linux ARM64 | `gopi_<version>_linux_arm64` |
+| Linux x86-64 bundle | `gopi_<version>_quickstart_linux_amd64.tar.gz` (binary + `settings.json` + `GOPI.md` + 3-step page) |
+
+**The easiest path is the bundle**: it carries the binary together with a `settings.json`
+template (put your DeepSeek API key in it), an optional `GOPI.md` personal-rules template,
+and a one-page `README-START-HERE.md` with the install and usage steps. Full walkthrough:
+[examples/quickstart/README-START-HERE.md](examples/quickstart/README-START-HERE.md).
 
 ```bash
 VER=$(curl -s https://api.github.com/repos/nickhuang99/gopi/releases/latest | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4)  # derived from the releases API; never goes stale

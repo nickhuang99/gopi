@@ -1,0 +1,12 @@
+{
+  "_comment": "gopi settings file. Copy this file to /home/nick/.gopi/settings.json and replace the placeholder below with your own DeepSeek API key. Lines starting with an underscore are comments (gopi ignores them); delete them if you like.",
+
+  "api_key": "PUT-YOUR-OWN-DEEPSEEK-KEY-HERE",
+  "base_url": "https://api.deepseek.com/anthropic",
+  "model": "deepseek-flash",
+
+  "vision_model": "deepseek-flash",
+  "vision_base_url": "https://api.deepseek.com/anthropic",
+
+  "output_language": "en"
+}

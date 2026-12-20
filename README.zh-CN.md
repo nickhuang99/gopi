@@ -395,6 +395,11 @@ Windows 走 WSL，没有原生 `gopi.exe`）、开箱只有一家模型、没有
 |---|---|
 | Linux x86-64 | `gopi_<version>_linux_amd64` |
 | Linux ARM64 | `gopi_<version>_linux_arm64` |
+| Linux x86-64 压缩包 | `gopi_<version>_quickstart_linux_amd64.tar.gz`（二进制 + `settings.json` + `GOPI.md` + 三步说明） |
+
+**最省事的是压缩包**：里面同时有二进制、一份 `settings.json` 模板（填上你的 DeepSeek API key 即可用）、
+可选的 `GOPI.md` 个人规则模板，以及一页三步说明 `README-START-HERE.md`。
+完整步骤见 [examples/quickstart/README-START-HERE.md](examples/quickstart/README-START-HERE.md)。
 
 ```bash
 VER=$(curl -s https://api.github.com/repos/nickhuang99/gopi/releases/latest | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4)  # derived from the releases API; never goes stale
