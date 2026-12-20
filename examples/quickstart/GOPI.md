@@ -2,10 +2,10 @@
 
 <!--
 This is an OPTIONAL personal-rules file. gopi loads it from your profile directory
-(/home/nick/.gopi/GOPI.md) and puts it into the system prompt of every session on this machine,
+(~/.gopi/GOPI.md) and puts it into the system prompt of every session on this machine,
 so you do not have to repeat your preferences in every conversation.
 It is NOT part of any repository and is never shared.
-Copy this file to /home/nick/.gopi/GOPI.md and edit or delete lines freely.
+Copy this file to ~/.gopi/GOPI.md and edit or delete lines freely.
 -->
 
 ## Preferences
@@ -17,4 +17,4 @@ Copy this file to /home/nick/.gopi/GOPI.md and edit or delete lines freely.
 ## Machine notes (fill in what you want the agent to know)
 
 - Operating system / shell: Linux, bash.
-- Working directory for my projects: /home/nick/work (change to your own).
+- Working directory for my projects: ~/work (change to your own).
