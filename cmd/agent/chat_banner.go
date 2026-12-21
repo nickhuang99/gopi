@@ -230,10 +230,10 @@ var chatBannerLogoArt = []string{
 }
 
 // chatBannerLogoArtWide is the SAME mark spelled in full: "GOPI", the product
-// name (chatProductName), for the rooms where the short wordmark's 20 cells would
-// strand a wide left column. It is the identical face/shadow construction and the
-// identical row count (chatBannerArtRowsMax) — the two variants are ONE DESIGN at
-// two lengths, so a terminal that earns the wide one is not shown a different
+// name (chatProductName), for the rooms where the mark column can hold the whole
+// name at its widest. It is the identical face/shadow construction and the
+// identical row count (chatBannerArtRowsMax) — the variants are ONE DESIGN at
+// three lengths, so a terminal that earns the wide one is not shown a different
 // logo, only more of it.
 //
 // It is drawn only when the mark column can hold it AND the panel has already
@@ -249,20 +249,46 @@ var chatBannerLogoArtWide = []string{
 	"  ▓▓▓▓▓▓    ▓▓▓▓▓▓   ▓▓      ▓▓▓▓",
 }
 
-// chatBannerLogoVariant picks the mark for a column of width leftCols: the WIDE
-// wordmark when the column can hold it whole, the SHORT one otherwise, and
-// nothing when even the short one is cut — never a cropped mark (see
-// chatBannerLogoArt's own note).
+// chatBannerLogoArtCompact is the COMPACT "GOPI" wordmark — the same product name
+// as the wide variant, drawn in a narrower face so it fits the mark column at
+// the default 80-column terminal (which is 28 cells wide there: half the wide
+// wordmark's 33 would be cropped, and the short "GO" is the only variant the
+// column could hold before this one existed). It keeps the identical face/shadow
+// construction, the identical row count (chatBannerArtRowsMax) and the same
+// half-block vocabulary as the other two variants — one design at three lengths,
+// with every row padded to the same 25 cells so the centring of every row is
+// identical (the short/wide variants' rows vary by a cell or two).
 //
-// THE ORDER IS THE DESIGN, and it is why the wide variant costs nothing: the
-// short art is the FLOOR every two-column box is built on (chatBannerLeftColMin),
-// so the wide art can only APPEAR on a terminal that would otherwise leave the
-// mark's column half empty. There is no width at which choosing the wide variant
-// takes cells from the side panel — the panel's width is decided by
-// chatBannerPanelCols, which never consults the mark beyond its floor.
+// It is drawn only when the mark column can hold it AND the panel has already
+// been paid for out of the same inner width (chatBannerLogoVariant).
+var chatBannerLogoArtCompact = []string{
+	" ████   ████  ████  ████ ",
+	"██▓▓██ ██▓▓██ ██▓██  ██▓▓",
+	"██▓  ▓▓██▓ ██▓████▓▓ ██▓ ",
+	"██▓███ ██▓ ██▓██▓▓▓  ██▓ ",
+	"██▓ ██▓██▓ ██▓██▓    ██▓ ",
+	" ████▓▓ ████▓▓██▓   ████ ",
+	"  ▓▓▓▓   ▓▓▓▓  ▓▓    ▓▓▓▓",
+}
+
+// chatBannerLogoVariant picks the mark for a column of width leftCols: the WIDE
+// wordmark when the column can hold it whole, the COMPACT wordmark when it fits
+// there but the wide does not, the SHORT one otherwise, and nothing when even
+// the short one is cut — never a cropped mark (see chatBannerLogoArt's own note).
+//
+// THE ORDER IS THE DESIGN: the variants are tried LONGEST-FIRST so a column
+// that can hold the full product name shows it, and a column too narrow for the
+// full name still shows the whole product name in its compact form before
+// falling back to the short "GO" wordmark. There is no width at which choosing
+// a longer wordmark takes cells from the side panel — the panel's width is
+// decided by chatBannerPanelCols, which never consults the mark beyond its
+// floor (chatBannerLeftColMin).
 func chatBannerLogoVariant(leftCols int) []string {
 	if chatBannerArtFitsArt(chatBannerLogoArtWide, leftCols) {
 		return chatBannerLogoArtWide
+	}
+	if chatBannerArtFitsArt(chatBannerLogoArtCompact, leftCols) {
+		return chatBannerLogoArtCompact
 	}
 	if chatBannerArtFitsArt(chatBannerLogoArt, leftCols) {
 		return chatBannerLogoArt
@@ -610,12 +636,15 @@ func chatBannerRows(spec chatBannerSpec) []string {
 
 	artFits := chatBannerArtFits(leftCols)
 	// THE MARK IS CHOSEN LONG-FIRST: chatBannerLogoVariant answers the WIDE
-	// wordmark when the column can hold it and the SHORT one otherwise, so the
-	// logo is not a fixed number of cells pasted into a variable room — a wide box
-	// shows the whole name, a narrow one shows the mark the narrow geometry was
-	// derived from. Both variants cost the same rows (chatBannerArtRowsMax), so
-	// the row-budget loop below does not care which one answered; and BOTH are
-	// drawn whole or not at all, which is chatBannerLogoVariant's own contract.
+	// wordmark when the column can hold it, the COMPACT one when only that fits,
+	// and the SHORT one otherwise, so the logo is not a fixed number of cells
+	// pasted into a variable room. At the default 80-column terminal the mark
+	// column holds the COMPACT "GOPI" wordmark whole, so the default banner shows
+	// the full product name instead of the short "GO" variant; a wide box shows
+	// the full WIDE wordmark, a narrow one the mark the geometry was derived
+	// from. All three variants cost the same rows (chatBannerArtRowsMax), so the
+	// row-budget loop below does not care which one answered; and ALL are drawn
+	// whole or not at all, which is chatBannerLogoVariant's own contract.
 	mark := chatBannerLogoVariant(leftCols)
 	tips := chatBannerTips(spec, rightCols)
 	facts := chatBannerFacts(spec, rightCols)

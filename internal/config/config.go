@@ -496,7 +496,8 @@ type Config struct {
 	ChatTools *bool `json:"chat_tools,omitempty"`
 
 	// ChatTts is the `gopi chat` SPEAK-REPLY-BY-DEFAULT switch (settings key
-	// "chat_tts"; env GOPI_CHAT_TTS): ON by default for a DeepSeek model, and
+	// "chat_tts"; env GOPI_CHAT_TTS): ON by default for a DeepSeek model on an
+	// interactive chat (an unattended run starts OFF), and
 	// a declared false silences /tts unless the operator turns it on in the
 	// session. A POINTER for the same reason ChatTools is one: nil = the file
 	// did not mention the key (the built-in default, ON, answers); non-nil =

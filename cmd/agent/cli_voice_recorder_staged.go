@@ -260,6 +260,13 @@ func (s *voiceStagedStream) Close() {
 // continuous reader, "the boundary" is a bookkeeping decision instead of a
 // microphone nobody holds.
 func (s *voiceStagedStream) Next(seconds int) ([]byte, voiceWindowSpan, error) {
+	return s.nextWithMaxExtensions(seconds, voiceWindowMaxExtensions)
+}
+
+// nextWithMaxExtensions is Next with the extension budget made explicit, so the
+// schedule can give a BATCH engine zero extensions (cut at the bound and
+// transcribe) while every direct caller of Next keeps the long budget.
+func (s *voiceStagedStream) nextWithMaxExtensions(seconds, maxExtensions int) ([]byte, voiceWindowSpan, error) {
 	plan := newVoiceWindowPlan(seconds)
 	pcm := make([]byte, 0, plan.boundBytes)
 	if len(s.carry) > 0 {
@@ -311,9 +318,30 @@ func (s *voiceStagedStream) Next(seconds int) ([]byte, voiceWindowSpan, error) {
 			// NO BOUNDARY IN REACH: the window would have to be cut inside a
 			// word. It is extended by one more bound's worth of audio instead —
 			// BOUNDED, so audio that never pauses still produces rounds
-			// (voiceWindowMaxExtensions), and the eventual cut is REPORTED.
+			// (maxExtensions; voiceWindowMaxExtensions for streaming, 0 for a
+			// BATCH engine), and the eventual cut is REPORTED.
+			//
+			// A WINDOW WITH NO SPEECH AT ALL keeps the long budget even on a
+			// batch engine: there is no word to split and no transcript to show,
+			// so cutting it at the bound would submit silence every window (the
+			// hallucination case voiceWindowPlan.cut's comment measures).
+			limit := maxExtensions
+			if limit == voiceWindowBatchMaxExtensions && (!plan.hasSpeech(pcm) || len(pcm) < plan.minBytes) {
+				// a speechless (or too-short) window keeps the long budget: no
+				// word exists to split and no transcript to show.
+				limit = voiceWindowMaxExtensions
+			}
+			if limit == voiceWindowBatchMaxExtensions {
+				// BATCH ENGINE: cut at the bound now (no extension) and hand
+				// the window to the engine — the cut is inside speech and the
+				// span reports it as a split (Extended stays 0: no extension
+				// was taken).
+				cut, _ := plan.cut(pcm, true)
+				audio, done := s.finish(pcm, span, cut)
+				return audio, done, nil
+			}
 			span.Extended++
-			if span.Extended <= voiceWindowMaxExtensions {
+			if span.Extended <= limit {
 				bound = time.After(time.Duration(seconds) * time.Second)
 				continue
 			}

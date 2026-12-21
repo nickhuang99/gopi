@@ -42,6 +42,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/nickhuang99/gopi/internal/config"
 )
 
 const (
@@ -57,6 +59,17 @@ const (
 	// never pauses (continuous music, a noisy room), and the honest outcome there
 	// is a cut — reported as a split (voiceWindowReport.split), never hidden.
 	voiceWindowMaxExtensions = 8
+
+	// voiceWindowBatchMaxExtensions is the extension budget of a BATCH engine
+	// (no interim text: deepseek, recording, local). It is ZERO: the window is
+	// cut at its bound and handed to the engine, so continuous speech produces a
+	// transcript every window instead of sitting untranscribed until the operator
+	// pauses or presses Esc (measured: `/voice` + deepseek, continuous speech,
+	// the 6s bound extended 8 times and the text appeared only after Esc).
+	// The cut is inside speech and REPORTED as a split — the same honest report
+	// the spent-budget cut always produced — and the audio after it is carried
+	// into the next window, so nothing is lost.
+	voiceWindowBatchMaxExtensions = 0
 
 	// voiceWindowMinPauseSpeechMS is how much SPEECH a window must carry before a
 	// pause may close it.
@@ -84,6 +97,23 @@ const (
 	// fragment" protection where that protection means something.
 	voiceWindowMinPauseSpeechMS = 1000
 )
+
+// voiceWindowMaxExtensionsForEngine is the extension budget ONE window of this
+// engine may spend past its bound. A BATCH engine (an engine that produces no
+// interim text — deepseek, recording, local) gets
+// voiceWindowBatchMaxExtensions (0): it transcribes a FINISHED recording, so a
+// window that keeps extending is audio the operator already spoke and the console
+// shows nothing about until a pause or Esc. The streaming channels keep the
+// longer budget because their own live arm produces interim text while speaking.
+// The value is derived from the engine name in one place (Rule 14), so the
+// recorder and any future window loop cannot answer it differently.
+func voiceWindowMaxExtensionsForEngine(engine string) int {
+	switch engine {
+	case config.AudioEngineStreaming, config.AudioEngineSauc:
+		return voiceWindowMaxExtensions
+	}
+	return voiceWindowBatchMaxExtensions
+}
 
 // voiceWindowSpan is ONE round's audio as a RANGE of the capture stream: the byte
 // offsets the window transcribed, and what the cut that produced it looked like.
@@ -251,6 +281,12 @@ type voiceWindowCut struct {
 //
 // `exhausted` says the extension budget is spent, in which case the longest
 // usable window is taken and the split is REPORTED rather than hidden.
+//
+// A BATCH engine sets exhausted at the window bound itself (the stream passes
+// maxExtensions=0 for it — see voiceWindowBatchMaxExtensions): a window that
+// carries speech and has no qualifying pause at its bound is cut there and
+// reported as a split, so continuous speech still yields a transcript per window
+// instead of staying untranscribed until a pause or Esc.
 func (p voiceWindowPlan) cut(pcm []byte, exhausted bool) (voiceWindowCut, bool) {
 	if len(pcm) < p.minBytes {
 		return voiceWindowCut{}, false
@@ -360,6 +396,19 @@ func (p voiceWindowPlan) longestPause(pcm []byte, speechFloor, floor int) pauseR
 		speech += voiceCaptureBytesPerSample
 	}
 	return best
+}
+
+// hasSpeech reports whether the buffer carries at least one sample above the
+// shared silence floor. It is how the recorder tells a window of speech that
+// never pauses (a batch engine cuts it at its bound) from a window of pure
+// silence (which keeps waiting for speech).
+func (p voiceWindowPlan) hasSpeech(pcm []byte) bool {
+	for off := 0; off+voiceCaptureBytesPerSample <= len(pcm); off += voiceCaptureBytesPerSample {
+		if !p.sampleIsSilent(pcm, off) {
+			return true
+		}
+	}
+	return false
 }
 
 // sampleIsSilent reports whether ONE sample (at a byte offset) is below the

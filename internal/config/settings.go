@@ -725,10 +725,12 @@ var EnvVars = []envKey{
 			"`--no-tools` on the chat verb is the per-run OFF switch; GOPI_CHAT_TOOLS=0 or settings " +
 			"chat_tools:false turns it off for good. One knob, two channels (env > settings > built-in ON)"},
 
-	// Chat TTS default (default ON for DeepSeek, escape via --no-tts on the
-	// chat verb, /tts off in the session, or this knob's OFF).
+	// Chat TTS default (default ON for DeepSeek on an interactive chat; an
+	// unattended run such as `gopi chat --once` starts OFF; escape via --no-tts
+	// on the chat verb, /tts off in the session, or this knob's OFF).
 	{ChatTtsEnv, ChatTtsSettingsKey, "",
-		"`gopi chat` /tts SPEAK-REPLY BY DEFAULT (" + ChatTtsDefaultClaim + " for a DeepSeek model): each turn's " +
+		"`gopi chat` /tts SPEAK-REPLY BY DEFAULT (" + ChatTtsDefaultClaim + " for a DeepSeek model on an " +
+			"interactive chat; an unattended run such as `gopi chat --once` starts OFF): each turn's " +
 			"final reply is spoken aloud through the DeepSeek TTS endpoint and the system audio player unless this " +
 			"knob is false. A non-DeepSeek model starts OFF and prints no refusal line. `--no-tts` on the chat verb " +
 			"is the per-run OFF switch; `/tts off` silences the current session; GOPI_CHAT_TTS=0 or settings " +

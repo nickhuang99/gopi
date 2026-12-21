@@ -79,9 +79,10 @@ For off FOR GOOD, use `GOPI_CHAT_TOOLS=0` or settings `chat_tools: false`
 (the `chat_tools` knob, also on `gopi --help-env`).
 
 `--no-tts`
-: the per-run OFF switch of the speak-reply default: a plain `gopi chat` on a
-DeepSeek model speaks each turn's final reply aloud (`/tts`, **ON by default**
-for DeepSeek; a non-DeepSeek model starts OFF silently). For off FOR GOOD, use
+: the per-run OFF switch of the speak-reply default: an interactive `gopi chat`
+on a DeepSeek model speaks each turn's final reply aloud (`/tts`, **ON by
+default** there; an unattended run such as `--once` starts OFF, and a
+non-DeepSeek model starts OFF silently). For off FOR GOOD, use
 `GOPI_CHAT_TTS=0` or settings `chat_tts: false` (the `chat_tts` knob, also on
 `gopi --help-env`).
 

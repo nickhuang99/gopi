@@ -1012,6 +1012,16 @@ func (m *voiceChatMode) enter() {
 		if _, ok := m.recorder.(voiceChatLiveRunner); ok {
 			m.notice("%s\n", voiceSaucLiveEndpointNote(voiceSaucLiveEndpoint()))
 		}
+	case config.AudioEngineDeepseek:
+		// The DeepSeek arm UPLOADS too, and has NO local weights or runtime:
+		// printing the local provenance row here is the measured defect
+		// (`[voice] engine deepseek: models <funasr-models>, runtime
+		// <funasr runtime>`). Its own row IS the CLI's disclosure, from the
+		// same one function (cli_voice_engine.go / cli_voice_deepseek.go) —
+		// endpoint + credential SOURCE, never a key value, never a local path.
+		// Bare, like the recording arm above: the notice owns its `[voice] `
+		// prefix (Rule 13).
+		m.notice("%s\n", voiceNoteEngineRow(voiceDeepseekPrivacyNotice(opts)))
 	default:
 		// voiceDeploymentSource is master's rung provenance (791f63568): the
 		// local arm's weights line names the rung that supplied them, and the

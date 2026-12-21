@@ -93,6 +93,12 @@ type voiceStagedWindows struct {
 	// has always taken, and the one the console resolves from voiceChatWindowSeconds
 	// and the tool from --seconds.
 	bound int
+	// maxExtensions is the extension budget each window of this schedule may
+	// spend past its bound. It is voiceWindowMaxExtensions by default (one
+	// constructor for the tool's shape), and the console sets it from the
+	// engine (voiceWindowMaxExtensionsForEngine) so a BATCH engine is cut at
+	// the bound and transcribed instead of sitting untranscribed.
+	maxExtensions int
 	// ledger records every span this schedule handed over, in stream order, so
 	// "the windows tiled the capture" is a property the run can check rather than a
 	// claim about the boundary code (voiceWindowLedger.verify).
@@ -105,7 +111,14 @@ type voiceStagedWindows struct {
 
 // newVoiceStagedWindows builds the schedule for one open stream and one bound.
 func newVoiceStagedWindows(stream *voiceStagedStream, bound int) *voiceStagedWindows {
-	return &voiceStagedWindows{stream: stream, bound: bound}
+	return &voiceStagedWindows{stream: stream, bound: bound, maxExtensions: voiceWindowMaxExtensions}
+}
+
+// withMaxExtensions sets the per-window extension budget of this schedule and
+// returns it, so a caller can chain it onto the constructor.
+func (w *voiceStagedWindows) withMaxExtensions(n int) *voiceStagedWindows {
+	w.maxExtensions = n
+	return w
 }
 
 // Next hands over ONE window: the stream's own cut, filed in this schedule's
@@ -120,7 +133,7 @@ func newVoiceStagedWindows(stream *voiceStagedStream, bound int) *voiceStagedWin
 // capture handed to the engine", and a window nobody transcribed has not answered
 // it (the finish's Drain is what answers it for the tail).
 func (w *voiceStagedWindows) Next() (voiceStagedWindow, error) {
-	pcm, span, err := w.stream.Next(w.bound)
+	pcm, span, err := w.stream.nextWithMaxExtensions(w.bound, w.maxExtensions)
 	if err != nil {
 		return voiceStagedWindow{}, err
 	}

@@ -360,10 +360,10 @@ WHO READS IT — gopi itself, from inside, with no human in the loop:
                    settings ` + config.ChatToolsSettingsKey + `: false (the chat_tools knob,
                    also in ` + "`gopi --help-env`" + `).
 
---no-tts           the per-run OFF switch of the speak-reply default: a plain
-                   ` + "`gopi chat`" + ` on a DeepSeek model speaks each turn's final
-                   reply aloud (` + "/tts`" + `, default ON for DeepSeek; a non-DeepSeek
-                   model starts OFF silently). For off FOR GOOD, use
+--no-tts           the per-run OFF switch of the speak-reply default: an
+                   interactive ` + "`gopi chat`" + ` on a DeepSeek model speaks each
+                   turn's reply aloud (` + "/tts`" + `, default ON there; ` + "`--once`" + `
+                   starts OFF, non-DeepSeek starts OFF silently). Off FOR GOOD:
                    ` + config.ChatTtsEnv + `=0 or settings ` + config.ChatTtsSettingsKey + `: false
                    (the chat_tts knob, also in ` + "`gopi --help-env`" + `).
 
@@ -4438,7 +4438,7 @@ func runChatWithInput(args []string, provided *chatInput) int {
 	// and wired to it: `voiceActive` is how the speech hook knows a microphone is
 	// open, so a turn ending during /voice skips the playback (the mic must not
 	// record its own output).
-	ttsMode := newChatTtsMode(voiceMode.active, ag.Model)
+	ttsMode := newChatTtsMode(voiceMode.active, ag.Model, sess.unattended)
 	if sess.ttsNoTts {
 		ttsMode.set(false)
 	}

@@ -120,9 +120,10 @@ const (
 const chatTtsUsage = `Usage: /tts [on|off|status]
 
 Speak the model's FINAL REPLY aloud through the DeepSeek TTS endpoint and the
-system audio player (aplay or paplay). On by default for a DeepSeek model;
-off by default (and silent) for any other model. The toggle is per session only
-and is never written back to settings.json.
+system audio player (aplay or paplay). On by default for a DeepSeek model on
+an interactive gopi chat; an unattended run (gopi chat --once) starts OFF, and
+any non-DeepSeek model is off by default (and silent). The toggle is per
+session only and is never written back to settings.json.
 
   on      turn it on (refused, with a reason, on a non-DeepSeek model)
   off     turn it off
@@ -160,13 +161,17 @@ type chatTtsMode struct {
 var chatTtsSpeakSeam func(ctx context.Context, text string) error
 
 // newChatTtsMode builds the mode for one session. It starts ON when the
-// configuration default is ON (config.ChatTtsEnabled) AND the model is
-// DeepSeek; otherwise it starts OFF. A non-DeepSeek model starts OFF WITHOUT a
+// configuration default is ON (config.ChatTtsEnabled), the model is DeepSeek
+// AND the run is attended (an interactive `gopi chat`); an UNATTENDED run
+// (`gopi chat --once`, any provided-input face — sess.unattended) starts OFF
+// whatever the model: nobody is at the console to hear it, and the speech call
+// would spend the TTS endpoint + a system player on a run whose answer a script
+// consumes. Otherwise it starts OFF. A non-DeepSeek model starts OFF WITHOUT a
 // refusal line: the switch is simply unavailable there.
-func newChatTtsMode(voiceActive func() bool, model string) *chatTtsMode {
+func newChatTtsMode(voiceActive func() bool, model string, unattended bool) *chatTtsMode {
 	m := &chatTtsMode{voiceActive: voiceActive, speak: chatTtsSpeakSeam}
 	on, _ := config.ChatTtsEnabled()
-	if on && chatTtsEngineSupported(model) {
+	if on && !unattended && chatTtsEngineSupported(model) {
 		m.on = true
 	}
 	return m

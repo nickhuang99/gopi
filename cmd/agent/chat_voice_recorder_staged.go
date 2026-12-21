@@ -607,7 +607,8 @@ func (r *voiceChatRecorderStaged) startReader(seconds int) error {
 		// the console transcribes comes out of it (Rule 14 — the bound, the plan,
 		// the carry and the span ledger in one place, shared with the tool's own
 		// read shape).
-		r.schedule = newVoiceStagedWindows(r.stream, seconds)
+		r.schedule = newVoiceStagedWindows(r.stream, seconds).
+			withMaxExtensions(voiceWindowMaxExtensionsForEngine(voiceResolveEngine(r.opts)))
 		r.windows = make(chan voiceStagedWindow, voiceStagedLookaheadWindows)
 		r.done = make(chan struct{})
 		r.readerDone = make(chan struct{})
