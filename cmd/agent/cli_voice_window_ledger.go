@@ -108,11 +108,28 @@ const (
 // The value is derived from the engine name in one place (Rule 14), so the
 // recorder and any future window loop cannot answer it differently.
 func voiceWindowMaxExtensionsForEngine(engine string) int {
-	switch engine {
-	case config.AudioEngineStreaming, config.AudioEngineSauc:
+	if voiceWindowSplitWarnable(engine) {
 		return voiceWindowMaxExtensions
 	}
 	return voiceWindowBatchMaxExtensions
+}
+
+// voiceWindowSplitWarnable reports whether a Split boundary of this engine is a
+// signal the operator must be warned about. ONLY the streaming channels are:
+// their extension budget is voiceWindowMaxExtensions, so reaching a cut inside
+// speech means the budget was spent on audio that never paused — an anomaly
+// worth a warning. A BATCH engine is CUT AT ITS BOUND BY DESIGN
+// (voiceWindowBatchMaxExtensions == 0): every ordinary window of continuous
+// speech ends inside speech, so warning on it would print the same line every
+// window and mislead the operator into blaming VAD. The two answers are derived
+// from ONE table here (Rule 14), so the recorder's extension budget and the
+// mode's warning cannot disagree about which engines are which.
+func voiceWindowSplitWarnable(engine string) bool {
+	switch engine {
+	case config.AudioEngineStreaming, config.AudioEngineSauc:
+		return true
+	}
+	return false
 }
 
 // voiceWindowSpan is ONE round's audio as a RANGE of the capture stream: the byte
@@ -429,6 +446,11 @@ func (p voiceWindowPlan) sampleIsSilent(pcm []byte, off int) bool {
 func voiceWindowReport(span voiceWindowSpan) string {
 	how := "the window bound"
 	switch {
+	case span.Split && span.Extended == 0:
+		// A BATCH engine cuts at its own bound (voiceWindowBatchMaxExtensions is
+		// 0): nothing was extended, so the bound IS the cut. Naming the extension
+		// budget here would falsely report a spent budget.
+		how = "the window bound (a batch engine cuts at its bound)"
 	case span.Split:
 		how = "the extension budget (the cut is inside speech — a word may be split across two windows)"
 	case span.Run > 0:

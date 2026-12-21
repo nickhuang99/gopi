@@ -1799,13 +1799,24 @@ func (m *voiceChatMode) loop(entry int, stop chan struct{}, loopDone chan struct
 	// reader (config.ResolveVoiceSilenceExitSeconds), so the loop and any row that
 	// reports the bound cannot disagree.
 	vad := m.newSilenceVAD()
+	// WHICH BOUNDARIES ARE WORTH A WARNING is decided ONCE per entry, from the
+	// engine this mode actually resolved (Rule 14 — the same predicate that sets
+	// the recorder's extension budget): only the streaming channels warn on a cut
+	// inside speech, while a batch engine cuts at its bound by design and stays
+	// quiet (its boundary is still recorded under --verbose).
+	engine := ""
+	if m.options != nil {
+		engine = voiceResolveEngine(m.options)
+	}
+	splitWarnable := voiceWindowSplitWarnable(engine)
 	// THE SILENCE NOTE IS PRINTED ONCE PER SILENT RUN (not once per 6 s window):
 	// a quiet room used to write the same "no text in the last Ns window …"
 	// line every window, scroll-spamming the console without adding a fact. A
 	// window that carries TEXT resets the latch, so a later silence speaks once
 	// again. The split-silent row below is NOT gated — it reports a DIFFERENT
-	// fact (this window was cut inside speech), and keeping its behaviour is
-	// part of the contract.
+	// fact (this window was cut inside speech on a streaming engine) — and a
+	// batch engine's bound cut is not that fact, so the batch round falls through
+	// to the plain silence note with the same latch.
 	silentNoticed := false
 	for {
 		select {
@@ -1960,7 +1971,16 @@ func (m *voiceChatMode) loop(entry int, stop chan struct{}, loopDone chan struct
 			m.leave(chatVoiceLeftBySilence, vad.limitSeconds)
 			return
 		}
-		split, extended := m.lastWindowSplit()
+		span, haveSpan := m.lastWindowSpan()
+		split := haveSpan && span.Split && splitWarnable
+		extended := span.Extended
+		// A VERBOSE RUN RECORDS EVERY BOUNDARY: for a batch engine (which cuts
+		// at its bound by design and stays silent at the default verbosity) this
+		// is the one place the boundary is visible; for streaming it complements
+		// the split warning with the window's own offsets.
+		if m.verbose && haveSpan {
+			m.notice("%s\n", voiceWindowReport(span))
+		}
 		if text == "" {
 			if split {
 				m.notice("%s\n", voiceNoteSplitSilent(extended, voiceChatWindowSeconds))
@@ -1995,18 +2015,18 @@ func (m *voiceChatMode) loop(entry int, stop chan struct{}, loopDone chan struct
 	}
 }
 
-// lastWindowSplit reports the boundary the LAST round ended on, through the
+// lastWindowSpan reports the boundary the LAST round ended on, through the
 // recorder's optional reporting seam: whether the cut was taken inside speech,
-// and how many extensions it took to get there. A recorder that cannot report a
-// boundary answers (false, 0) — the mode then behaves exactly as it did before
-// the seam existed, which is the honest reading of "this recorder does not know".
-func (m *voiceChatMode) lastWindowSplit() (bool, int) {
+// how many extensions it took to get there, and the window's own offsets. A
+// recorder that cannot report a boundary answers ok=false — the mode then
+// behaves as it did before the seam existed, which is the honest reading of
+// "this recorder does not know".
+func (m *voiceChatMode) lastWindowSpan() (voiceWindowSpan, bool) {
 	rep, ok := m.recorder.(voiceWindowReporter)
 	if !ok {
-		return false, 0
+		return voiceWindowSpan{}, false
 	}
-	span := rep.LastWindow()
-	return span.Split, span.Extended
+	return rep.LastWindow(), true
 }
 
 // finishCapture is the mode's LAST act before it stops recording: it asks the
