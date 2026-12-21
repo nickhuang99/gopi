@@ -151,6 +151,15 @@ var hoistedValuedFlags = map[string]hoistedValuedFlag{
 			return ok
 		},
 	},
+	// --chat-tts-max-seconds SEC — the sibling the same way: "chat" is not a
+	// ceiling, and the knob's OWN parser decides (Rules 2/14).
+	ChatTtsMaxSecondsFlagName: {
+		shape: chatTtsMaxSecondsShapeClaim,
+		parses: func(v string) bool {
+			_, ok := ParseChatTtsMaxSeconds(v)
+			return ok
+		},
+	},
 	// --chat-ideal-geometry COLSxROWS — the sibling the same way: "chat" is not a
 	// geometry, and before this table it was published as one.
 	ChatIdealGeometryFlagName: {

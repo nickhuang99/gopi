@@ -810,6 +810,10 @@ var EnvVars = []envKey{
 	{ChatSurfaceTurnsEnv, ChatSurfaceTurnsSettingsKey, ChatSurfaceTurnsFlagName,
 		ChatSurfaceTurnsRowSummary + "; " + chatSurfaceTurnsEffectClaim},
 
+	// The /tts PLAYBACK timeout CEILING. One knob, three channels.
+	{ChatTtsMaxSecondsEnv, ChatTtsMaxSecondsSettingsKey, ChatTtsMaxSecondsFlagName,
+		ChatTtsMaxSecondsRowSummary},
+
 	// The terminal a FILM is photographed in. User-facing: it decides which
 	// emulator the operator sees in the animation, so a film can be made in the
 	// terminal they actually use. The NAME is validated against internal/shot's
@@ -1334,6 +1338,11 @@ func BootstrapEnvFromArgs(args []string) []string {
 		// serves. It writes the knob's env name through the knob's OWN
 		// publisher, so the flag has one spelling and one writer (Rule 2/13/14).
 		ChatSurfaceTurnsFlagName: PublishChatSurfaceTurnsFlag,
+		// --chat-tts-max-seconds is hoisted for the same reason: the knob exists
+		// FOR `gopi chat`, which returns from main() at the subcommand chain
+		// without ever reaching the agent-path config block. It writes the knob's
+		// env name through the knob's OWN publisher (Rule 2/13/14).
+		ChatTtsMaxSecondsFlagName: PublishChatTtsMaxSecondsFlag,
 		// --raw-log-max-bytes is hoisted for the same reason: the cap must reach
 		// `gopi chat` / `gopi --session` (which return from main() at the
 		// subcommand chain and never reach the agent-path config block), so a

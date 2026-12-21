@@ -575,6 +575,14 @@ type Config struct {
 	// default.
 	ChatSurfaceTurns string `json:"chat_surface_turns,omitempty"`
 
+	// ChatTtsMaxSeconds is the CEILING on one /tts reply's PLAYBACK timeout
+	// (settings key "chat_tts_max_seconds"; env GOPI_CHAT_TTS_MAX_SECONDS; CLI
+	// --chat-tts-max-seconds): the playback timeout is derived from the audio's
+	// own length (cmd/agent/chat_tts.go's chatTtsPlaybackTimeout) and clamped to
+	// this. Read by config.ChatTtsMaxSeconds (Rule 2), which reports an unusable
+	// value on stderr and lets the next channel decide (Rule 15).
+	ChatTtsMaxSeconds *int `json:"chat_tts_max_seconds,omitempty"`
+
 	// AmbiguousWidth is how an East Asian Width AMBIGUOUS (A) rune is measured
 	// on the terminal gopi draws into (settings key "ambiguous_width"; env
 	// GOPI_AMBIGUOUS_WIDTH; CLI --ambiguous-width): "wide" (two cells — the CJK

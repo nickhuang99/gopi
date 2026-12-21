@@ -295,6 +295,19 @@ func ApplyEnv(cfg *Config, fromFlags bool) {
 	// caller's own export.
 	setStr(ChatSurfaceTurnsEnv, cfg.ChatSurfaceTurns)
 
+	// The /tts playback timeout ceiling, through the SAME representation the flag
+	// and an operator export use, so ONE reader (config.resolveChatTtsMaxSeconds)
+	// sees all three channels (Rule 2). Fill only when non-empty, so an unset
+	// settings key can never outrank a caller's own export.
+	// The /tts playback timeout ceiling. Published from a POINTER (the
+	// ResponseHeaderTimeoutSec precedent): any non-nil value publishes its
+	// literal; the set() funnel above decides whether it may overwrite (the FLAG
+	// channel writes unconditionally, the settings channel fills an unset
+	// variable only — an operator's own export is never clobbered).
+	if cfg.ChatTtsMaxSeconds != nil {
+		set(ChatTtsMaxSecondsEnv, strconv.Itoa(*cfg.ChatTtsMaxSeconds))
+	}
+
 	// The screen_capture tool_result inline-image switch. Its resolver reads
 	// the env and settings channels directly (like MemoryPrefetch), so ApplyEnv
 	// only has to publish the FLAG's explicit value (flag > env).

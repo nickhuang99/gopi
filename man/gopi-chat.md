@@ -13,7 +13,7 @@ gopi-chat - an interactive, multi-turn chat session on the gopi CLI
 <!-- BEGIN SYNOPSIS (copied verbatim from `gopi <verb> -h` by internal/standards/mancensus) -->
 
 ```
-gopi chat [--tools|--no-tools] [--no-editor] [--no-notify|--no-events] [--no-color] [-v|--verbose] [--dump-screen[=PATH]|--no-dump-screen] [--screen-stream[=PATH]|--no-screen-stream] [--screen-replay SESSION|FILE] [--voice-audio FILE] [--resume [SESSION]] [--replay SESSION [--from-turn N]] [--policy POSTURE] [--film DIR [--out FILE.gif]] [chat-ideal-geometry COLSxROWS] [ambiguous-width wide|narrow] [chat-surface-turns N] [raw-log-path|session-id]
+gopi chat [--tools|--no-tools] [--no-editor] [--no-notify|--no-events] [--no-color] [-v|--verbose] [--dump-screen[=PATH]|--no-dump-screen] [--screen-stream[=PATH]|--no-screen-stream] [--screen-replay SESSION|FILE] [--voice-audio FILE] [--resume [SESSION]] [--replay SESSION [--from-turn N]] [--policy POSTURE] [--film DIR [--out FILE.gif]] [chat-ideal-geometry COLSxROWS] [ambiguous-width wide|narrow] [chat-surface-turns N] [chat-tts-max-seconds SEC] [raw-log-path|session-id]
        gopi chat --once [-p|--prompt PROMPT] [--tools|--no-tools] [--max-turns N]
                         [--max-seconds S] [--stop-on TEXT]
 ```

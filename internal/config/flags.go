@@ -435,6 +435,17 @@ func applyFlag(cfg *Config, flag, value string) error {
 			return err
 		}
 		cfg.LowMemory = &b
+	case ChatTtsMaxSecondsFlagName:
+		// The /tts playback timeout ceiling (--chat-tts-max-seconds 600). Parsed
+		// through its OWN parser (ParseChatTtsMaxSeconds), so the flag, the env
+		// var, the settings key and the built-in default share one shape and one
+		// refusal (Rules 2/14). A pointer, so the settings channel can tell "absent"
+		// from "declared" (the ResponseHeaderTimeoutSec precedent).
+		n, ok := ParseChatTtsMaxSeconds(value)
+		if !ok {
+			return fmt.Errorf("--%s %q is not usable: want %s", ChatTtsMaxSecondsFlagName, value, chatTtsMaxSecondsShapeClaim)
+		}
+		cfg.ChatTtsMaxSeconds = &n
 	case ChatSurfaceTurnsFlagName:
 		// The chat_surface tool's self-driven turn budget
 		// (--chat-surface-turns 30). A plain string flag — no validation here,

@@ -205,7 +205,7 @@ const agentPrefix = "[gopi] "
 // switch — so both survive; dropping either would delete a neighbouring run's
 // advertised surface. The OFF switch is spelled from its constant (Rule 13), and
 // the replay word from its own, so neither can drift from the parser.
-var chatUsage = `Usage: gopi chat [--tools|--no-tools] [--no-editor] [` + chatFlagNoNotify + `|` + chatFlagNoEvents + `] [--no-color] [-v|--verbose] [--dump-screen[=PATH]|--no-dump-screen] [` + chatSgrStreamFlag + `[=PATH]|` + chatNoSgrStreamFlag + `] [` + chatSgrReplayFlag + ` SESSION|FILE] [--voice-audio FILE] [--resume [SESSION]] [--replay SESSION [` + chatFlagFromTurn + ` N]] [--policy POSTURE] [--film DIR [` + chatFlagOut + ` FILE.gif]] [` + config.ChatIdealGeometryFlagName + ` COLS` + config.ChatIdealGeometryDimSep + `ROWS] [` + config.AmbiguousWidthFlagName + ` ` + config.AmbiguousWidthWide + `|` + config.AmbiguousWidthNarrow + `] [` + config.ChatSurfaceTurnsFlagName + ` N] [raw-log-path|session-id]
+var chatUsage = `Usage: gopi chat [--tools|--no-tools] [--no-editor] [` + chatFlagNoNotify + `|` + chatFlagNoEvents + `] [--no-color] [-v|--verbose] [--dump-screen[=PATH]|--no-dump-screen] [` + chatSgrStreamFlag + `[=PATH]|` + chatNoSgrStreamFlag + `] [` + chatSgrReplayFlag + ` SESSION|FILE] [--voice-audio FILE] [--resume [SESSION]] [--replay SESSION [` + chatFlagFromTurn + ` N]] [--policy POSTURE] [--film DIR [` + chatFlagOut + ` FILE.gif]] [` + config.ChatIdealGeometryFlagName + ` COLS` + config.ChatIdealGeometryDimSep + `ROWS] [` + config.AmbiguousWidthFlagName + ` ` + config.AmbiguousWidthWide + `|` + config.AmbiguousWidthNarrow + `] [` + config.ChatSurfaceTurnsFlagName + ` N] [` + config.ChatTtsMaxSecondsFlagName + ` SEC] [raw-log-path|session-id]
        gopi chat --once [-p|--prompt PROMPT] [--tools|--no-tools] [--max-turns N]
                         [--max-seconds S] [--stop-on TEXT]
 
@@ -378,7 +378,7 @@ WHO READS IT — gopi itself, from inside, with no human in the loop:
                    marker is a CLAIM, not a credential: the permission lives in
                    that document, which no agent prompt can write for you.
 
-` + chatGeometryUsage + chatAmbiguousWidthUsage + chatSurfaceTurnsUsage + chatPrefetchUsage + `--policy POSTURE   the chat POSTURE: the answer this run gives a command line
+` + chatGeometryUsage + chatAmbiguousWidthUsage + chatSurfaceTurnsUsage + chatTtsMaxSecondsUsage + chatPrefetchUsage + `--policy POSTURE   the chat POSTURE: the answer this run gives a command line
                    that no rule matched.
                    ` + chatPolicyWordsHelp() + `
                    (` + chatPolicyDefaultNote() + ` is the default — every command
@@ -598,6 +598,10 @@ const chatGeometryFlag = "--" + config.ChatIdealGeometryFlagName
 // export.
 const chatSurfaceTurnsFlag = "--" + config.ChatSurfaceTurnsFlagName
 
+// chatTtsMaxSecondsFlag is this verb's spelling of the /tts playback-timeout
+// CEILING knob (chat_tts_max_seconds, chat_tts.go).
+const chatTtsMaxSecondsFlag = "--" + config.ChatTtsMaxSecondsFlagName
+
 // chatAmbiguousWidthFlag is this verb's spelling of the A-class width reading,
 // derived from the knob's own flag name (Rule 1b/13/14) so the parser, the usage
 // page and the catalog row cannot spell three different flags. It is accepted
@@ -646,7 +650,7 @@ const (
 		"[" + chatSgrStreamFlag + "[=PATH]|" + chatNoSgrStreamFlag + "] [" + chatSgrReplayFlag + " SESSION|FILE] [--film DIR [" + chatFlagOut + " FILE.gif]] " +
 		"[" + chatGeometryFlag + " COLS" + config.ChatIdealGeometryDimSep + "ROWS] " +
 		"[" + chatAmbiguousWidthFlag + " " + config.AmbiguousWidthWide + "|" + config.AmbiguousWidthNarrow + "] " +
-		"[" + chatSurfaceTurnsFlag + " N] [raw-log-path|session-id]"
+		"[" + chatSurfaceTurnsFlag + " N] [" + chatTtsMaxSecondsFlag + " SEC] [raw-log-path|session-id]"
 	// chatSeededToolsMismatchFormat is the ONE sentence every face prints when
 	// a seeded checkpoint came from a TOOL-ENABLED run but this run has tools
 	// off: recovering a crash must not silently strip the capability the
@@ -822,6 +826,7 @@ func chatREPLFlags() []string {
 		// were missing from the refusal vocabulary.
 		chatAmbiguousWidthFlag,
 		chatSurfaceTurnsFlag,
+		chatTtsMaxSecondsFlag,
 	}
 }
 
@@ -887,6 +892,7 @@ func chatResumeValuedFlags() []string {
 		// it safe to spell beside a session seed.
 		chatAmbiguousWidthFlag,
 		chatSurfaceTurnsFlag,
+		chatTtsMaxSecondsFlag,
 	}
 }
 
@@ -1123,6 +1129,31 @@ func chatParseGeometryArg(a, next string, hasNext bool) (value string, consumed 
 // itself is validated by the ONE resolver (config.ParseChatSurfaceTurns), which
 // REPORTS an unusable value and falls through to the next channel: a typo must
 // not make `gopi chat` unusable.
+// chatParseTtsMaxSecondsArg parses this verb's spelling of the /tts playback
+// timeout ceiling: the bare flag with an inline value
+// (--chat-tts-max-seconds=600) or a spaced value. A missing or empty value is
+// a USAGE error naming the flag (Rule 15); the VALUE itself is validated by the
+// ONE resolver (config.ParseChatTtsMaxSeconds), which reports an unusable value
+// and falls through to the next channel.
+func chatParseTtsMaxSecondsArg(a, next string, hasNext bool) (value string, consumed bool, err error) {
+	if a != chatTtsMaxSecondsFlag && !strings.HasPrefix(a, chatTtsMaxSecondsFlag+chatFlagValueSep) {
+		return "", false, nil
+	}
+	if k := strings.Index(a, chatFlagValueSep); k > 0 {
+		inline := a[k+1:]
+		if inline == "" {
+			return "", true, fmt.Errorf("%s was given an empty value — write %s SEC",
+				chatTtsMaxSecondsFlag, chatTtsMaxSecondsFlag)
+		}
+		return inline, true, nil
+	}
+	if !hasNext || strings.HasPrefix(next, chatFlagPrefix) {
+		return "", true, fmt.Errorf("%s needs a value — write %s SEC",
+			chatTtsMaxSecondsFlag, chatTtsMaxSecondsFlag)
+	}
+	return next, true, nil
+}
+
 func chatParseSurfaceTurnsArg(a, next string, hasNext bool) (value string, consumed bool, err error) {
 	if a != chatSurfaceTurnsFlag && !strings.HasPrefix(a, chatSurfaceTurnsFlag+chatFlagValueSep) {
 		return "", false, nil
@@ -2893,6 +2924,22 @@ func runChatWithInput(args []string, provided *chatInput) int {
 			// session, and restoring it would ask a future terminal to be the
 			// size this one happened to be.
 			config.PublishChatIdealGeometryFlag(v)
+			if !strings.Contains(a, chatFlagValueSep) {
+				i++ // the value was in the next slot: consume it
+				spacedBesideHelp++
+			}
+			continue
+		}
+		if v, consumed, perr := chatParseTtsMaxSecondsArg(a, chatNextArg(args, i), i+1 < len(args)); consumed {
+			if perr != nil {
+				i = holdRefusal(perr, args, i)
+				continue
+			}
+			// The flag's ONE representation is the env var (Rules 2/13/14). The
+			// value is validated by the ONE resolver (config.ChatTtsMaxSeconds),
+			// which reports an unusable value and falls through to the next
+			// channel — the same soft policy the geometry and turns knobs apply.
+			config.PublishChatTtsMaxSecondsFlag(v)
 			if !strings.Contains(a, chatFlagValueSep) {
 				i++ // the value was in the next slot: consume it
 				spacedBesideHelp++

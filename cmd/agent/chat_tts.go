@@ -40,6 +40,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"os/exec"
@@ -90,9 +91,39 @@ const (
 	chatTtsWavName = "speech.wav"
 	// chatTtsFilePerm is the staged WAV's file mode.
 	chatTtsFilePerm = 0o600
-	// chatTtsSpeakTimeout bounds ONE synthesis+playback round: a hung endpoint
-	// must not hold the REPL forever after a reply.
-	chatTtsSpeakTimeout = 60 * time.Second
+	// chatTtsSynthesizeTimeout bounds ONE synthesis request: a hung endpoint
+	// must not hold the REPL forever after a reply. It bounds the TTS call ONLY
+	// — playback gets its own, longer allowance derived from the audio's own
+	// length (chatTtsPlaybackTimeout), because a reply whose audio lasts more
+	// than 60 s would otherwise be killed mid-playback (`tts player aplay:
+	// signal: killed`).
+	chatTtsSynthesizeTimeout = 60 * time.Second
+	// chatTtsPlaybackAllowanceNumer / chatTtsPlaybackAllowanceDenom scale the
+	// audio's own duration into the playback allowance: 12/10 = 1.2x, so a
+	// player that opens/decodes slightly slower than real time is never cut.
+	chatTtsPlaybackAllowanceNumer = 12
+	chatTtsPlaybackAllowanceDenom = 10
+	// chatTtsPlaybackMargin is the fixed slack added to the derived playback
+	// allowance (player startup, device open).
+	chatTtsPlaybackMargin = 30 * time.Second
+	// chatTtsPlaybackFallbackTimeout is the playback allowance when the audio's
+	// length cannot be derived at all (not a readable WAV and no usable byte
+	// count): the same generous bound the old single ctx gave, never zero.
+	chatTtsPlaybackFallbackTimeout = 60 * time.Second
+	// chatTtsDefaultWAVByteRate is the endpoint's measured audio byte rate
+	// (24000 Hz, 16-bit mono = 48000 B/s), used only when the WAV header carries
+	// no usable byte rate of its own.
+	chatTtsDefaultWAVByteRate = 24000 * 2
+	// chatTtsWAVHeaderMinBytes is the smallest RIFF/WAVE header this parser
+	// reads (RIFF + size + WAVE + one chunk header).
+	chatTtsWAVHeaderMinBytes = 12
+	// chatTtsWAVChunkHeaderBytes is one chunk's id (4) + size (4).
+	chatTtsWAVChunkHeaderBytes = 8
+	// chatTtsWAVStreamingSize is the "unknown length" size the endpoint writes
+	// into the data chunk (0xFFFFFFFF): it is not a byte count.
+	chatTtsWAVStreamingSize = 0xFFFFFFFF
+	// chatTtsWAVFmtChunkMinBytes is a usable `fmt ` chunk (16 bytes for PCM).
+	chatTtsWAVFmtChunkMinBytes = 16
 	// chatTtsTruncationMarker is appended to the notice when a reply longer
 	// than the endpoint's limit was cut to fit.
 	chatTtsTruncationMarker = " (truncated to the TTS text limit)"
@@ -322,7 +353,13 @@ func (m *chatTtsMode) SpeakReply(input *chatInput, model, text string) {
 		text = string([]rune(text)[:deepseekvoice.MaxTTSTextRunes])
 		input.WriteNotice(fmt.Sprintf(chatTtsTruncatedFmt, n, deepseekvoice.MaxTTSTextRunes))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), chatTtsSpeakTimeout)
+	// No wall-clock deadline here: the OLD code wrapped synthesis AND playback
+	// in one 60 s ctx, which killed `aplay` mid-sentence for any reply whose
+	// audio ran past 60 s. Each phase now carries its own bound inside
+	// chatTtsSpeakDefault — synthesis 60 s (chatTtsSynthesizeTimeout), playback
+	// derived from the audio's own length (chatTtsPlaybackTimeout). The context
+	// handed down is cancellation-only, so a session shutdown still stops both.
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := m.speakFn()(ctx, text); err != nil {
 		input.WriteNotice(fmt.Sprintf(chatTtsSpeakFailFmt, err))
@@ -342,6 +379,78 @@ func chatTtsResolvePlayer() (string, error) {
 		}
 	}
 	return "", fmt.Errorf(chatTtsNoPlayerFmt, chatTtsPlayerAplay, chatTtsPlayerPaplay)
+}
+
+// chatTtsRunPlayer is the player-invocation seam: it runs the system player
+// against the staged WAV under the playback deadline it is handed. A variable
+// so a test can observe the deadline the player is given (the regression the
+// 60 s ctx caused was invisible to a seam that ignored the deadline).
+var chatTtsRunPlayer = func(ctx context.Context, player string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, player, args...).CombinedOutput()
+}
+
+// chatTtsAudioDuration derives a WAV's playback length from its own bytes: the
+// `fmt ` chunk carries the byte rate and the `data` chunk the PCM byte count.
+// The endpoint streams a data chunk whose size field is 0xFFFFFFFF (unknown
+// length), so when the declared size is unusable the ACTUAL bytes received are
+// the audio and are converted at the header's byte rate. A non-WAV or headerless
+// buffer falls back to the measured endpoint byte rate over the whole buffer.
+func chatTtsAudioDuration(audio []byte) time.Duration {
+	if len(audio) < chatTtsWAVHeaderMinBytes || string(audio[0:4]) != "RIFF" || string(audio[8:12]) != "WAVE" {
+		return time.Duration(float64(len(audio)) / float64(chatTtsDefaultWAVByteRate) * float64(time.Second))
+	}
+	byteRate := uint32(0)
+	dataBytes := -1
+	off := chatTtsWAVHeaderMinBytes
+	for off+chatTtsWAVChunkHeaderBytes <= len(audio) {
+		id := string(audio[off : off+4])
+		size := int(binary.LittleEndian.Uint32(audio[off+4 : off+8]))
+		body := off + chatTtsWAVChunkHeaderBytes
+		switch id {
+		case "fmt ":
+			if size >= chatTtsWAVFmtChunkMinBytes && body+chatTtsWAVFmtChunkMinBytes <= len(audio) {
+				byteRate = binary.LittleEndian.Uint32(audio[body+8 : body+12])
+			}
+		case "data":
+			if size > 0 && size != chatTtsWAVStreamingSize && body+size <= len(audio) {
+				dataBytes = size
+			} else {
+				dataBytes = len(audio) - body
+			}
+		}
+		if size <= 0 || size == chatTtsWAVStreamingSize {
+			break
+		}
+		// Chunks are word-aligned (a pad byte follows an odd size).
+		off = body + size + (size & 1)
+		if dataBytes >= 0 {
+			break
+		}
+	}
+	if dataBytes < 0 {
+		dataBytes = len(audio)
+	}
+	if byteRate == 0 {
+		byteRate = chatTtsDefaultWAVByteRate
+	}
+	return time.Duration(float64(dataBytes) / float64(byteRate) * float64(time.Second))
+}
+
+// chatTtsPlaybackTimeout derives the playback allowance for one synthesized
+// audio buffer: 1.2× its own length plus a fixed margin, clamped to the
+// operator's ceiling (config.ChatTtsMaxSeconds — the three-channel knob
+// chat_tts_max_seconds). A length that cannot be derived falls back to a fixed
+// generous bound, never to zero.
+func chatTtsPlaybackTimeout(audio []byte) time.Duration {
+	limit := time.Duration(config.ChatTtsMaxSeconds().Seconds) * time.Second
+	derived := chatTtsPlaybackFallbackTimeout
+	if d := chatTtsAudioDuration(audio); d > 0 {
+		derived = d*chatTtsPlaybackAllowanceNumer/chatTtsPlaybackAllowanceDenom + chatTtsPlaybackMargin
+	}
+	if limit > 0 && derived > limit {
+		derived = limit
+	}
+	return derived
 }
 
 // chatTtsSynthesize is the synthesis seam (deepseekvoice.Speak), a variable so a
@@ -368,7 +477,12 @@ func chatTtsSpeakDefault(ctx context.Context, text string) error {
 		return err
 	}
 	base := voiceDeepseekBaseURL(&voiceOptions{})
-	speech, err := chatTtsSynthesize(ctx, key, base, text)
+	// SYNTHESIS gets its own bound (chatTtsSynthesizeTimeout). Playback gets a
+	// SEPARATE, audio-length-derived allowance below — the single 60 s ctx this
+	// replaces killed aplay on any reply whose audio ran past 60 s.
+	synthCtx, cancelSynth := context.WithTimeout(ctx, chatTtsSynthesizeTimeout)
+	speech, err := chatTtsSynthesize(synthCtx, key, base, text)
+	cancelSynth()
 	if err != nil {
 		return err
 	}
@@ -385,7 +499,9 @@ func chatTtsSpeakDefault(ctx context.Context, text string) error {
 	if filepath.Base(player) == chatTtsPlayerAplay {
 		args = []string{chatTtsAplayQuietFlag, path}
 	}
-	out, err := exec.CommandContext(ctx, player, args...).CombinedOutput()
+	playCtx, cancelPlay := context.WithTimeout(ctx, chatTtsPlaybackTimeout(speech.Audio))
+	defer cancelPlay()
+	out, err := chatTtsRunPlayer(playCtx, player, args...)
 	if err != nil {
 		return fmt.Errorf("tts player %s: %w: %s", filepath.Base(player), err, strings.TrimSpace(string(out)))
 	}
