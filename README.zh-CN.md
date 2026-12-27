@@ -489,9 +489,9 @@ gopi **不是**「什么都能」。下面这些是刻意的取舍，不是待�
 |---|---|
 | **在一台新机器上装起来，以及到底需要什么** | [`INSTALL.md`](INSTALL.md) · [中文补充](INSTALL.zh-CN.md) |
 | **每一个 CLI 动词的完整用法** | [`COMMANDS.md`](COMMANDS.md) —— 439 行，按动词排列 |
-| **每一个配置键的默认值、优先级、以及读它的那行代码** | [`CONFIG.md`(raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md) —— 1762 行。GitHub blob 页面拒绝显示这么大的文件，请用 raw 链接或 `gopi --help-env`。 |
-| **某个子系统的正式说明** | [`man/`](man/) —— 14 页 |
-| **代码为什么长这样** | [`PROJECT.md`](PROJECT.md) —— 40 条编号工程约束 |
+| **每一个配置键的默认值、优先级、以及读它的那行代码** | [`CONFIG.md`(raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md) —— 1770 行。GitHub blob 页面拒绝显示这么大的文件，请用 raw 链接或 `gopi --help-env`。 |
+| **某个子系统的正式说明** | [`man/`](man/) —— 15 页 |
+| **代码为什么长这样** | [`PROJECT.md`](PROJECT.md) —— 39 条编号工程约束 |
 | **设计决策背后的实测** | [`devdoc/`](devdoc/) —— 每份文档第 1 行声明自己的 doc-class |
 | **改了什么** | [`CHANGELOG.md`](CHANGELOG.md) |
 | **这个项目为什么存在（作者原话）** | [项目宣言](https://www.staroceans.com/video/wechat/script/GOPI%E6%98%B5%E7%A7%B0%E7%8B%97%E5%B1%81%E9%A1%B9%E7%9B%AE%E5%AE%A3%E8%A8%80.html) —— 视频、音频、中英文文本，以及三家 AI 对它的解读 |
