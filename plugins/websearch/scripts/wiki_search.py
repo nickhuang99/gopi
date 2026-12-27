@@ -65,6 +65,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     import curl_rc
+    import local_route
 except ImportError as _curl_rc_err:  # deployed without its sibling -> say so
     json.dump({"status": "unavailable", "method": "wiki", "elapsed_ms": 0,
                "results": [], "count": 0,
@@ -210,17 +211,29 @@ def fetch_via_ssh(url):
     sentence, no cause, and a reader with no lever at all.
     """
     b64 = base64.b64encode(url.encode()).decode()
-    script_b64 = base64.b64encode(REMOTE_SCRIPT.encode()).decode()
-    # Pipe the script into bash -s so $1 is set (plain `ssh host script arg`
-    # concatenates and leaves $1 unbound under `set -u`).
-    cmd = ["ssh"] + SSH_OPTS + [SSH_HOST,
-           "echo %s | base64 -d | bash -s %s" % (script_b64, b64)]
-    proc = subprocess.run(
-        cmd, capture_output=True, text=True, timeout=SSH_TIMEOUT_SEC
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f"ssh {SSH_HOST} failed (rc={proc.returncode}): {proc.stderr.strip()[:200]}")
-    out = proc.stdout
+    if local_route.decides_local()[0]:
+        # This host IS the jump host (local_route.decides_local): run the same
+        # remote-script curl locally — `ssh $SSH_HOST` here is an ssh to itself
+        # (rc=255). Same marker line, same classify path below.
+        rc_out, out_b, err_b = local_route.local_fetch_binary(
+            ["bash", "-c", REMOTE_SCRIPT, "bash", b64], SSH_TIMEOUT_SEC)
+        if rc_out is None:
+            raise subprocess.TimeoutExpired(["local"], SSH_TIMEOUT_SEC)
+        out = out_b.decode("utf-8", errors="replace")
+        stderr_text = err_b.decode("utf-8", errors="replace")
+    else:
+        script_b64 = base64.b64encode(REMOTE_SCRIPT.encode()).decode()
+        # Pipe the script into bash -s so $1 is set (plain `ssh host script arg`
+        # concatenates and leaves $1 unbound under `set -u`).
+        cmd = ["ssh"] + SSH_OPTS + [SSH_HOST,
+               "echo %s | base64 -d | bash -s %s" % (script_b64, b64)]
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=SSH_TIMEOUT_SEC
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"ssh {SSH_HOST} failed (rc={proc.returncode}): {proc.stderr.strip()[:200]}")
+        out = proc.stdout
+        stderr_text = proc.stderr
     marker = "@@HTTP:"
     idx = out.find(marker)
     if idx < 0:
@@ -240,7 +253,7 @@ def fetch_via_ssh(url):
     if rc != str(curl_rc.CURL_RC_OK):
         # curl failed. WHY is entirely in its exit code, so the verdict is the
         # SHARED mapping's (Rule 14) and carries curl's own sentence with it.
-        status, msg = curl_rc.classify(rc, curl_rc.stderr_excerpt(proc.stderr))
+        status, msg = curl_rc.classify(rc, curl_rc.stderr_excerpt(stderr_text))
         raise RuntimeError(
             f"wikipedia API via searchbox (http {code}): "
             f"{curl_rc.status_phrase(status, msg)}")

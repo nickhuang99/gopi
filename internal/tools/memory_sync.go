@@ -108,6 +108,14 @@ type SyncPatch struct {
 	// export, which is exactly the pre-existing behaviour and always correct
 	// (unique-only merge) — the increment is what is lost, never a row.
 	KnownIdentities []string `json:"known_identities,omitempty"`
+	// KnownIdentitiesVersion is the identity-key generation that produced
+	// KnownIdentities: AssetIdentityKeyVersion (v2, question+topic) or 1 (v1,
+	// question-only, which is what an OLD binary emits). Optional and
+	// additive like the list itself: an older peer drops it silently while its
+	// own v1 lookup is exactly what the v1 rendering matches; a current peer
+	// ABSENT-means-legacy (a binary that predates the field can only have
+	// hashed question[:200]).
+	KnownIdentitiesVersion int `json:"known_identities_version,omitempty"`
 	// KnownSkipped is the PEER's reply-side count of rows it did NOT send
 	// back because this initiator's KnownIdentities already covered them.
 	//
@@ -331,7 +339,7 @@ func SyncExport(opts SyncExportOptions) (*SyncPatch, *SyncExportStats, error) {
 		// sent. Safe by construction — an identity the peer does NOT hold can
 		// never match, so this filter can only remove rows that would have
 		// been rejected by the peer's own probe anyway.
-		if opts.ExcludeIdentities.Has(r.Question) {
+		if opts.ExcludeIdentities.Has(r.Topic, r.Question) {
 			stats.SkippedIdentical++
 			continue
 		}

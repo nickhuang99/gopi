@@ -419,7 +419,7 @@ func (r *voiceChatRecorderStaged) Select(device string) (string, []string, error
 	}
 	r.stream = stream
 	r.dev = &sel.Device
-	r.device = voiceDescribeCapture(sel, voiceChatWindowSeconds)
+	r.device = voiceDescribeCapture(sel, voiceChatWindowBound())
 	r.notes = notes
 	return r.device, notes, nil
 }

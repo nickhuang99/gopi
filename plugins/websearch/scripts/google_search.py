@@ -63,6 +63,9 @@ import queue
 import threading
 import xml.etree.ElementTree as ET
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import local_route  # noqa: E402 — the shared jump-host-vs-local route (Rule 14)
+
 # ---------------------------------------------------------------------------
 # Constants — single source of truth, no magic numbers inline (Rule 1)
 # ---------------------------------------------------------------------------
@@ -97,6 +100,43 @@ STATUS_UNAVAILABLE = "unavailable"
 DEFAULT_BUDGET_SEC = 8.0
 # MIN_LEG_SEC：剩余预算低于它就不值得发起一次网络往返（起不来也要握手 2-6s）。
 MIN_LEG_SEC = 1.0
+
+# ---- 类人通道开关（GOOGLE_HUMAN_SEARCH_ENV）----
+# 默认关：开着时 main() 走 google_human_search.py（有头 Chrome + xdotool），
+# 不跑 CDP/curl 腿。开关由 config 层三通道（flag/env/settings key
+# google_human_search）解析后发布为这一个环境变量（Rule 2：一个读者）。
+GOOGLE_HUMAN_SEARCH_ENV = "GOPI_GOOGLE_HUMAN_SEARCH"
+HUMAN_ON_VALUES = frozenset({"1", "true", "yes", "on", "enabled"})
+
+
+def human_switch_on():
+    """类人通道开关：GOOGLE_HUMAN_SEARCH_ENV 是 truthy 词汇就开。"""
+    return (os.environ.get(GOOGLE_HUMAN_SEARCH_ENV, "").strip().lower()
+            in HUMAN_ON_VALUES)
+
+
+def run_human(query, count):
+    """跑类人通道（本地或跳板 ssh，由 local_route 决定）并返回 payload dict。
+
+    脚本缺失/导入失败不抛异常：返回一个如实报 unavailable 的 payload（Rule 15
+    —— 不静默、也不让进程崩成非 JSON 输出）。
+    """
+    try:
+        import google_human_search as gh
+    except (ImportError, OSError) as e:
+        return {"status": STATUS_UNAVAILABLE, "method": "google",
+                "elapsed_ms": 0, "results": [], "count": 0,
+                "message": "google_human_search.py unavailable: %r" % (e,)}
+    budget = gh.DEFAULT_BUDGET_SEC
+    try:
+        if local_route.decides_local()[0]:
+            return gh.search(query, count, budget)
+        return gh._remote_main(query, count, budget, "", budget + 20.0)
+    except Exception as e:  # noqa: BLE001 — 一条腿崩不许拖垮整体
+        return {"status": STATUS_UNAVAILABLE, "method": "google",
+                "elapsed_ms": 0, "results": [], "count": 0,
+                "message": "human leg raised %r" % (e,)}
+
 
 # ---- 腿名（结构化证据的键）----
 LEG_CDP = "cdp"
@@ -259,7 +299,18 @@ def _ssh_run(remote_script, query_b64, timeout):
     ★ 脚本本身也走 base64：直接把它嵌进 ssh 命令串会让远端 shell 解析引号
     （实测 rc=2 / syntax error near unexpected token `|`）。编码只在这一个函数里做
     —— 调用方传明文脚本，任何调用方都不可能漏掉这一步（旧版 CDP 腿就漏了）。
+
+    本机就是跳板本身时（local_route.decides_local()）不 ssh —— 自己 ssh 自己
+    是 rc=255（2026-12-22 实测）。本机跑同一个 bash -s 脚本：同 stdout、同 rc、
+    同 stderr，调用方（cdp_leg / serp_leg）一个字都不用改。
     """
+    if local_route.decides_local()[0]:
+        rc_out, out_b, err_b = local_route.local_fetch_binary(
+            ["bash", "-c", remote_script, "bash", query_b64], timeout)
+        if rc_out is None:
+            return "", True, -1, "local script timed out after %ss" % timeout
+        return (out_b.decode("utf-8", errors="replace"), False, rc_out,
+                err_b.decode("utf-8", errors="replace").strip())
     script_b64 = base64.b64encode(remote_script.encode("utf-8")).decode()
     cmd = ["ssh"] + SSH_OPTS + [SSH_HOST,
            "echo %s | base64 -d | bash -s %s" % (script_b64, query_b64)]
@@ -476,6 +527,14 @@ def main():
         payload["status"] = STATUS_EMPTY
         payload["message"] = "empty query"
         payload["legs"] = [_leg(LEG_CDP, STATUS_EMPTY, "no query was sent (empty query)")]
+    elif human_switch_on():
+        # 类人通道（开关 ON）：整个 google 腿交给 google_human_search.py，
+        # 不跑 CDP/curl。失败语义由它自己报（blocked/empty/timeout/unavailable）。
+        payload = run_human(args.query, count)
+        payload.setdefault("status", STATUS_UNAVAILABLE)
+        payload.setdefault("method", "google")
+        payload.setdefault("results", [])
+        payload.setdefault("count", len(payload["results"]))
     else:
         status, message, results, legs = search(args.query, count,
                                                 budget_sec=max(MIN_LEG_SEC, args.budget_sec))

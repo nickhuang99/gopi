@@ -366,6 +366,12 @@ func applyFlag(cfg *Config, flag, value string) error {
 		cfg.Prompt = expanded
 	case "api-key":
 		cfg.APIKey = value
+	case DeepSeekToolsAPIKeyFlagName:
+		// The DeepSeek OFFICIAL tools API's OWN credential (three channels:
+		// flag > env > settings; resolved at ONE site, config.DeepSeekToolsAPIKey,
+		// Rule 2). A plain string here — the env hoist in BootstrapEnvFromArgs
+		// publishes it, and the tools resolver refuses a placeholder.
+		cfg.DeepSeekToolsAPIKey = value
 	case "base-url":
 		cfg.BaseURL = value
 	case "model":
@@ -435,6 +441,44 @@ func applyFlag(cfg *Config, flag, value string) error {
 			return err
 		}
 		cfg.LowMemory = &b
+	case GoogleHumanSearchFlagName:
+		// The class-human Google leg's switch (--google-human-search). Boolean
+		// like --low-memory; the env representation is written by the hoist in
+		// BootstrapEnvFromArgs, so a flag reaches every subcommand that returns
+		// from main() at the chain (`gopi web search` included).
+		b, err := atob(flag, value)
+		if err != nil {
+			return err
+		}
+		cfg.GoogleHumanSearch = &b
+	case GoogleHumanDisplayFlagName:
+		// The class-human Google leg's X11 display number
+		// (--google-human-display 120). Parsed through its OWN parser
+		// (ParseGoogleHumanDisplay), so the flag, the env var, the settings key
+		// and the built-in default share one shape and one refusal (Rules 2/14).
+		n, ok := ParseGoogleHumanDisplay(value)
+		if !ok {
+			return fmt.Errorf("--%s %q is not usable: want %s", GoogleHumanDisplayFlagName, value, googleHumanDisplayShapeClaim)
+		}
+		cfg.GoogleHumanDisplay = &n
+	case GoogleHumanWaitSecFlagName:
+		// The class-human Google leg's per-step wait
+		// (--google-human-wait-sec 2). Parsed through its OWN parser
+		// (ParseGoogleHumanWaitSec) for the same reason (Rules 2/14).
+		n, ok := ParseGoogleHumanWaitSec(value)
+		if !ok {
+			return fmt.Errorf("--%s %q is not usable: want %s", GoogleHumanWaitSecFlagName, value, googleHumanWaitSecShapeClaim)
+		}
+		cfg.GoogleHumanWaitSec = &n
+	case GoogleHumanAIOverviewFlagName:
+		// The AI Overview channel of the class-human Google leg
+		// (--google-human-ai-overview[=on|off]). Boolean; the env
+		// representation is written by the hoist in BootstrapEnvFromArgs.
+		b, err := atob(flag, value)
+		if err != nil {
+			return err
+		}
+		cfg.GoogleHumanAIOverview = &b
 	case ChatTtsMaxSecondsFlagName:
 		// The /tts playback timeout ceiling (--chat-tts-max-seconds 600). Parsed
 		// through its OWN parser (ParseChatTtsMaxSeconds), so the flag, the env
@@ -446,6 +490,27 @@ func applyFlag(cfg *Config, flag, value string) error {
 			return fmt.Errorf("--%s %q is not usable: want %s", ChatTtsMaxSecondsFlagName, value, chatTtsMaxSecondsShapeClaim)
 		}
 		cfg.ChatTtsMaxSeconds = &n
+	case VoiceWindowSecondsFlagName:
+		// The `/voice` window length (--voice-window-seconds 10). Parsed through
+		// its OWN parser (ParseVoiceWindowSeconds) so the flag, the env var, the
+		// settings key and the built-in default share one shape and one refusal
+		// (Rules 2/14). A pointer, so the settings channel can tell "absent" from
+		// "declared".
+		n, ok := ParseVoiceWindowSeconds(value)
+		if !ok {
+			return fmt.Errorf("--%s %q is not usable: want %s", VoiceWindowSecondsFlagName, value, voiceWindowSecondsShapeClaim)
+		}
+		cfg.VoiceWindowSeconds = &n
+	case VoiceBatchMaxExtensionsFlagName:
+		// The batch engine's extension budget (--voice-batch-max-extensions 1),
+		// parsed through its OWN parser (ParseVoiceBatchMaxExtensions) for the
+		// same reason (Rules 2/14). A pointer so a declared 0 is distinct from an
+		// absent key.
+		n, ok := ParseVoiceBatchMaxExtensions(value)
+		if !ok {
+			return fmt.Errorf("--%s %q is not usable: want %s", VoiceBatchMaxExtensionsFlagName, value, voiceBatchMaxExtensionsShapeClaim)
+		}
+		cfg.VoiceBatchMaxExtensions = &n
 	case ChatSurfaceTurnsFlagName:
 		// The chat_surface tool's self-driven turn budget
 		// (--chat-surface-turns 30). A plain string flag — no validation here,

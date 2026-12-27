@@ -55,21 +55,26 @@ const DefaultContextWindow = 400000
 // consensus (Claude Code et al., INDUSTRY-CONTEXT-MGMT.md §1).
 const DefaultCompactTriggerRatio = 0.75
 
-// DefaultCompactKeepRecent is how many of the most recent messages are never
-// removed by compaction: the model is still working from the recent tail, and a
-// compression that cut into it would break the round it is in the middle of.
+// DefaultCompactKeepRecent is how many of the most recent TURNS are never
+// removed by compaction: a turn is the run of messages opened by ONE external
+// input — the person's line, a `gopi notify` delivery, a briefing, the batch
+// opener, a self-typed turn — plus every assistant tool_calls message and
+// tool_result that answers it. The model is still working from the recent
+// turns, and a compression that cut into the newest one would break the round
+// it is in the middle of.
 //
-// WHAT IT COUNTS IS SUBSTANTIVE MESSAGES, NOT SLOTS (fixed 2026-11-21). It used
-// to count MESSAGES, and that made the floor a lottery on what the last eight
-// array entries happened to be: a harness-injected `[system] …` checkpoint or a
-// content-less assistant turn spends a slot without carrying anything the model
-// can work from. Measured on one real session (task 01a1fae1-411a), the eight
-// newest messages held 19 characters of real content beside 460 characters of
-// harness injection — the floor was nominally intact and had protected almost
-// nothing. The count now runs over the substantive messages that survive, and a
-// TOKEN CEILING (compactKeepRecentTokensCap) bounds the other direction: eight
-// substantive messages that are each 40 KB of tool output are not a tail anyone
-// benefits from keeping verbatim.
+// THE UNIT IS TURNS, NOT MESSAGES (the operator's ruling): counted in
+// "substantive messages" before, a single turn's 40 assistant/tool_result rounds
+// spent the whole floor and the operator's own notify delivery that opened the
+// turn was deleted. The judgement of what opens a turn is
+// sessionevent.OpensTurnFromText (Rule 14, the one text-only predicate);
+// internal/agent's turnOpeningMessage adds only the role guard (an assistant
+// message or a tool result never opens a turn).
+//
+// A TOKEN CEILING (compactKeepRecentTokensCap) still braked it from the other
+// side — eight turns of huge tool outputs are not a tail anyone benefits from
+// keeping — but it retreats by whole turns from the oldest end only and NEVER
+// cuts the newest turn.
 const DefaultCompactKeepRecent = 8
 
 // compactKeepRecentTokenCapDivisor is the fraction of DefaultContextWindow the

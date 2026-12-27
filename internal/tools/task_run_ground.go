@@ -854,6 +854,16 @@ func TaskGroundBranchPublish(taskID, standingOn string) (branch, divergence stri
 	if standing == masterBranchName {
 		return standing, ""
 	}
+	// THE SUBMITTER'S DECLARED WORKING BRANCH (`task submit --branch NAME`) IS
+	// THE SECOND AGREEMENT: a row that declared a feature branch has its clone
+	// ground checked out ON it (devworkspace.Open), so the branch the ground
+	// stands on is the row's own declared address — not this package's
+	// derived `task/<id>` name, which the row never stood on. Reading the
+	// declaration from the ledger (the ONE reader, TaskTargetBranchFor) keeps
+	// the announcement, the delivery destination and the ground on one name.
+	if standing != "" && standing == TaskTargetBranchFor(row) {
+		return standing, ""
+	}
 	if standing == "" {
 		return derived, fmt.Sprintf(taskGroundPublishUnmeasuredFmt, row, derived)
 	}

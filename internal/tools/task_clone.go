@@ -515,12 +515,18 @@ func taskCloneLiveSuccessorFind(ctx context.Context, db *sql.DB, srcID string) (
 // directory is exactly what the caller declared untrustworthy.
 func taskCloneDeliverable(srcID, srcDeliverable, override string) (blob, line string, err error) {
 	override = strings.TrimSpace(override)
+	// THE SUBMITTER'S DECLARED WORKING BRANCH TRAVELS WITH THE WORK: a clone is
+	// a clean-room copy of the SAME work, so a source that declared
+	// `deliverable.target_branch` keeps it on the successor (and one that named
+	// none renders the byte-identical v1 blob it always did — empty target is
+	// omitted from the renderer's output).
+	target := taskDeliverableParse(srcDeliverable).TargetBranch
 	if override != "" {
 		durable, rerr := DurableRepoForSubmit(override)
 		if rerr != nil {
 			return "", "", fmt.Errorf("task clone: --repo: %w", rerr)
 		}
-		return taskDeliverableRepoJSON(durable), " " + TaskSuccessorRepoCarriedMarker + durable + " (from --repo)", nil
+		return taskDeliverableSubmitJSONFor(durable, "", target, nil), " " + TaskSuccessorRepoCarriedMarker + durable + " (from --repo)", nil
 	}
 	inherited := strings.TrimSpace(taskDeliverableParse(srcDeliverable).Repo)
 	if inherited != "" {
@@ -529,7 +535,7 @@ func taskCloneDeliverable(srcID, srcDeliverable, override string) (blob, line st
 		if note != "" {
 			out += "; " + note
 		}
-		return taskDeliverableRepoJSON(repaired), out, nil
+		return taskDeliverableSubmitJSONFor(repaired, "", target, nil), out, nil
 	}
 	return "", " " + TaskSuccessorNoRepoMarker + taskSuccessorNoRepoDetail, nil
 }

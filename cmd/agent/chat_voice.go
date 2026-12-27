@@ -73,12 +73,23 @@ const (
 	chatVoiceStopWord = "stop"
 )
 
-// The bound of ONE recording window, in seconds. It is a BOUND, not a
-// preference: the recorder is stopped by the clock, so a mode left on cannot hold
-// the microphone open indefinitely, and Escape's effect is bounded by it. Named
-// (Rule 1) because the usage text, the refusal that names it and the goroutine
-// that enforces it all state the same number.
-const voiceChatWindowSeconds = 6
+// voiceChatWindowSeconds is the BUILT-IN DEFAULT of the recording window's bound,
+// in seconds — the built-in default of the voice_window_seconds knob
+// (config.VoiceWindowSeconds; referenced, not mirrored: Rule 13/14). The value a
+// run enforces comes from voiceChatWindowBound() (the knob's ONE resolver), so
+// the flag, the env var and the settings key can move it; this constant stays
+// the doc/help anchor and the fallback the tests pin.
+const voiceChatWindowSeconds = config.VoiceWindowSecondsDefault
+
+// voiceChatWindowBound is the bound ONE recording window is resolved to, through
+// the knob's ONE resolution (Rule 2): flag > env > settings > default. Every
+// surface that NAMES the bound (the entered/status rows, the `/voice` help, the
+// silence and split notes, the round call, the recorder description) reads THIS,
+// so the number the operator is told and the number the recorder enforces cannot
+// disagree.
+func voiceChatWindowBound() int {
+	return config.VoiceWindowSeconds().Seconds
+}
 
 // voiceChatWindowPause is how long the loop waits before arming the next window
 // when a round produced NOTHING usable (a silence verdict, a failed transcription).
@@ -147,13 +158,22 @@ const chatVoiceSilenceMarker = "/sil"
 // it), because the shared command table is not the owner of a REPL-native word —
 // a second copy is exactly the drift the vocabulary test exists to prevent.
 //
-// The window length is interpolated from the constant the loop enforces, so the
-// help can never promise a bound the recorder does not keep.
+// The window length is interpolated at RENDER time from voiceChatWindowBound()
+// (the knob's resolver, never a constant), so the help can never promise a bound
+// the recorder does not keep — whichever channel set it.
+func voiceChatUsageText() string {
+	return strings.ReplaceAll(voiceChatUsage, voiceChatUsageWindowToken, fmt.Sprintf("%d", voiceChatWindowBound()))
+}
+
+// voiceChatUsageWindowToken is the placeholder the usage template carries where
+// the window length goes; voiceChatUsageText substitutes the resolved bound.
+const voiceChatUsageWindowToken = "{{WINDOW}}"
+
 var voiceChatUsage = `Usage: /voice [status | stop | ` + strings.Join(voiceEngineValues, " | ") + `]
 
 /voice            turn voice mode ON if it is off, OFF if it is on. With it on,
                   this machine records the microphone and transcribes it in
-                  ` + fmt.Sprintf("%d", voiceChatWindowSeconds) + `s windows with the console's engine (` + config.AudioEngineDefault + `
+                  ` + voiceChatUsageWindowToken + `s windows with the console's engine (` + config.AudioEngineDefault + `
                   by DEFAULT; the first row it prints says where the audio goes);
                   every transcript is APPENDED at the caret, so you keep editing.
 /voice <engine>   like bare /voice, but for THIS entry only, with the named
@@ -659,7 +679,7 @@ func (r *voiceChatRecorderLocal) Select(device string) (string, []string, error)
 	if err != nil {
 		return "", notes, err
 	}
-	return voiceDescribeCapture(sel, voiceChatWindowSeconds), notes, nil
+	return voiceDescribeCapture(sel, voiceChatWindowBound()), notes, nil
 }
 
 // Round captures one window and transcribes it through the SINGLE engine seam
@@ -1080,7 +1100,7 @@ func (m *voiceChatMode) enter() {
 	m.notice("%s\n", voiceNoteEntered(voiceNoteEnteredFacts{
 		Device:    desc,
 		Engine:    engine,
-		WindowSec: voiceChatWindowSeconds,
+		WindowSec: voiceChatWindowBound(),
 		// THE WORD THE ROW TEACHES IS THE WORD THAT LEAVES (task
 		// 01a1424f-4526): this argument was chatVoiceStatusWord, so the entered
 		// block told the operator to type `/voice status` to get out — and
@@ -1428,7 +1448,7 @@ func (m *voiceChatMode) writeStatus() {
 	m.notice("%s\n", voiceNoteStatusOn(voiceNoteStatusFacts{
 		Device:    m.currentDevice(),
 		Engine:    voiceResolveEngine(m.options),
-		WindowSec: voiceChatWindowSeconds,
+		WindowSec: voiceChatWindowBound(),
 		LeaveWord: chatVoiceStopWord,
 	}))
 }
@@ -1653,7 +1673,7 @@ func (m *voiceChatMode) liveLoop(entry int, stop chan struct{}, loopDone chan st
 			return
 		}
 		if report.Text == "" && !liveSilentNoticed {
-			m.notice("%s\n", voiceNoteSilent(voiceChatWindowSeconds))
+			m.notice("%s\n", voiceNoteSilent(voiceChatWindowBound()))
 			liveSilentNoticed = true
 		}
 	}
@@ -1861,7 +1881,7 @@ func (m *voiceChatMode) loop(entry int, stop chan struct{}, loopDone chan struct
 		if m.stale(entry) {
 			return
 		}
-		text, err := m.recorder.Round(m.options, voiceChatWindowSeconds)
+		text, err := m.recorder.Round(m.options, voiceChatWindowBound())
 		if m.stale(entry) {
 			// The operator left while this round was in flight: its transcript is
 			// DISCARDED (the leaving note says so) and nothing more is written —
@@ -1983,9 +2003,9 @@ func (m *voiceChatMode) loop(entry int, stop chan struct{}, loopDone chan struct
 		}
 		if text == "" {
 			if split {
-				m.notice("%s\n", voiceNoteSplitSilent(extended, voiceChatWindowSeconds))
+				m.notice("%s\n", voiceNoteSplitSilent(extended, voiceChatWindowBound()))
 			} else if !silentNoticed {
-				m.notice("%s\n", voiceNoteSilent(voiceChatWindowSeconds))
+				m.notice("%s\n", voiceNoteSilent(voiceChatWindowBound()))
 				silentNoticed = true
 			}
 			if !m.pause(stop, entry) {
@@ -2010,7 +2030,7 @@ func (m *voiceChatMode) loop(entry int, stop chan struct{}, loopDone chan struct
 		// operator learns why a word might look broken instead of concluding the
 		// recogniser is failing. Every ordinary round stays as quiet as before.
 		if split {
-			m.notice("%s\n", voiceNoteWindowSplit(extended, voiceChatWindowSeconds))
+			m.notice("%s\n", voiceNoteWindowSplit(extended, voiceChatWindowBound()))
 		}
 	}
 }

@@ -2,6 +2,8 @@ package memoryprefetch
 
 import (
 	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -19,6 +21,16 @@ const (
 	// KindLatin is a word of the typed input, lower-cased, >= minCandidateRunes
 	// runes and not a stop word.
 	KindLatin CandidateKind = "latin-word"
+	// KindPrecisionToken is a PRECISE token the input carried verbatim: a
+	// file name with an ASCII extension (OPC-PRINCIPLES.md) or a "#"-prefixed
+	// ledger record number (#43323, stored without the '#'). It is ONE
+	// candidate spelled as the index tokenizes it, and it takes a budget slot
+	// AHEAD of both CJK and ordinary Latin words (extract.go's budget
+	// priority): the measured defect is that a long line's generic Latin words
+	// filled MaxKeywords and the file name was destroyed by the splitter
+	// (OPC-PRINCIPLES.md became opc / principles / md, and md fell below the
+	// rune floor).
+	KindPrecisionToken CandidateKind = "precision-token"
 	// KindCJKWord is a word the segmenter (internal/cjkseg — gse over its
 	// embedded zh_s dictionary) returned for a CJK run. It is the CJK term this
 	// package WANTS: it is the same granularity the memory index is written at
@@ -125,6 +137,13 @@ const (
 	// different facts, and a reader fixing one must not have to guess which
 	// happened (Rule 15).
 	DegradationCJKBelowFloor DegradationCode = "cjk-below-retrieval-floor"
+
+	// DegradationPrecisionTokenCollapsed records that the separator-split pieces
+	// of a PRECISION token — the opc / principles / md of OPC-PRINCIPLES.md —
+	// were suppressed rather than each spending a keyword slot beside the whole
+	// name. It is the same doctrine as DegradationTaskIdentityCollapsed: one
+	// logical entity is ONE candidate, so the budget pays for the document once.
+	DegradationPrecisionTokenCollapsed DegradationCode = "precision-token-collapsed"
 )
 
 // Degradation is one recorded loss: a code a caller may switch on, and a detail
@@ -268,6 +287,95 @@ func newTokenSet(list string) map[string]bool {
 	return set
 }
 
+// PRECISION-TOKEN vocabulary (Rule 1: every number and pattern spelled once).
+//
+// The two shapes this package recognises as a PRECISE token — something the
+// input carried verbatim that the word splitter would destroy:
+//
+//   - a file name with a letter-only extension (OPC-PRINCIPLES.md, memory.db);
+//   - a ledger record number written with a leading '#' (#43323 → 43323).
+//
+// Why they must enter the budget BEFORE the ordinary words: the measured defect
+// is a long typed line carrying BOTH (a file name and a record number) whose
+// MaxKeywords=8 was filled by generic Latin words and by the file name's own
+// pieces, leaving the query diluted to "43323 经验". One precise token is one
+// candidate — the whole name, spelled as the index tokenizes it (lower-cased).
+const (
+	// precisionTokenMinRunes is the shortest file name accepted: a stem of at
+	// least one rune plus a dot plus a two-rune extension (a.md), so a stray
+	// "a.b" fragment is not promoted over a real term.
+	precisionTokenMinRunes = 4
+	// precisionExtensionMinRunes is the shortest extension worth keeping: "md",
+	// "go", "db". A single-rune extension is a sentence period, not a format.
+	precisionExtensionMinRunes = 2
+	// precisionRecordNumberMaxDigits bounds the record-number shape: a ledger id
+	// is a decimal integer, and anything longer is not one.
+	precisionRecordNumberMaxDigits = 12
+)
+
+// precisionFilenamePattern matches an ASCII file name with a letter-only
+// extension. The stem may carry dots, dashes and underscores.
+var precisionFilenamePattern = regexp.MustCompile(
+	`[A-Za-z0-9][A-Za-z0-9_.-]*\.[A-Za-z][A-Za-z0-9]+`)
+
+// precisionRecordPattern matches a '#'-prefixed ledger record number.
+var precisionRecordPattern = regexp.MustCompile(
+	`#([0-9]{1,` + precisionRecordNumberMaxDigitsStr + `})`)
+
+// precisionRecordNumberMaxDigitsStr is the same bound as
+// precisionRecordNumberMaxDigits in string form for the regexp text (Rule 1).
+const precisionRecordNumberMaxDigitsStr = "12"
+
+// precisionTokens reads the input's precise tokens in input order: file names
+// and '#'-prefixed record numbers. The second return is the set of split pieces
+// those tokens would otherwise contribute to the Latin pass (opc / principles /
+// md from OPC-PRINCIPLES.md) — suppressed so one logical entity is ONE
+// candidate, the same doctrine as the task-id collapse.
+func precisionTokens(input string) (tokens []string, suppressed map[string]bool) {
+	type found struct {
+		at   int
+		text string
+	}
+	var hits []found
+	for _, loc := range precisionFilenamePattern.FindAllStringIndex(input, -1) {
+		name := input[loc[0]:loc[1]]
+		lower := strings.ToLower(name)
+		if utf8.RuneCountInString(lower) < precisionTokenMinRunes {
+			continue
+		}
+		// The extension must be at least precisionExtensionMinRunes letters:
+		// the pattern's upper bound is open, the floor is checked here so the
+		// number lives in one const beside its comment.
+		dot := strings.LastIndexByte(lower, '.')
+		if dot < 1 || len(lower)-dot-1 < precisionExtensionMinRunes {
+			continue
+		}
+		hits = append(hits, found{at: loc[0], text: lower})
+	}
+	for _, m := range precisionRecordPattern.FindAllStringSubmatchIndex(input, -1) {
+		digits := input[m[2]:m[3]]
+		hits = append(hits, found{at: m[0], text: digits})
+	}
+	// Input order: the query joins the terms in order, so a set assembled in
+	// another order would reorder every key.
+	sort.SliceStable(hits, func(i, j int) bool { return hits[i].at < hits[j].at })
+	suppressed = make(map[string]bool)
+	seen := make(map[string]bool)
+	for _, h := range hits {
+		if seen[h.text] {
+			continue
+		}
+		seen[h.text] = true
+		tokens = append(tokens, h.text)
+		for _, piece := range splitLatinWords(h.text) {
+			if piece != h.text {
+				suppressed[piece] = true
+			}
+		}
+	}
+	return tokens, suppressed
+}
+
 // ExtractCandidates turns typed input into retrieval candidates.
 //
 // It is pure: same input, same Config, same result. It records a Degradation for
@@ -347,18 +455,19 @@ func ExtractCandidates(input string, cfg Config) (CandidateSet, error) {
 		})
 	})
 
-	// Pass 1 — Latin words.
-	for _, w := range splitLatinWords(input) {
-		if utf8.RuneCountInString(w) < minCandidateRunes {
-			continue
-		}
-		if stopwords[w] {
-			continue
-		}
-		add(w, KindLatin)
+	// Pass 0 — PRECISION tokens (file names, '#' record numbers).
+	//
+	// These enter the budget FIRST because they are the terms a long line can
+	// least afford to lose: the file name's own split pieces match nothing (md
+	// fell below the rune floor) and the record number is the ledger's own
+	// address. Their split pieces are suppressed so one entity is ONE candidate.
+	precise, preciseFragments := precisionTokens(input)
+	for _, tok := range precise {
+		add(tok, KindPrecisionToken)
 	}
 
-	// Pass 2 — CJK, through the project's ONE segmenter.
+	// Pass 1 — CJK, through the project's ONE segmenter, BEFORE the ordinary
+	// Latin words.
 	//
 	// The terms this produces are the granularity the memory index is WRITTEN at
 	// (internal/tools joins cjkseg.Words' output into the indexed token column),
@@ -367,6 +476,12 @@ func ExtractCandidates(input string, cfg Config) (CandidateSet, error) {
 	// overlapping bigram of a run, so `目前我们的` became 目前/前我/们的 — the
 	// fragments 前我 and 们的 are not words in any language and matched the
 	// index by accident or not at all, diluting the retrieval key.
+	//
+	// THE BUDGET PRIORITY IS THE POINT (measured): on a long mixed line the
+	// generic English words (opc agent principles memory prefetch …) used to
+	// fill MaxKeywords=8 before a single CJK word was reached, so 经验共享's
+	// words 经验/共享 were crowded out and the query collapsed to "43323 经验".
+	// CJK content words take their slots ahead of the ordinary Latin ones.
 	dropped, segmentErr := segmentCJKWords(input, add, &set, cfg)
 	if segmentErr != nil {
 		// The ONE fallback path. It runs only when the segmenter could not
@@ -379,6 +494,33 @@ func ExtractCandidates(input string, cfg Config) (CandidateSet, error) {
 			Detail: fmt.Sprintf(
 				"%d CJK fragment(s) were below the retrieval floor (%d runes) and were not extracted as candidates",
 				dropped, minCJKCandidateRunes)})
+	}
+
+	// Pass 2 — ordinary Latin words, LAST: they are the lowest-priority class,
+	// and a precision token's split pieces are skipped here because the whole
+	// name already occupies one slot (one entity is one candidate). The
+	// suppression is RECORDED as DegradationPrecisionTokenCollapsed, so a reader
+	// can tell "the word principles was never in the input" from "it was a piece
+	// of OPC-PRINCIPLES.md and was folded into the whole name".
+	for _, w := range splitLatinWords(input) {
+		if utf8.RuneCountInString(w) < minCandidateRunes {
+			continue
+		}
+		if stopwords[w] {
+			continue
+		}
+		if preciseFragments[w] {
+			continue
+		}
+		add(w, KindLatin)
+	}
+	if len(precise) > 0 {
+		set.Degradations = append(set.Degradations, Degradation{
+			Code: DegradationPrecisionTokenCollapsed,
+			Detail: fmt.Sprintf(
+				"%d precision token(s) (file names / '#' record numbers) entered the budget as ONE candidate each; their split pieces were suppressed (%d fragment(s))",
+				len(precise), len(preciseFragments)),
+		})
 	}
 	if identityCount > 0 {
 		set.Degradations = append(set.Degradations, runtimeIdentityDegradation(identityCount, len(identityDrop)))

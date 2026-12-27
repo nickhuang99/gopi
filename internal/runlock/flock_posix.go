@@ -22,5 +22,22 @@ func lockTry(n int) (err error, wouldBlock bool) {
 	return err, errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN)
 }
 
-// lockUnlock releases the flock on n.
-func lockUnlock(n int) error { return syscall.Flock(n, syscall.LOCK_UN) }
+// clearCloseOnExec clears FD_CLOEXEC on n so the next exec inherits a copy of
+// the descriptor (the run-scope lock handed to the executor child; see
+// passfd.go).
+func clearCloseOnExec(n int) error {
+	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(n), uintptr(syscall.F_SETFD), 0)
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
+// setCloseOnExec restores FD_CLOEXEC on n (the inverse of clearCloseOnExec).
+func setCloseOnExec(n int) error {
+	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(n), uintptr(syscall.F_SETFD), uintptr(syscall.FD_CLOEXEC))
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}

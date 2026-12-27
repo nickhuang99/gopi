@@ -271,7 +271,7 @@ func isBriefingInput(trimmed string) bool {
 // opened to report them`.
 //
 // IT IS NOT isInboxCarrier's NEGATION, and the two are asked in that order
-// (IsTurnOpeningRow's legs 3 and 3b): the carrier legs answer "is this the
+// (IsTurnOpeningRow's legs 3 and 3b): ..., and the two are asked in that order the carrier legs answer "is this the
 // framework restating a delivery?", and a batch opener IS framework-written —
 // but it is also the FIRST thing in a turn the framework opened, which is a
 // different question with a different answer. The clause is the writer's own
@@ -291,6 +291,40 @@ func stripHarnessMessagePrefix(trimmed string) string {
 		return trimmed[len(HarnessMessagePrefix):]
 	}
 	return trimmed
+}
+
+// IsInboxNotice reports whether a user row's text is the framework's notice
+// sentence for a message an EXTERNAL process delivered into this session
+// (`gopi notify --session <id> --message <text>`) — the single form
+// (`[system] An external process sent this session a message: …`) and the
+// batch opener (`[system] <n> notices are pending: … — this turn was opened to
+// report them`).
+//
+// WHY IT EXISTS AS ITS OWN ANSWER, SEPARATE FROM IsHarnessInjected. The row's
+// TEXT is the framework's sentence — the harness wrote it, the operator did not
+// type it — and that is what IsHarnessInjected answers. But its CONTENT is a
+// message another process handed this session: it is an INPUT the run has to
+// answer, not machinery. The two questions diverge on exactly this row, the
+// same way a stdin briefing diverges (IsTurnOpeningRow's legs).
+//
+// THE CONSUMER THAT NEEDS IT (measured 2026-12-25, session
+// 55d2a500-0a79-4686-4af4): compaction's recent-tail floor counts SUBSTANTIVE
+// messages (internal/agent's substantiveMessage), and a notify delivery was
+// classified non-substantive (harness injection) so it spent no slot of the
+// keepRecent floor — an unanswered operator email was deleted by the tool
+// messages that followed it and the model then reported "no new operator
+// instruction".
+//
+// A BARE "<n> notices are pending: …" LIST IS NOT ONE: that is the round
+// boundary's restatement (the opener clause is the discriminator — see
+// isInboxBatchOpener), which is framework talk, not a fresh input.
+func IsInboxNotice(text string) bool {
+	trimmed := trimLeadingSpace(text)
+	body := stripHarnessMessagePrefix(trimmed)
+	if hasPrefix(body, HarnessInboxNoticeWord) {
+		return true
+	}
+	return isInboxBatchOpener(trimmed)
 }
 
 // isInboxCarrier reports whether a trimmed row body is the framework's notice
@@ -376,4 +410,64 @@ func IsFrameworkChatter(text string) bool {
 // alias — the definition above is the only one).
 func OpensNoTurn(text string) bool {
 	return IsFrameworkChatter(text)
+}
+
+// OpensTurnFromText is THE turn-opening judgement a COMPACTION can make with
+// nothing but the message text — the one predicate the recent-tail floor is
+// counted on (internal/agent's recentTailStart / dropOldestTo).
+//
+// WHY A TEXT-ONLY SPELLING IS NEEDED AT ALL, when IsTurnOpeningRow already
+// answers "does this row open a turn?". Because the two readers hold different
+// facts. The session-log READER has the row's `source` field (human / notify /
+// llm); the CONVERSATION does not — `deepseek.Message` carries no provenance, so
+// the fold that decides what a compression keeps can only ask the text. That is
+// the same face `TurnCounterFace` names (TurnRowSource("") ⇒ human), and this
+// function IS IsTurnOpeningRow on that face, spelled so a caller cannot pass a
+// different one by mistake — ONE definition (Rule 14), two call shapes.
+//
+// WHAT IS AN OPENING HERE, in the order the legs decide it:
+//
+//  1. a notify DELIVERY carrier — the single-delivery notice
+//     (`An external process sent this session a message: …`) and the BATCH
+//     OPENER (`<n> notices are pending: … — this turn was opened to report
+//     them`). Both are harness-written sentences that carry a COMPLETE INPUT a
+//     process outside this session handed in; IsInboxNotice is the one test for
+//     both, and the opener's clause is what separates it from the round
+//     boundary's bare restatement (`<n> notices are pending: …` with no clause),
+//     which is NOT an input.
+//  2. the operator's own input framed because it was too big for the line
+//     (`[gopi message boundary] …`), and a BRIEFING (`[gopi briefing] ` or the
+//     `[EPIC GOAL]` frame around one) — a dispatched run's only complete input.
+//  3. everything the harness writes INSIDE a turn that already exists — a clock
+//     tick, a start/review checkpoint, a [SELF-RECORD] carrier, a job-completion
+//     notice, a task-list nudge, the committed-conclusions block, the memory-
+//     consult checkpoint, the clone-channel briefing — is machinery and opens
+//     nothing (OpensNoTurn is the text test for it).
+//  4. anything else is a person's (or a self-typed) line and opens its own turn.
+//
+// AN ASSISTANT MESSAGE OR A TOOL RESULT CAN NEVER OPEN A TURN, and that is the
+// caller's guard rather than a text rule: this predicate is asked about a
+// message the caller has already established is a user-role row (a tool result
+// is a "tool" role and a tool call is an "assistant" role on the wire). The
+// helper that asks it for a deepseek.Message lives in internal/agent and is a
+// one-line role check in front of this call.
+func OpensTurnFromText(text string) bool {
+	trimmed := trimLeadingSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	// A DELIVERY NOTICE IS AN INPUT ON THE TEXT FACE. IsTurnOpeningRow's leg 1
+	// makes a delivery open a turn only under the `notify` source, and its leg 3
+	// keeps a restatement (the same sentence re-injected under the human face)
+	// from opening one — a distinction the CONVERSATION cannot make, because
+	// `deepseek.Message` has no source field. On the text face the carrier is
+	// therefore ANY external input (the single-delivery notice and the batch
+	// opener alike: IsInboxNotice), and the bare pending list with no opening
+	// clause is the restatement and opens nothing. The restatement the log
+	// distinguishes by face is the SAME TEXT a delivery carries; counting it as
+	// an input on the compaction floor costs a slot, never a lost turn.
+	if IsInboxNotice(trimmed) {
+		return true
+	}
+	return IsTurnOpeningRow(text, TurnCounterFace)
 }

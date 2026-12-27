@@ -1416,6 +1416,14 @@ func ensureSchema(ctx context.Context, db *sql.DB) error {
 		if schemaBatchProbeHook != nil {
 			schemaBatchProbeHook()
 		}
+		// The asset channel's absorbed-identity ledger rides the same first-open
+		// batch so that a ledger which HAS synced is still recognizable as
+		// gopi's own (ledger_schema_union's reference set is built from these
+		// ensure functions; an object minted outside them would make the
+		// adoption census call gopi's own ledger foreign).
+		if err := ensureAbsorbedIdentityTable(ctx, q); err != nil {
+			return err
+		}
 		// 2. Feature 1: the FTS index tables and keep-in-sync triggers are
 		// rendered for the CURRENT base-table layout (the M1 columns when
 		// present, the legacy sets when not — a seeded legacy schema in tests

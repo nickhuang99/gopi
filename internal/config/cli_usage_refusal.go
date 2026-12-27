@@ -160,6 +160,24 @@ var hoistedValuedFlags = map[string]hoistedValuedFlag{
 			return ok
 		},
 	},
+	// --voice-window-seconds SEC — the `/voice` window length, decided by the
+	// knob's OWN parser (Rules 2/14).
+	VoiceWindowSecondsFlagName: {
+		shape: voiceWindowSecondsShapeClaim,
+		parses: func(v string) bool {
+			_, ok := ParseVoiceWindowSeconds(v)
+			return ok
+		},
+	},
+	// --voice-batch-max-extensions N — the batch engine's extension budget,
+	// decided by the knob's OWN parser (Rules 2/14).
+	VoiceBatchMaxExtensionsFlagName: {
+		shape: voiceBatchMaxExtensionsShapeClaim,
+		parses: func(v string) bool {
+			_, ok := ParseVoiceBatchMaxExtensions(v)
+			return ok
+		},
+	},
 	// --chat-ideal-geometry COLSxROWS — the sibling the same way: "chat" is not a
 	// geometry, and before this table it was published as one.
 	ChatIdealGeometryFlagName: {
@@ -178,6 +196,23 @@ var hoistedValuedFlags = map[string]hoistedValuedFlag{
 		parses: func(v string) bool {
 			_, err := ParseResponseHeaderTimeoutFlag(v)
 			return err == nil
+		},
+	},
+	// --google-human-display N / --google-human-wait-sec N — the class-human
+	// Google leg's two numeric knobs; "chat" after either must be refused, not
+	// published as a display/wait. Each knob's OWN parser decides (Rules 2/14).
+	GoogleHumanDisplayFlagName: {
+		shape: googleHumanDisplayShapeClaim,
+		parses: func(v string) bool {
+			_, ok := ParseGoogleHumanDisplay(v)
+			return ok
+		},
+	},
+	GoogleHumanWaitSecFlagName: {
+		shape: googleHumanWaitSecShapeClaim,
+		parses: func(v string) bool {
+			_, ok := ParseGoogleHumanWaitSec(v)
+			return ok
 		},
 	},
 	// --raw-log-max-bytes SIZE — a hoisted knob carrying a size; "chat" after it

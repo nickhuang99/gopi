@@ -453,6 +453,14 @@ func MemoryAssetsPeerSessionModeCapped(peer string, cliPeers []string, dbPath, m
 	if err := syncAssetsPeerWhitelisted(peer, cliPeers); err != nil {
 		return nil, err
 	}
+	// The SOURCE-TAG filter rides every push export this session runs (the
+	// knob config.ResolveMemorySyncSource, env > settings > ""). One
+	// resolution, shared by the dry run below so a rehearsal sizes the SAME
+	// patch the real run ships (the cap's own rationale).
+	source, err := config.ResolveMemorySyncSource()
+	if err != nil {
+		return nil, fmt.Errorf("memsync assets: %w", err)
+	}
 	push, pull, err := selectAssetsDirection(mode)
 	if err != nil {
 		return nil, err
@@ -471,7 +479,7 @@ func MemoryAssetsPeerSessionModeCapped(peer string, cliPeers []string, dbPath, m
 	// export to FULL and says so in one line (Rule 15) — never a silent
 	// asymmetry, and never a run that reports a saving it did not achieve.
 	identities, degraded, cause := syncAssetsPeerIdentitiesOrDegrade(peer, cliPeers, dbPath)
-	patch, exportStats, err := SyncExport(SyncExportOptions{DBPath: dbPath, ExcludeIdentities: identities, MaxRows: maxRows})
+	patch, exportStats, err := SyncExport(SyncExportOptions{DBPath: dbPath, Source: source, ExcludeIdentities: identities, MaxRows: maxRows})
 	if err != nil {
 		return nil, fmt.Errorf("memsync assets: export: %w", err)
 	}
@@ -483,7 +491,18 @@ func MemoryAssetsPeerSessionModeCapped(peer string, cliPeers []string, dbPath, m
 	// APPLY the reply needs this: a --push run discards the reply and would pay
 	// for a digest it never reads.
 	if !push || pull {
-		patch.KnownIdentities = syncAssetsLocalWireIdentities(peer, dbPath)
+		// The digest we ride along must be computed in the generation the PEER
+		// understands — the version the probe ANSWERED in (v2 for a current
+		// peer, v1 for an old binary that only answered the legacy flag). A
+		// v2 digest sent to a v1 peer matches nothing there, which would make
+		// the peer reply with its whole store — the exact full transfer this
+		// generation split exists to end.
+		peerKeyVersion := AssetIdentityKeyVersion
+		if identities != nil && identities.KeyVersion != 0 {
+			peerKeyVersion = identities.KeyVersion
+		}
+		patch.KnownIdentities = syncAssetsLocalWireIdentitiesVersion(peer, dbPath, peerKeyVersion)
+		patch.KnownIdentitiesVersion = peerKeyVersion
 	}
 	if !push {
 		// --pull: send an EMPTY patch, not merely an ignored one. The peer
@@ -651,6 +670,12 @@ func MemoryAssetsSessionApplyReport(legStats *MemoryAssetSyncStats, caller Memor
 	// The peer withheld these because our digest covered them — the increment's
 	// counterpart of the old import `existing` count.
 	stats.PeerKnownSkipped = peerPatch.KnownSkipped
+	// The PEER's tally of the patch WE sent rides the same reply in a
+	// BIDIRECTIONAL session too. Before this line only the --push branch read
+	// it, so a bidirectional run that pushed rows the peer folded showed
+	// `pushed=16 pull{imported=0 …}` with no hint that the peer had stored
+	// nothing (measured 2026-12-26; Rule 15 — no silent zero).
+	stats.PeerImport = peerPatch.ImportStats
 
 	// Pull side: apply the peer's rows through OUR MemoryStore path.
 	applied, err := MemoryAssetsImportPatch(&peerPatch, dbPath)
@@ -750,7 +775,11 @@ func MemoryAssetsDryRun(peer string, cliPeers []string, dbPath string) (*SyncPat
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("memsync assets: %w", err)
 	}
-	patch, exportStats, err := SyncExport(SyncExportOptions{DBPath: dbPath, ExcludeIdentities: identities, MaxRows: maxRows})
+	source, err := config.ResolveMemorySyncSource()
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("memsync assets: %w", err)
+	}
+	patch, exportStats, err := SyncExport(SyncExportOptions{DBPath: dbPath, Source: source, ExcludeIdentities: identities, MaxRows: maxRows})
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("memsync assets: export: %w", err)
 	}
@@ -800,11 +829,20 @@ func stopAtDegradedLine(degraded bool, cause error, peer string) {
 }
 
 // syncAssetsLocalWireIdentities renders OUR digest as the patch's carried
-// list. A nil result (an unreadable local DB) is NOT fatal: the peer then
-// replies with its full store, which is correct — only the saving is lost, and
-// the reason is printed rather than swallowed.
+// list, in the CURRENT key generation. A nil result (an unreadable local DB)
+// is NOT fatal: the peer then replies with its full store, which is correct —
+// only the saving is lost, and the reason is printed rather than swallowed.
 func syncAssetsLocalWireIdentities(peer, dbPath string) []string {
-	digest, count, err := LocalAssetIdentityDigest(dbPath)
+	return syncAssetsLocalWireIdentitiesVersion(peer, dbPath, AssetIdentityKeyVersion)
+}
+
+// syncAssetsLocalWireIdentitiesVersion is syncAssetsLocalWireIdentities in a
+// named key generation — the one the peer's probe answered in. The list and
+// the generation are ONE decision: a caller sets patch.KnownIdentitiesVersion
+// from the same value so the peer looks the list up with the key that
+// produced it.
+func syncAssetsLocalWireIdentitiesVersion(peer, dbPath string, keyVersion int) []string {
+	digest, count, err := LocalAssetIdentityDigestVersion(dbPath, keyVersion)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "memsync assets: local identity digest unavailable (%v) — %q will reply with its full store\n", err, peer)
 		return nil
@@ -1040,7 +1078,16 @@ func MemoryAssetsServeRemoteCtx(ctx context.Context, stdin []byte, dbPath string
 	// The initiator rides ITS known-identity digest along, so we reply with
 	// the difference instead of our whole store. An absent list (an older
 	// initiator) means no filtering — the full reply, which is always correct.
-	exclude := AssetIdentitySetFromWire(patch.KnownIdentities)
+	//
+	// The key generation travels with the list (known_identities_version); an
+	// ABSENT field is the legacy generation, which is all an older initiator
+	// could have computed. An unknown future value is refused by name rather
+	// than guessed — a set we cannot interpret must not silently filter.
+	knownVersion, err := assetIdentityKeyVersionFromWire(patch.KnownIdentitiesVersion)
+	if err != nil {
+		return nil, fmt.Errorf("memsync serve-assets: %w", err)
+	}
+	exclude := AssetIdentitySetFromWireVersion(patch.KnownIdentities, knownVersion)
 	out, replyStats, err := SyncExport(SyncExportOptions{DBPath: dbPath, ExcludeIdentities: exclude})
 	if err != nil {
 		return nil, fmt.Errorf("memsync serve-assets: export: %w", err)
@@ -1222,9 +1269,15 @@ func MemoryAssetsImportPatchCtx(ctx context.Context, patch *SyncPatch, dbPath st
 		// working one from the outside (measured: an initiator that had already
 		// died produced 12m33s of silence, which read as "still going").
 		// stdout carries the reply protocol, so this never pollutes it.
-		fmt.Fprintf(os.Stderr, "%s: batch %d/%d rows %d/%d (existing %d new %d)\n",
+		// The progress line's "new" count is the rows that actually INSERTED:
+		// rows merged by the similarity screen (`deduped`) did NOT enter the
+		// store, and counting them as new made the line contradict the reply's
+		// own ImportStats (measured 2026-12-26: stderr said "existing 0 new 17"
+		// while reply.import_stats was imported=0 deduped=16). Rule 15: a
+		// number an operator budgets against must be the number it claims.
+		fmt.Fprintf(os.Stderr, "%s: batch %d/%d rows %d/%d (existing %d new %d deduped %d refused %d)\n",
 			MemorySyncServeAssetsFlag, b+1, batches, end, stats.TotalRows,
-			stats.Existing, stats.RowsCommitted-stats.Existing)
+			stats.Existing, stats.Imported, stats.Deduped, stats.Refused)
 	}
 	return stats, nil
 }
@@ -1370,6 +1423,16 @@ func syncAssetsImportRows(ctx context.Context, tx *sql.Tx, rows []SyncRow, rowOf
 			if syncStoreBodyDiffering(res) {
 				stats.BodyDiffering++
 				stats.Errors = append(stats.Errors, fmt.Sprintf("row %d: %s", rowIdx, syncBodyDifferingNote(r, res)))
+			}
+			// A similarity fold is an ABSORBED identity: the arrival was merged
+			// into an existing row, so this row's own identity never entered
+			// distilled_qa and the peer's digest could not see it as known —
+			// the next session re-sent it forever (measured 2026-12-26: 16 rows
+			// re-pushed on every run, imported=0 deduped=16). Record the
+			// arrival's identity so the digest answers "the peer already holds
+			// this" for a row the peer consumed.
+			if err := recordAbsorbedAssetIdentity(ctx, tx, r, nodeTag); err != nil {
+				return nil, fmt.Errorf("row %d: absorb identity: %w", rowIdx, err)
 			}
 		} else {
 			stats.Imported++

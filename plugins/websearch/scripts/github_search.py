@@ -61,10 +61,11 @@ import urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     import curl_rc
+    import local_route
 except ImportError as _curl_rc_err:  # deployed without its sibling -> say so
     json.dump({"status": "unavailable", "method": "github", "elapsed_ms": 0,
                "results": [], "count": 0,
-               "message": f"plugin install incomplete: curl_rc.py is not beside "
+               "message": f"plugin install incomplete: curl_rc.py/local_route.py is not beside "
                           f"github_search.py ({_curl_rc_err})"}, sys.stdout)
     sys.stdout.write("\n")
     sys.exit(0)
@@ -145,18 +146,31 @@ def _ssh_fetch(url):
     """
     url_b64 = base64.b64encode(url.encode("utf-8")).decode()
     tok_b64 = base64.b64encode(GITHUB_TOKEN.encode("utf-8")).decode()
-    remote_b64 = base64.b64encode(REMOTE_SCRIPT.encode("utf-8")).decode()
-    cmd = ["ssh"] + SSH_OPTS + [SSH_HOST,
-           "echo %s | base64 -d | bash -s %s %s" % (remote_b64, url_b64, tok_b64)]
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True,
-                              timeout=SSH_TIMEOUT_SEC)
-    except subprocess.TimeoutExpired:
-        return "unavailable", "", f"ssh to {SSH_HOST} timed out after {SSH_TIMEOUT_SEC}s"
-    if proc.returncode != 0:
-        return ("unavailable", "",
-                f"ssh to {SSH_HOST} failed (rc={proc.returncode})")
-    stdout = proc.stdout
+    if local_route.decides_local()[0]:
+        # This host IS the jump host (local_route.decides_local): run the same
+        # remote-script curl locally — `ssh $SSH_HOST` here is an ssh to itself
+        # (rc=255). Same marker line, same classify path below.
+        rc_out, out, err = local_route.local_fetch_binary(
+            ["bash", "-c", REMOTE_SCRIPT, "bash", url_b64, tok_b64],
+            SSH_TIMEOUT_SEC)
+        if rc_out is None:
+            return "unavailable", "", f"local curl timed out after {SSH_TIMEOUT_SEC}s"
+        stdout = out.decode("utf-8", errors="replace")
+        stderr_text = err.decode("utf-8", errors="replace")
+    else:
+        remote_b64 = base64.b64encode(REMOTE_SCRIPT.encode("utf-8")).decode()
+        cmd = ["ssh"] + SSH_OPTS + [SSH_HOST,
+               "echo %s | base64 -d | bash -s %s %s" % (remote_b64, url_b64, tok_b64)]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True,
+                                  timeout=SSH_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            return "unavailable", "", f"ssh to {SSH_HOST} timed out after {SSH_TIMEOUT_SEC}s"
+        if proc.returncode != 0:
+            return ("unavailable", "",
+                    f"ssh to {SSH_HOST} failed (rc={proc.returncode})")
+        stdout = proc.stdout
+        stderr_text = proc.stderr
     lines = stdout.split("\n", 1)
     marker = lines[0].strip()
     body = lines[1] if len(lines) > 1 else ""
@@ -180,14 +194,14 @@ def _ssh_fetch(url):
         # A --max-time expiry can arrive WITH an http code already captured (a
         # slow body), so keying the timeout off `code == "000"` would report it
         # as a success. The exit code is the fact; the http code is a symptom.
-        status, msg = curl_rc.classify(rc, curl_rc.stderr_excerpt(proc.stderr))
+        status, msg = curl_rc.classify(rc, curl_rc.stderr_excerpt(stderr_text))
         return status, "", f"remote curl: {msg}"
     if code == "000":
         # curl failed BEFORE an HTTP status existed. WHY is entirely in its exit
         # code — the ONE shared classifier (Rule 14), fed with the line curl
         # itself wrote. rc=60 (a certificate the site's hostname does not cover)
         # and rc=6 (DNS) used to be the same string here.
-        status, msg = curl_rc.classify(rc, curl_rc.stderr_excerpt(proc.stderr))
+        status, msg = curl_rc.classify(rc, curl_rc.stderr_excerpt(stderr_text))
         return status, "", f"remote curl (http 000): {msg}"
     return curl_rc.STATUS_OK, body, code
 

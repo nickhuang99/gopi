@@ -140,6 +140,7 @@ func TaskDeliverableWorktreeAdopt(taskID, adopted, branch string) (bool, error) 
 	merged := taskDeliverableRebuild(taskDeliverable{
 		Repo: parsed.Repo, Branch: branch, Worktree: adopted,
 		Grounds: parsed.Grounds, Attachments: parsed.Attachments,
+		TargetBranch: parsed.TargetBranch,
 	})
 	if merged == raw {
 		return false, nil

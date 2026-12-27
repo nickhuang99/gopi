@@ -1763,6 +1763,25 @@ func resumeChdirToWorktree(taskID string) (string, error) {
 	if err := os.Setenv(tools.TaskWorkdirEnv, ground.Dir); err != nil {
 		fmt.Fprintf(os.Stderr, "[gopi] resume: workdir export: %v\n", err)
 	}
+	// THE GROUND ANNOUNCEMENT, in-process half (row 01a29909): the resume
+	// stands in the row's ground, so it announces WHICH ground is its own —
+	// the same pair the dispatch spawn seam publishes (cli_tasks.go, the ONE
+	// writer, Rule 2), through the same constants. Without it
+	// foreign_ground_write_guard reads TaskGroundAnnounced() as ("", "") and
+	// refuses every write into the ground this process is standing in
+	// (measured: row 01a298fa, 64 refusals after resume).
+	if err := os.Setenv(tools.TaskGroundDirEnv, ground.Dir); err != nil {
+		fmt.Fprintf(os.Stderr, "[gopi] resume: ground announcement export: %v\n", err)
+	}
+	publishedBranch, branchDivergence := tools.TaskGroundBranchPublish(ground.TaskID, ground.Branch)
+	if branchDivergence != "" {
+		fmt.Fprintln(os.Stderr, branchDivergence)
+	}
+	if publishedBranch != "" {
+		if err := os.Setenv(tools.TaskGroundBranchEnv, publishedBranch); err != nil {
+			fmt.Fprintf(os.Stderr, "[gopi] resume: ground branch export: %v\n", err)
+		}
+	}
 	taskWorkdirOverride = ground.Dir
 	fmt.Fprintf(os.Stderr, "[gopi] resume: working in %s (branch %s, model %s)\n",
 		ground.Dir, ground.Branch, resumeGroundModelOf(ground.Dir))

@@ -60,10 +60,11 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     import curl_rc
+    import local_route
 except ImportError as _curl_rc_err:  # deployed without its sibling -> say so
     json.dump({"status": "unavailable", "method": "bing", "elapsed_ms": 0,
                "results": [], "count": 0, "upstream_count": 0,
-               "message": f"plugin install incomplete: curl_rc.py is not beside "
+               "message": f"plugin install incomplete: curl_rc.py/local_route.py is not beside "
                           f"bing_search.py ({_curl_rc_err})"}, sys.stdout)
     sys.stdout.write("\n")
     sys.exit(0)
@@ -186,23 +187,48 @@ def fetch_local_en(query, count):
         return resp.read().decode("utf-8", errors="replace")
 
 
+def _local_en_fetch(query, count):
+    """本机直连路由的英文查询（`local_route.decides_local()` 为真时替代 ssh）：
+    在本机用同一个 REMOTE_SCRIPT 的 curl 命令（同一个偏移到 search-bot 视角的
+    setlang=en&mkt=en-US 市场参数），输出同一个 `@@SRC:<code> RC:<rc>` marker，
+    所以下面的解析与 curl_rc.classify 判定逐字不变 —— 变的只是 WHO 跑了 curl。"""
+    q_b64 = base64.b64encode(query.encode("utf-8")).decode()
+    rc_out, out, err = local_route.local_fetch_binary(
+        ["bash", "-c", REMOTE_SCRIPT, "bash", q_b64, str(count)],
+        SSH_TIMEOUT_SEC)
+    if rc_out is None:
+        return "", "timeout", f"bing(en) local curl timed out after {SSH_TIMEOUT_SEC}s"
+    return out.decode("utf-8", errors="replace"), "", ""
+
+
 def fetch_en(query, count):
     """英文查询兜底：走 search-bot 境外跳板抓 www.bing.com（setlang=en&mkt=en-US）。
 
     返回 (html_text, forced_status, forced_msg)；forced_status 非空表示失败，
-    并且它的取值来自 `curl_rc.classify`（共用单点映射），不是在这里猜。"""
-    remote_b64 = base64.b64encode(REMOTE_SCRIPT.encode("utf-8")).decode()
-    q_b64 = base64.b64encode(query.encode("utf-8")).decode()
-    cmd = ["ssh"] + SSH_OPTS + [SSH_HOST,
-           "echo %s | base64 -d | bash -s %s %s" % (remote_b64, q_b64, count)]
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True,
-                              timeout=SSH_TIMEOUT_SEC)
-    except subprocess.TimeoutExpired:
-        return "", "timeout", f"bing(en) ssh to search-bot timed out after {SSH_TIMEOUT_SEC}s"
-    if proc.returncode != 0:
-        return "", "unavailable", f"bing(en) ssh to search-bot failed (rc={proc.returncode})"
-    stdout = proc.stdout
+    并且它的取值来自 `curl_rc.classify`（共用单点映射），不是在这里猜。
+
+    本机就是跳板本身时（local_route.decides_local）不 ssh —— 自己 ssh 自己是
+    rc=255（2026-12-22 实测：ssh: Could not resolve hostname searchbox）。"""
+    if local_route.decides_local()[0]:
+        raw, forced, forced_msg = _local_en_fetch(query, count)
+        if forced:
+            return "", forced, forced_msg
+        stdout = raw
+        # fall through to the same marker parsing below: the marker shape is
+        # identical whether the local bash or the ssh round-trip produced it.
+    else:
+        remote_b64 = base64.b64encode(REMOTE_SCRIPT.encode("utf-8")).decode()
+        q_b64 = base64.b64encode(query.encode("utf-8")).decode()
+        cmd = ["ssh"] + SSH_OPTS + [SSH_HOST,
+               "echo %s | base64 -d | bash -s %s %s" % (remote_b64, q_b64, count)]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True,
+                                  timeout=SSH_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            return "", "timeout", f"bing(en) ssh to search-bot timed out after {SSH_TIMEOUT_SEC}s"
+        if proc.returncode != 0:
+            return "", "unavailable", f"bing(en) ssh to search-bot failed (rc={proc.returncode})"
+        stdout = proc.stdout
     head, _, body = stdout.partition("\n")
     marker = head.strip()
     if not marker.startswith("@@SRC:"):

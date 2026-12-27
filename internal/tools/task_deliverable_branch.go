@@ -486,7 +486,7 @@ func taskBackfillDeliverableBranch(taskID, branch string) error {
 	if repo == "" || branchExisting != "" {
 		return nil // repo-less blob (nothing to pair) or already branch-stamped
 	}
-	merged := taskDeliverableRebuild(taskDeliverable{Repo: repo, Branch: branch, Grounds: parsed.Grounds, Attachments: parsed.Attachments})
+	merged := taskDeliverableRebuild(taskDeliverable{Repo: repo, Branch: branch, Grounds: parsed.Grounds, Attachments: parsed.Attachments, TargetBranch: parsed.TargetBranch})
 	res, err := db.ExecContext(ctx,
 		`UPDATE tasks SET deliverable = ?, updated_at = ? WHERE task_id = ? AND deliverable = ?`,
 		merged, float64(time.Now().Unix()), taskID, raw)

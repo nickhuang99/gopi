@@ -22,6 +22,7 @@ type envSection struct {
 var Sections = []envSection{
 	{"Endpoint (DeepSeek / Anthropic-compatible)", []string{
 		"ANTHROPIC_AUTH_TOKEN", "DEEPSEEK_API_KEY",
+		DeepSeekToolsAPIKeyEnv,
 		"ANTHROPIC_BASE_URL", "DEEPSEEK_BASE_URL",
 		"ANTHROPIC_MODEL", "DEEPSEEK_MODEL",
 	}},
@@ -44,6 +45,7 @@ var Sections = []envSection{
 		"GOPI_TOOL_TIMEOUT_SEC", "GOPI_BASH_TIMEOUT_SEC", "GOPI_BASH_IDLE_SEC",
 		JobTermGraceEnv, JobSweepEnv,
 		"GOPI_ALLOW_DANGEROUS", CommandGuardAllowEnv, CommandGuardDenyEnv, WebSearchScriptsDirEnvName, "GOPI_MEMORY_DB",
+		GoogleHumanSearchEnv, GoogleHumanDisplayEnv, GoogleHumanWaitSecEnv, GoogleHumanAIOverviewEnv,
 		"GOPI_BASH_LOCALE", "GOPI_SHOT_CHROME", "GOPI_CODE_SEARCH_ROOT",
 		"GOPI_WEB_ADDR", "GOPI_WEB_TOOLS", "GOPI_WEB_TOKEN",
 		"GOPI_CLI_TURN_TIMEOUT_SEC", "GOPI_LINKS_BIN",

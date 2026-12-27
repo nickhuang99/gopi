@@ -655,6 +655,7 @@ var EnvVars = []envKey{
 	// DeepSeek / Anthropic-compatible endpoint
 	{APIKeyEnv, "api_key", "api-key", "DeepSeek API key (Claude-compatible endpoint)"},
 	{APIKeyFallbackEnv, "api_key", "api-key", "Fallback API key when ANTHROPIC_AUTH_TOKEN unset"},
+	{DeepSeekToolsAPIKeyEnv, DeepSeekToolsAPIKeySettingsKey, DeepSeekToolsAPIKeyFlagName, DeepSeekToolsAPIKeyRowSummary},
 	{"ANTHROPIC_BASE_URL", "base_url", "base-url", "API base URL (default https://api.deepseek.com)"},
 	{"DEEPSEEK_BASE_URL", "base_url", "base-url", "Fallback base URL when ANTHROPIC_BASE_URL unset"},
 	{"ANTHROPIC_MODEL", "model", "model", "Model name (default deepseek-v4-pro)"},
@@ -745,6 +746,17 @@ var EnvVars = []envKey{
 			"their explicit per-character/bigram and chars/4 fallbacks. OFF is a no-op: default behaviour " +
 			"is byte-identical. One knob, three channels (flag > env > settings)"},
 
+	// The class-human Google web_search leg: its switch, its display and its
+	// per-step wait. One knob each, three channels (flag > env > settings).
+	{GoogleHumanSearchEnv, GoogleHumanSearchSettingsKey, GoogleHumanSearchFlagName,
+		GoogleHumanSearchRowSummary},
+	{GoogleHumanDisplayEnv, GoogleHumanDisplaySettingsKey, GoogleHumanDisplayFlagName,
+		GoogleHumanDisplayRowSummary},
+	{GoogleHumanWaitSecEnv, GoogleHumanWaitSecSettingsKey, GoogleHumanWaitSecFlagName,
+		GoogleHumanWaitSecRowSummary},
+	{GoogleHumanAIOverviewEnv, GoogleHumanAIOverviewSettingsKey, GoogleHumanAIOverviewFlagName,
+		GoogleHumanAIOverviewRowSummary},
+
 	// chat-startup OOM-killer protection (default OFF, opt-in, conservative).
 	{OOMGuardEnv, OOMGuardSettingsKey, OOMGuardFlagName,
 		"Chat-startup OOM-killer protection (default OFF, opt-in, conservative): when ON, a `gopi chat` process " +
@@ -813,6 +825,13 @@ var EnvVars = []envKey{
 	// The /tts PLAYBACK timeout CEILING. One knob, three channels.
 	{ChatTtsMaxSecondsEnv, ChatTtsMaxSecondsSettingsKey, ChatTtsMaxSecondsFlagName,
 		ChatTtsMaxSecondsRowSummary},
+
+	// The `/voice` window length and the batch engine's extension budget — the
+	// two VAD knobs of the DeepSeek batch ASR path. One knob each, three channels.
+	{VoiceWindowSecondsEnv, VoiceWindowSecondsSettingsKey, VoiceWindowSecondsFlagName,
+		VoiceWindowSecondsRowSummary},
+	{VoiceBatchMaxExtensionsEnv, VoiceBatchMaxExtensionsSettingsKey, VoiceBatchMaxExtensionsFlagName,
+		VoiceBatchMaxExtensionsRowSummary},
 
 	// The terminal a FILM is photographed in. User-facing: it decides which
 	// emulator the operator sees in the animation, so a film can be made in the
@@ -985,6 +1004,7 @@ var EnvVars = []envKey{
 	{"GOPI_MEMORY_PEERS", "memory_peers", "", "Comma-separated KNOWLEDGE-ASSET peer whitelist (ssh aliases `gopi memory backup --peer` will ship a ledger copy to; overrides settings.json memory_peers). Decoupled from sync_peers so the knowledge channel survives single-node task mode"},
 	{MemorySyncTimeoutEnv, "", "", "The bound of ONE cross-node asset-sync ssh leg, in seconds (default 900). BOTH faces are live again since 2026-11-06: `gopi memory sync --timeout N` publishes into it and the flag wins, so an exported value is the fallback. One reader: assetSyncSSHBound (internal/tools/memory_sync_assets.go). The peer applies every row before answering, so the bound must exceed its apply time (measured 2026-09-26: 5209 rows / 47.5 s)"},
 	{MemorySyncMaxRowsEnv, MemorySyncMaxRowsSettingsKey, "", "How many knowledge rows ONE memory-asset sync session may put on the WIRE (the outbound patch), so a corpus larger than one ssh bound converges by repeating sessions instead of dying at the bound (default 4000, `MemorySyncMaxRowsDefault`; measured 2026-12-09: a healthy leg shipped 15744 of 28842 rows before the 900s bound killed it). N must be >= 1 — there is NO unbounded spelling: an unbounded session IS the measured failure, so 0 is refused rather than read as \"off\" (Rule 15). The `gopi memory sync --max-rows N` flag publishes into this variable (the --timeout shape), so an absent flag leaves an operator's own env/settings value in force. One reader: ResolveMemorySyncMaxRows (internal/config/memory_sync_max_rows.go)"},
+	{MemorySyncSourceEnv, MemorySyncSourceSettingsKey, "", "SOURCE-TAG FILTER of a MANUAL memory-asset sync: a non-empty, comma-free source tag a local row must carry to be exported (e.g. `brew`), or absent/empty for NO filter (the wide default — every local non-node row travels). The `gopi memory sync --source TAG` flag publishes into this variable (the --max-rows shape), so an absent flag leaves an operator's own env/settings value in force; a blank or comma-carrying value on a channel that stated it is an ERROR (Rule 15). One reader: ResolveMemorySyncSource (internal/config/memory_sync_source.go)"},
 	{"GOPI_SYNC_NODE", "", "", "Node identity override for sync self-tagging (same-host two-node simulations; default hostname)"},
 	{"GOPI_ADOPTION_INTERVAL", "", "", "Serve-tick adoption sweep interval in seconds (default 900; 0/negative = disabled)"},
 	{"GOPI_WORKER_MAX_ROUNDS", "", "", "Worker loop round cap (0 = unlimited, drain-then-exit)"},
@@ -1047,7 +1067,7 @@ func isBoolKey(key string) bool {
 	case "thinking", "hide_thinking", "keep_thinking", "compact", "debug", "allow_dangerous",
 		"compact_reference_only", "no_enforce_memory", "no_enforce_memory_consult", "scratch_gc",
 		MemoryPrefetchSettingsKey, LowMemorySettingsKey, OOMGuardSettingsKey, ScreenCaptureImageSettingsKey,
-		ChatToolsSettingsKey, ChatTtsSettingsKey:
+		ChatToolsSettingsKey, ChatTtsSettingsKey, GoogleHumanSearchSettingsKey, GoogleHumanAIOverviewSettingsKey:
 		return true
 	}
 	return false
@@ -1291,6 +1311,14 @@ func BootstrapEnvFromArgs(args []string) []string {
 		// It writes the knob's env name — the ONE representation
 		// config.EndpointProtocol reads (Rule 2/13).
 		EndpointProtocolFlagName: func(p string) { os.Setenv(EndpointProtocolEnv, p) },
+		// --deepseek-tools-api-key is hoisted OUTSIDE the subcommand chain
+		// because the tools verbs — `gopi tool web search --method
+		// deepseeksearch`, `gopi web search …` — return from main() at the
+		// chain and never reach the agent-path config block; a flag parsed only
+		// there would be silently dropped by the very commands it exists for.
+		// Writes the knob's ONE env name (DeepSeekToolsAPIKeyEnv), the same
+		// representation the resolver reads (Rule 2/13/14).
+		DeepSeekToolsAPIKeyFlagName: PublishDeepSeekToolsAPIKeyFlag,
 		// --memory-prefetch is hoisted for exactly the reason above: this knob
 		// exists FOR `gopi chat`, which returns from main() at the subcommand chain
 		// and never reaches the agent-path config block, so a flag parsed only
@@ -1317,6 +1345,16 @@ func BootstrapEnvFromArgs(args []string) []string {
 		// still runs chat; `--low-memory=off` is a declaration that outranks an
 		// exported GOPI_LOW_MEMORY=1.
 		LowMemoryFlagName: func(p string) { os.Setenv(LowMemoryEnv, p) },
+		// --google-human-search / --google-human-display / --google-human-wait-sec
+		// are hoisted for the same reason: they exist FOR the web-search plugin
+		// scripts, run from `gopi web search` / `gopi tool web search`, which
+		// return from main() at the subcommand chain without ever reaching the
+		// agent-path config block. Each writes its knob's ONE env representation
+		// through the knob's OWN publisher (Rule 2/13/14).
+		GoogleHumanSearchFlagName:     PublishGoogleHumanSearchFlag,
+		GoogleHumanDisplayFlagName:    PublishGoogleHumanDisplayFlag,
+		GoogleHumanWaitSecFlagName:    PublishGoogleHumanWaitSecFlag,
+		GoogleHumanAIOverviewFlagName: PublishGoogleHumanAIOverviewFlag,
 		// --oom-guard is hoisted the same way: the knob exists for `gopi chat`,
 		// which returns from main() at the subcommand chain.
 		OOMGuardFlagName: func(p string) { os.Setenv(OOMGuardEnv, p) },
@@ -1343,6 +1381,13 @@ func BootstrapEnvFromArgs(args []string) []string {
 		// without ever reaching the agent-path config block. It writes the knob's
 		// env name through the knob's OWN publisher (Rule 2/13/14).
 		ChatTtsMaxSecondsFlagName: PublishChatTtsMaxSecondsFlag,
+		// --voice-window-seconds and --voice-batch-max-extensions are hoisted for
+		// the same reason: both knobs exist FOR `gopi chat`'s `/voice` mode, which
+		// returns from main() at the subcommand chain without ever reaching the
+		// agent-path config block. Each writes its knob's env name through the
+		// knob's OWN publisher (Rule 2/13/14).
+		VoiceWindowSecondsFlagName:      PublishVoiceWindowSecondsFlag,
+		VoiceBatchMaxExtensionsFlagName: PublishVoiceBatchMaxExtensionsFlag,
 		// --raw-log-max-bytes is hoisted for the same reason: the cap must reach
 		// `gopi chat` / `gopi --session` (which return from main() at the
 		// subcommand chain and never reach the agent-path config block), so a

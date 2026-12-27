@@ -95,6 +95,14 @@ const (
 	// would reclassify the 1118 briefings this profile's tree already holds,
 	// which is a different decision with its own evidence.
 	HarnessBriefingOnStdinMarker = "[gopi briefing] "
+
+	// HarnessTaskSummaryHeader heads the SUMMARY section of a composed briefing
+	// (cmd/agent's taskRunBriefing writes `[Task summary]` above the summary and
+	// `[Briefing payload]` above the detail). It lives here so a READER that
+	// wants to show a dispatched run's title (internal/tools/sessionruns_live.go)
+	// reads the writer's own spelling rather than mirroring it (Rule 14);
+	// cmd/agent's taskBriefingHeaderSummary is an ALIAS of this value.
+	HarnessTaskSummaryHeader = "[Task summary]"
 	// HarnessEpicGoalFrameMarker is the frame internal/agent puts around a
 	// DISPATCHED run's briefing (epicGoalFramingFormat). It is a VALUE here,
 	// not an entry in HarnessMessageMarkers, and the distinction is measured:

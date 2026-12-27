@@ -109,6 +109,19 @@ type SessionSource struct {
 	// EndReason is the recorded ending (chat rows), "" for a run whose log
 	// carries no session_end.
 	EndReason string
+	// LockHeld / LockState / LockPID are the KERNEL FLOCK evidence for the
+	// session's directory (internal/runlock.LiveHolderOf): the one verdict on
+	// "is a process executing this directory right now". LockHeld is the
+	// boolean; LockState is runlock's word (held/free/unmeasured, "" when no
+	// directory could be probed); LockPID is the pid the kernel's lock row names
+	// (0 unless held). A pid STAMP (PID above) is diagnosis; this is the verdict.
+	LockHeld  bool
+	LockState string
+	LockPID   int
+	// Live is the ONE "running right now" predicate the --live view and the
+	// JSON field both read: a held kernel lock (either kind), or a run whose
+	// stamped pid is alive and has not recorded its end.
+	Live bool
 
 	// chat is the chat INDEX row this source was built from, and hasChat says
 	// whether there is one. They exist so the merged listing can render a chat
@@ -206,8 +219,11 @@ func sessionRunState(rec rundir.Record, alive procstat.Verdict) string {
 // --limit.
 type SessionSourcePage struct {
 	Rows []SessionSource
-	// HiddenKind is how many rows the --kind filter dropped.
+	// HiddenKind is how many rows the --kind/--mode filter dropped.
 	HiddenKind int
+	// HiddenLive is how many rows the --live filter dropped (the sessions not
+	// running right now).
+	HiddenLive int
 	// HiddenPresence is how many chat rows the LOCAL-ONLY rule dropped (their
 	// session log is not on this machine — the chats index records where a
 	// conversation WAS).
@@ -250,6 +266,11 @@ type SessionSourceFilter struct {
 	Mode string
 	// Limit ≤ 0 means sessionSourceDefaultLimit.
 	Limit int
+	// LiveOnly narrows the view to the sessions RUNNING RIGHT NOW (a held
+	// kernel run lock, or a run whose stamped pid is alive with no recorded
+	// end) — the analog of `gopi worker --status`. Rows it drops are disclosed
+	// in HiddenLive, never silently removed (Rule 15).
+	LiveOnly bool
 }
 
 const (
@@ -329,6 +350,10 @@ func SessionSourceList(f SessionSourceFilter) (SessionSourcePage, error) {
 			page.HiddenKind++
 			continue
 		}
+		if f.LiveOnly && !r.Live {
+			page.HiddenLive++
+			continue
+		}
 		kept = append(kept, r)
 	}
 	page.Rows = kept
@@ -399,14 +424,39 @@ func (s SessionSource) orderKey() float64 {
 // cannot answer stay empty (a chat row has no pid stamp and no live probe —
 // its process is not recorded anywhere).
 func sessionSourceFromChat(d ChatSessionDetail) SessionSource {
-	head := d.Title
-	if head == "" {
-		head = d.FirstMsg
+	fallback := ""
+	if d.Title == "" && d.FirstMsg == "" {
+		fallback = chatNoTextWord
 	}
-	if head == "" {
-		head = chatNoTextWord
+	lockDir := sessionRowDirOfLog(d.LogPath)
+	if lockDir == "" && strings.TrimSpace(d.SessionID) != "" {
+		// The chats row may predate a recorded log_path: the session directory
+		// is named by the id under the ONE sessions root (same address the
+		// presence probe resolves).
+		if root, rerr := chatSessionsDir(); rerr == nil && strings.TrimSpace(root) != "" {
+			lockDir = filepath.Join(root, strings.TrimSpace(d.SessionID))
+		}
 	}
-	return SessionSource{
+	lock := sessionDirLive(lockDir)
+	head := SessionRowSummary(d.Title, d.LogPath, fallback)
+	if d.Title == "" && strings.TrimSpace(d.FirstMsg) == "" && head != "" && head != chatNoTextWord {
+		// The chat index row carried no head, and the summary above came from
+		// the session log: put it into the RENDER COPY so chatListRowLine
+		// (the chat species' one renderer) prints it.
+		d.FirstMsg = head
+	}
+	lockHeld := lock.Held
+	if lockHeld {
+		// A HELD KERNEL LOCK OUTRANKS THE LEDGER'S ended_at: the chats row's
+		// column records a previous ending (a resume continues the same
+		// session), while the flock is the kernel's statement that a process
+		// is executing the directory RIGHT NOW. The render copy therefore
+		// carries no ending, so the chat line's state word reads "running" —
+		// and the [live: pid N, lock held] clause beside it is the evidence.
+		d.EndedAt = 0
+		d.EndReason = ""
+	}
+	src := SessionSource{
 		Kind:      SessionKindChat,
 		SessionID: d.SessionID,
 		Mode:      d.Mode,
@@ -419,9 +469,23 @@ func sessionSourceFromChat(d ChatSessionDetail) SessionSource {
 		Workdir:   d.Workdir,
 		LogPath:   d.LogPath,
 		EndReason: d.EndReason,
+		LockHeld:  lock.Held,
+		LockState: lock.State,
+		LockPID:   lock.PID,
 		chat:      d,
 		hasChat:   true,
 	}
+	if lock.Held {
+		// The kernel holds this session directory's flock: a process IS
+		// executing it right now (a `gopi chat`, a resume, a worker round).
+		// The pid the kernel names is the liveness evidence; the chats row's
+		// own ended_at is the stale ledger column the lock outranks.
+		src.PID = lock.PID
+		src.Alive = procstat.Alive(lock.PID)
+		src.State = ChatStateRunning
+	}
+	src.Live = lock.Held
+	return src
 }
 
 // chatStateWord is the chats kind's ONE lifecycle derivation, reused by the
@@ -437,6 +501,18 @@ func chatStateWord(d ChatSessionDetail) string {
 // it produces procstat's three values — never a boolean.
 func sessionSourceFromRun(rec rundir.Record) SessionSource {
 	alive := procstat.Alive(rec.WriterPID)
+	pid := rec.WriterPID
+	lock := sessionDirLive(rec.Dir)
+	if lock.Held {
+		// THE KERNEL'S VERDICT OUTRANKS THE STAMP: a held flock means a process
+		// is executing this run directory right now, even when the log's own
+		// session_start pid is a previous segment's (a resume appends a new
+		// segment under a new pid) or has been recycled.
+		alive = procstat.VerdictAlive
+		if lock.PID > 0 {
+			pid = lock.PID
+		}
+	}
 	branch, repo := SessionRunGitFacts(rec.Workdir)
 	started := float64(0)
 	if rec.HasStart {
@@ -450,24 +526,34 @@ func sessionSourceFromRun(rec rundir.Record) SessionSource {
 	if id == "" {
 		id = rec.RunID
 	}
+	state := sessionRunState(rec, alive)
+	head := SessionRowSummary("", rec.Path, filepath.Base(rec.Dir))
 	return SessionSource{
 		Kind:       SessionKindRun,
 		SessionID:  id,
 		Mode:       SessionModeRun,
 		Model:      rec.Model,
-		Head:       filepath.Base(rec.Dir),
+		Head:       head,
 		Started:    started,
 		LastWrite:  last,
-		State:      sessionRunState(rec, alive),
+		State:      state,
 		Workdir:    rec.Workdir,
 		LogPath:    rec.Path,
 		GitBranch:  branch,
 		GitRepo:    repo,
 		RawLogPath: rec.RawLogPath,
-		PID:        rec.WriterPID,
+		PID:        pid,
 		Alive:      alive,
 		TaskID:     rec.TaskID,
 		RunID:      rec.RunID,
+		LockHeld:   lock.Held,
+		LockState:  lock.State,
+		LockPID:    lock.PID,
+		// THE KERNEL FLOCK IS THE ONE LIVENESS VERDICT (internal/runlock's
+		// rule 1): a stamped pid that is alive is NOT evidence — measured on
+		// session 2628a098, whose session_start pid 56367 is now an unrelated
+		// process (pid recycling) while its run.lock is free.
+		Live: lock.Held,
 	}
 }
 

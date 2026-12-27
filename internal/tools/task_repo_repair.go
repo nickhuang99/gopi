@@ -188,13 +188,15 @@ func TaskRepointDeliverableRepo(taskID, repo string) (string, error) {
 	// A repo-less blob is the other shape that reaches the refusal ("the row
 	// names no repo at all"): the repair CREATES the repo stamp then, and there
 	// is no ground pair to clear.
-	merged := taskDeliverableRebuild(taskDeliverable{Repo: durable, Branch: branch, Worktree: worktree, Grounds: oldDel.Grounds, Attachments: oldDel.Attachments})
+	merged := taskDeliverableRebuild(taskDeliverable{Repo: durable, Branch: branch, Worktree: worktree, Grounds: oldDel.Grounds, Attachments: oldDel.Attachments, TargetBranch: oldDel.TargetBranch})
 	if !SameDir(oldRepo, durable) && oldRepo != "" {
 		// The repo CHANGED: the recorded branch/worktree belonged to the old
 		// repository. Drop them — a ground is only meaningful inside the repo it
 		// was created in (taskBackfillDeliverableWorktreeAt's own ownership
-		// rule), and the next run mints a fresh one from the new repo.
-		merged = taskDeliverableRebuild(taskDeliverable{Repo: durable, Grounds: oldDel.Grounds, Attachments: oldDel.Attachments})
+		// rule), and the next run mints a fresh one from the new repo. The
+		// SUBMITTER'S target_branch is about the WORK, not about a ground, so it
+		// travels with the repair.
+		merged = taskDeliverableRebuild(taskDeliverable{Repo: durable, Grounds: oldDel.Grounds, Attachments: oldDel.Attachments, TargetBranch: oldDel.TargetBranch})
 	}
 	res, err := db.ExecContext(ctx,
 		`UPDATE tasks SET deliverable = ?, updated_at = ? WHERE task_id = ? AND deliverable = ?`,

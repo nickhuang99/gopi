@@ -44,6 +44,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -62,16 +63,22 @@ const (
 	// this is resolved independently of deepseek.ResolveClaudeBaseURL.
 	webSearchDeepSeekDefaultBaseURL = "https://api.deepseek.com"
 
+	// webSearchDeepSeekOfficialHost is the host family of the official DeepSeek
+	// API: the one a settings.json api_key may be sent to when the tools API
+	// knob is unset (resolveToolsAPIKey).
+	webSearchDeepSeekOfficialHost = "deepseek.com"
+
 	// webSearchDeepSeekSearchPath / FetchPath are the two official tool
 	// endpoints: search an index, and read one URL as Markdown.
 	webSearchDeepSeekSearchPath = "/v1/tools/search"
 	webSearchDeepSeekFetchPath  = "/v1/tools/fetch"
 
-	// webSearchDeepSeekKeyHint names the ONLY credential source of the tools
-	// endpoints. There is deliberately NO env name here: the LLM ladder's env
-	// key belongs to a DIFFERENT service (on this host, a Tencent relay key),
-	// and sending it to api.deepseek.com is the 401 this leg exists to avoid.
-	webSearchDeepSeekKeyHint = "set it in settings.json api_key"
+	// webSearchDeepSeekKeyHint names the credential channel of the tools
+	// endpoints. There is deliberately NO LLM-ladder env name here
+	// (ANTHROPIC_AUTH_TOKEN / DEEPSEEK_API_KEY): those belong to a DIFFERENT
+	// service (on searchbox, a Tencent relay key), and sending either to
+	// api.deepseek.com is the 401 this leg exists to avoid.
+	webSearchDeepSeekKeyHint = "set it with --deepseek-tools-api-key, " + config.DeepSeekToolsAPIKeyEnv + ", or settings.json " + config.DeepSeekToolsAPIKeySettingsKey
 )
 
 // webSearchDeepSeekBaseURL is the API root this leg talks to. A var (not a
@@ -219,34 +226,70 @@ func runDeepSeekFetchLeg(url string) deepSeekFetchResult {
 }
 
 // resolveToolsAPIKey returns the credential for the DeepSeek OFFICIAL tools
-// endpoints (/v1/tools/search and /v1/tools/fetch). This is a SEPARATE ladder
-// from the LLM client's — it reads ONLY settings.json api_key and NEVER any
-// environment variable. No env fallback, no env back door.
+// endpoints (/v1/tools/search and /v1/tools/fetch).
 //
-// WHY SEPARATE (the measured 401 this fixes): the LLM client's ladder is
-// ANTHROPIC_AUTH_TOKEN → DEEPSEEK_API_KEY → settings api_key. On this host the
-// two env rungs hold a Tencent relay key for the CHAT endpoint, while the
-// DeepSeek OFFICIAL tools API needs the key in settings.json. Sharing the
-// ladder sent the relay key to api.deepseek.com, which rejected it with 401.
-// One service's credential must never be a fallback for another service.
+// It reads the tools API's OWN knob — config.DeepSeekToolsAPIKey (three
+// channels: --deepseek-tools-api-key flag > GOPI_DEEPSEEK_TOOLS_API_KEY env >
+// settings.json "deepseek_tools_api_key") — and NEVER the LLM client's
+// credential ladder (ANTHROPIC_AUTH_TOKEN / DEEPSEEK_API_KEY). Those env vars
+// belong to the LLM endpoint's service (on searchbox, a Tencent relay), and
+// sending that key to api.deepseek.com is the 401 this leg exists to avoid:
+// one service's credential must never be a fallback for another service.
+//
+// FALLBACK (the one the knob is allowed): when the knob is unset, the settings
+// document's `api_key` is used ONLY when that document's `base_url` is empty
+// (the client's default is the official https://api.deepseek.com) or names a
+// DeepSeek official host. When `base_url` names a relay / third-party host,
+// `api_key` is THAT host's credential and the fallback is REFUSED with a named
+// error (Rule 15) — the operator must set the tools API knob instead.
 //
 // The settings path comes from deepseek.SettingsPath — the ONE reader (Rule 14)
 // shared with the client — and the placeholder predicate is config's own, so a
 // documented example is refused here exactly as the client refuses it (Rule 15
 // named failure, no placeholder ever sent to the socket).
 func resolveToolsAPIKey() (string, error) {
+	if key, src := config.DeepSeekToolsAPIKey(); key != "" {
+		if placeholder, marker := config.CredentialValueIsPlaceholder(key); placeholder {
+			return "", fmt.Errorf("%s holds a PLACEHOLDER (%s), "+
+				"not a credential — refusing to send it to the tools API", src, marker)
+		}
+		return key, nil
+	}
 	cfg, err := deepseek.LoadConfig(deepseek.SettingsPath())
 	if err != nil {
 		return "", fmt.Errorf("read settings: %w", err)
 	}
 	if cfg == nil || cfg.APIKey == "" {
-		return "", fmt.Errorf("no api_key in settings.json")
+		return "", fmt.Errorf("no tools API key: set %s (or settings.json %q in a settings document whose base_url is a DeepSeek official host)",
+			config.DeepSeekToolsAPIKeyEnv, config.DeepSeekToolsAPIKeySettingsKey)
+	}
+	if official, host := deepSeekOfficialBaseURL(cfg.BaseURL); !official {
+		return "", fmt.Errorf("settings.json api_key is REFUSED for the tools API: base_url=%q names %q, "+
+			"a non-DeepSeek host whose api_key belongs to that endpoint — set the tools API's own credential instead "+
+			"(%s or settings.json %q)", cfg.BaseURL, host, config.DeepSeekToolsAPIKeyEnv, config.DeepSeekToolsAPIKeySettingsKey)
 	}
 	if placeholder, marker := config.CredentialValueIsPlaceholder(cfg.APIKey); placeholder {
 		return "", fmt.Errorf("settings.json api_key holds a PLACEHOLDER (%s), "+
 			"not a credential — refusing to send it to the tools API", marker)
 	}
 	return cfg.APIKey, nil
+}
+
+// deepSeekOfficialBaseURL reports whether an LLM base_url is one whose
+// settings.json api_key may be sent to the official DeepSeek tools API:
+// empty (the client's default is https://api.deepseek.com) or a host under
+// deepseek.com. It returns the host for the refusal sentence.
+func deepSeekOfficialBaseURL(baseURL string) (official bool, host string) {
+	trimmed := strings.TrimSpace(baseURL)
+	if trimmed == "" {
+		return true, ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Hostname() == "" {
+		return false, trimmed
+	}
+	host = strings.ToLower(u.Hostname())
+	return host == webSearchDeepSeekOfficialHost || strings.HasSuffix(host, "."+webSearchDeepSeekOfficialHost), host
 }
 
 // postDeepSeekTools performs the POST and maps every failure mode to a NAMED
@@ -303,7 +346,7 @@ func deepSeekStatusReason(status int, raw []byte) string {
 	}
 	switch status {
 	case http.StatusUnauthorized:
-		return "the API key was REJECTED (401) — check settings.json api_key; server said: " + detail
+		return "the API key was REJECTED (401) — check --deepseek-tools-api-key / " + config.DeepSeekToolsAPIKeyEnv + " / settings.json " + config.DeepSeekToolsAPIKeySettingsKey + "; server said: " + detail
 	case http.StatusPaymentRequired:
 		return "the account balance is insufficient (402) — top up, or use another method; server said: " + detail
 	case http.StatusForbidden:

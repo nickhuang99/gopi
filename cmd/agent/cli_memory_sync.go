@@ -59,6 +59,7 @@ re-run after convergence imports ~0.
 Usage:
   gopi memory sync --peer <alias> [--db PATH] [--dry-run]
                    [--push | --pull] [--timeout SECONDS] [--max-rows N]
+                   [--source TAG]
   gopi memory sync --serve-assets [--db PATH]
 
   --peer ALIAS  the peer (an ssh alias) to run ONE session with. It must be
@@ -94,6 +95,11 @@ Usage:
                 kill mid-session keeps every batch already committed. There is
                 no "unbounded" spelling: N must be at least 1.
   --db PATH     knowledge base override (default: ~/.gopi/memory.db).
+  --source TAG  narrow the export to local rows carrying this ONE source tag
+                (e.g. ` + "`brew`" + `) instead of every local non-node row. Bare
+                token: a comma list is refused (it would be matched as one
+                literal tag and ship nothing). Also settable as ` + config.MemorySyncSourceEnv + `
+                or settings.json "` + config.MemorySyncSourceSettingsKey + `" (the flag wins).
 
   Incremental transfer: before exporting, the initiator asks the peer which
   row IDENTITIES it already holds (--dump-asset-identities) and sends only
@@ -112,7 +118,12 @@ Usage:
   --dump-asset-identities is the PEER side of the INCREMENT — an initiator
   ssh's it and reads this node's question-identity digest on stdout, one
   entry per line. Never run by a human: it imports nothing, writes nothing,
-  and opens no leg of its own.
+  and opens no leg of its own. It answers in the LEGACY key generation
+  (question[:200] alone) so an OLD initiator's lookup still matches.
+
+  --dump-asset-identities-v2 is the same probe in the CURRENT key generation
+  (question[:200] + topic). A current initiator asks this first and falls back
+  to the plain probe when the peer's binary refuses the flag as unknown.
 
 Exit status:
   0  the session succeeded (including full convergence: 0 imported)
@@ -135,11 +146,17 @@ const (
 	memorySyncDryRunFlagKey     = "dry-run"
 	memorySyncTimeoutFlagKey    = "timeout"
 	memorySyncMaxRowsFlagKey    = "max-rows"
+	memorySyncSourceFlagKey     = config.MemorySyncSourceFlagName
 	memorySyncServeAssetsFlagKe = tools.MemorySyncServeAssetsFlag
 	// memorySyncProbeFlagKey is the PEER-SIDE identity probe (the increment's
 	// read-only leg). It prints this node's identity digest on stdout and
 	// imports nothing, so an initiator can size its patch to the difference.
 	memorySyncProbeFlagKey = tools.AssetPeerIdentityProbeFlag
+	// memorySyncProbeV2FlagKey is the CURRENT-generation identity probe (v2:
+	// question+topic). The plain probe key above answers in the LEGACY
+	// generation (question-only) so an OLD binary's initiator keeps matching;
+	// a current initiator asks for this one first.
+	memorySyncProbeV2FlagKey = tools.AssetPeerIdentityProbeV2Flag
 	// The two DIRECTION keys are the tools layer's own mode spellings
 	// (Rule 14: the flag word, the whitelist-independent mode value and the
 	// usage text are one decision — AssetSyncModePush is what `--push`
@@ -174,14 +191,15 @@ func runMemorySync(args []string) {
 	for _, name := range []string{
 		memorySyncPeerFlagKey, memorySyncDBFlagKey, memorySyncDryRunFlagKey,
 		memorySyncPushFlagKey, memorySyncPullFlagKey, memorySyncTimeoutFlagKey,
-		memorySyncMaxRowsFlagKey,
-		memorySyncServeAssetsFlagKe, memorySyncProbeFlagKey,
+		memorySyncMaxRowsFlagKey, memorySyncSourceFlagKey,
+		memorySyncServeAssetsFlagKe, memorySyncProbeFlagKey, memorySyncProbeV2FlagKey,
 	} {
 		fs.expect(name)
 	}
 	for _, name := range []string{
 		memorySyncDryRunFlagKey, memorySyncPushFlagKey,
 		memorySyncPullFlagKey, memorySyncServeAssetsFlagKe, memorySyncProbeFlagKey,
+		memorySyncProbeV2FlagKey,
 	} {
 		fs.boolean(name)
 	}
@@ -199,6 +217,10 @@ func runMemorySync(args []string) {
 	}
 	if fs.has(memorySyncServeAssetsFlagKe) {
 		runMemoryAssetsServe(dbPath)
+		return
+	}
+	if fs.has(memorySyncProbeV2FlagKey) {
+		runMemoryAssetsIdentityProbeVersion(dbPath, tools.AssetIdentityKeyVersion)
 		return
 	}
 	if fs.has(memorySyncProbeFlagKey) {
@@ -235,6 +257,9 @@ func runMemorySync(args []string) {
 		memorySyncDie("%v", err)
 	}
 	if err := applyMemorySyncMaxRows(fs); err != nil {
+		memorySyncDie("%v", err)
+	}
+	if err := applyMemorySyncSource(fs); err != nil {
 		memorySyncDie("%v", err)
 	}
 	if fs.has(memorySyncDryRunFlagKey) {
@@ -345,6 +370,28 @@ func applyMemorySyncMaxRows(fs *memoryFlagSet) error {
 	}
 	if err := os.Setenv(config.MemorySyncMaxRowsEnv, strconv.Itoa(n)); err != nil {
 		return fmt.Errorf("--%s: %w", memorySyncMaxRowsFlagKey, err)
+	}
+	return nil
+}
+
+// applyMemorySyncSource exports --source into the ONE channel the tools layer
+// reads (config.ResolveMemorySyncSource — the --max-rows precedent, Rule 2).
+// Absent flag → nothing is exported, so an operator's own GOPI_MEMORY_SYNC_SOURCE
+// or settings key still decides.
+//
+// It parses with config.ParseMemorySyncSourceFlag, the SAME predicate the env
+// channel uses, so `--source a,b` and `GOPI_MEMORY_SYNC_SOURCE=a,b` are ONE
+// refusal rather than two.
+func applyMemorySyncSource(fs *memoryFlagSet) error {
+	if !fs.has(memorySyncSourceFlagKey) {
+		return nil
+	}
+	tag, err := config.ParseMemorySyncSourceFlag(fs.get(memorySyncSourceFlagKey))
+	if err != nil {
+		return err
+	}
+	if err := os.Setenv(config.MemorySyncSourceEnv, tag); err != nil {
+		return fmt.Errorf("--%s: %w", memorySyncSourceFlagKey, err)
 	}
 	return nil
 }
@@ -548,16 +595,30 @@ func skippedIdentical(s *tools.SyncExportStats) int {
 // with a non-zero exit, so the initiator reads a failure rather than an empty
 // digest that would mean "the peer holds nothing".
 func runMemoryAssetsIdentityProbe(dbPath string) {
-	digest, count, err := tools.LocalAssetIdentityDigest(dbPath)
+	// The plain probe answers in the LEGACY key generation (question-only):
+	// that is the digest an OLD initiator (pre-v2 binary) expects, and its
+	// lookup hashes question[:200] alone. A current initiator asks
+	// --dump-asset-identities-v2 instead.
+	runMemoryAssetsIdentityProbeVersion(dbPath, tools.AssetIdentityLegacyKeyVersion)
+}
+
+// runMemoryAssetsIdentityProbeVersion is the probe for one key generation:
+// v1 (legacy, question-only) or v2 (AssetIdentityKeyVersion, question+topic).
+func runMemoryAssetsIdentityProbeVersion(dbPath string, keyVersion int) {
+	flagKey := memorySyncProbeFlagKey
+	if keyVersion == tools.AssetIdentityKeyVersion {
+		flagKey = memorySyncProbeV2FlagKey
+	}
+	digest, count, err := tools.LocalAssetIdentityDigestVersion(dbPath, keyVersion)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s: --%s: %v\n", memorySyncProg, memorySyncProbeFlagKey, err)
+		fmt.Fprintf(os.Stderr, "%s: --%s: %v\n", memorySyncProg, flagKey, err)
 		os.Exit(1)
 	}
 	if _, err := io.WriteString(os.Stdout, digest); err != nil {
-		fmt.Fprintf(os.Stderr, "%s: --%s: write digest: %v\n", memorySyncProg, memorySyncProbeFlagKey, err)
+		fmt.Fprintf(os.Stderr, "%s: --%s: write digest: %v\n", memorySyncProg, flagKey, err)
 		os.Exit(1)
 	}
-	fmt.Fprintf(os.Stderr, "%s: --%s: %d identit(ies)\n", memorySyncProg, memorySyncProbeFlagKey, count)
+	fmt.Fprintf(os.Stderr, "%s: --%s: %d identit(ies)\n", memorySyncProg, flagKey, count)
 }
 
 // syncAssetsSelfName returns this node's display name (GOPI_SYNC_NODE override
@@ -589,10 +650,11 @@ func printMemoryAssetSession(s *tools.MemoryAssetSyncStats) {
 		fmt.Printf("sync %s: mode=%s pushed=%d pull{skipped=%d} (%.1fs, bound=%.0fs)\n",
 			s.Peer, s.Mode, s.PushedRows, s.PullSkippedRows, s.DurationSec, s.TimeoutSec)
 		// A --push leg does not apply the reply locally, so the PEER's import
-		// tally never reaches the pull branch below — and a peer that SKIPPED
-		// our rows because another import of this node already held its lease
-		// would otherwise print as a clean run. Report it here or it is lost.
-		printPeerLeaseSkip(s.Peer, s.PeerImport)
+		// tally never reaches the pull branch below. Report it here or it is
+		// lost: without it `pushed=16` read as progress while the peer stored
+		// 0 rows (measured 2026-12-26 — imported=0 deduped=16, four runs
+		// identical, and the CLI said nothing; Rule 15 forbids a silent zero).
+		printPeerImportTally(s.Peer, s.PeerImport)
 		return
 	}
 	// rows=committed/total and batches/failed name the BATCHED apply: the peer
@@ -602,6 +664,12 @@ func printMemoryAssetSession(s *tools.MemoryAssetSyncStats) {
 	fmt.Printf("sync %s: mode=%s pushed=%d pull{imported=%d existing=%d deduped=%d body_differing=%d refused=%d skipped_by_lease=%d rows=%d/%d batches=%d failed=%d} (%.1fs, bound=%.0fs)\n",
 		s.Peer, s.Mode, s.PushedRows, pull.Imported, pull.Existing, pull.Deduped, pull.BodyDiffering, pull.Refused,
 		pull.SkippedByLease, pull.RowsCommitted, pull.TotalRows, pull.Batches, pull.BatchesFailed, s.DurationSec, s.TimeoutSec)
+	// The PEER's own tally of the patch we sent: in a bidirectional session the
+	// pull line carries OUR import, never the peer's, so without this the peer
+	// could fold every row we sent and the report would still read as a clean
+	// sync. Printed unconditionally (nil = the peer reported none — said so,
+	// never folded into a zero).
+	printPeerImportTally(s.Peer, s.PeerImport)
 	if pull.SkippedByLease > 0 {
 		// The corpus was NOT imported because another process holds this
 		// (peer, database) import lease. Say it on the report line's own face —
@@ -615,15 +683,25 @@ func printMemoryAssetSession(s *tools.MemoryAssetSyncStats) {
 	}
 }
 
-// printPeerLeaseSkip reports a PEER-side lease skip on the initiator's own
-// console. It is one sentence and one number — the point is that the initiator
-// can tell "the peer imported nothing because it had nothing to do" apart from
-// "the peer imported nothing because somebody else was already importing it",
-// which is the whole reason the lease exists (Rule 15: no silent zero).
-func printPeerLeaseSkip(peer string, tally *tools.SyncImportTally) {
-	if tally == nil || tally.SkippedByLease == 0 {
+// printPeerImportTally reports the PEER's own import tally on the initiator's
+// console, UNCONDITIONALLY (Rule 15: no silent zero).
+//
+// THE DEFECT THIS CLOSES (measured 2026-12-26, sager→hp): the printer only said
+// something when the peer skipped rows for a lease, so a peer that folded all
+// 16 rows we sent by similarity dedup produced a bare `pushed=16` and nothing
+// else — four identical runs, no row ever stored, and the operator had to ssh
+// the peer's --serve-assets to learn `imported=0 deduped=16`. The tally is the
+// one number that answers "did this push move any knowledge?", and an ABSENT
+// tally (an older peer) is stated as unknown rather than folded into zero.
+func printPeerImportTally(peer string, tally *tools.SyncImportTally) {
+	if tally == nil {
+		fmt.Printf("sync %s: peer import tally not reported (peer did not return one — row counts unknown)\n", peer)
 		return
 	}
-	fmt.Printf("sync %s: peer skipped %d row(s) — this batch is already being imported by %s\n",
-		peer, tally.SkippedByLease, tally.LeaseOwner)
+	fmt.Printf("sync %s: peer import{imported=%d existing=%d deduped=%d refused=%d skipped_by_lease=%d}\n",
+		peer, tally.Imported, tally.Existing, tally.Deduped, tally.Refused, tally.SkippedByLease)
+	if tally.SkippedByLease > 0 {
+		fmt.Printf("sync %s: peer skipped %d row(s) — this batch is already being imported by %s\n",
+			peer, tally.SkippedByLease, tally.LeaseOwner)
+	}
 }

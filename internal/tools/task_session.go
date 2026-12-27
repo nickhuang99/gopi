@@ -460,6 +460,20 @@ type taskDeliverable struct {
 	// field no writer can erase by not knowing about it.
 	Kind         string
 	ArtifactsDir string
+	// TargetBranch is the SUBMITTER'S DECLARED working branch (`task submit
+	// --branch NAME`, `task_submit branch`), and it is deliberately NOT the
+	// `branch` field above.
+	//
+	// `branch` is the ADDRESS the run ended up standing on — the clone
+	// channel's ground branch, backfilled at claim/completion — and it is
+	// single-valued per ground: two parallel rows in two clones both say
+	// `master`. `target_branch` is the name the SUBMITTER asked the run to
+	// work on (the feature branch this row develops), so the clone channel can
+	// CREATE/CHECK OUT that branch from the integration base and publish it;
+	// several rows may legitimately name the SAME feature branch in sequence.
+	// A field the parser returns is a field no rebuild can drop (Rule 15 —
+	// the same reasoning Kind/ArtifactsDir above carries).
+	TargetBranch string
 }
 
 // taskDeliverableParse splits a deliverable blob into its fields (lenient: every
@@ -482,6 +496,7 @@ func taskDeliverableParse(raw string) taskDeliverable {
 		Attachments  json.RawMessage         `json:"attachments"`
 		Kind         string                  `json:"kind"`
 		ArtifactsDir string                  `json:"artifacts_dir"`
+		TargetBranch string                  `json:"target_branch"`
 	}
 	if err := json.Unmarshal([]byte(raw), &wire); err != nil {
 		return taskDeliverable{}
@@ -489,6 +504,7 @@ func taskDeliverableParse(raw string) taskDeliverable {
 	d.Repo, d.Branch, d.Worktree = wire.Repo, wire.Branch, wire.Worktree
 	d.Grounds, d.Attachments = wire.Grounds, wire.Attachments
 	d.Kind, d.ArtifactsDir = strings.TrimSpace(wire.Kind), strings.TrimSpace(wire.ArtifactsDir)
+	d.TargetBranch = strings.TrimSpace(wire.TargetBranch)
 	return d
 }
 
@@ -535,6 +551,9 @@ func taskDeliverableRebuild(d taskDeliverable) string {
 	}
 	if dir := strings.TrimSpace(d.ArtifactsDir); dir != "" {
 		out["artifacts_dir"] = dir
+	}
+	if tb := strings.TrimSpace(d.TargetBranch); tb != "" {
+		out[DeliverableTargetBranchKey] = tb
 	}
 	if grounds := taskDeliverableGroundsJSON(d.Grounds); len(grounds) > 0 {
 		out["grounds"] = grounds

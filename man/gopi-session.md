@@ -14,12 +14,19 @@ gopi-session - inspect and continue sessions
 
 ```
   gopi session list [--kind KIND] [--mode MODE] [--source WHO] [--limit N]
-                    [--all] [--json]
+                    [--all] [--live] [--json]
       List EVERY session this machine has, newest first, from TWO sources: the
       chat index (conversations) and the sessions tree (the run logs a task run,
       a one-shot prompt or a resume writes — they register no chat row). One row
-      per session: its id, kind, state and, for a run, the pid that wrote it.
+      per session: its id, kind, state, a short summary of its first input
+      (so a running chat can be found and addressed with gopi notify --session
+      <id>), and, for a run or a live chat, the pid and liveness evidence — the
+      kernel flock on the session directory's run.lock is the verdict, the
+      stamped pid is diagnosis.
       The id is a FULL session uuid, and it is what every sibling verb takes.
+      --live          ONLY the sessions RUNNING RIGHT NOW (a held kernel run
+                      lock) — the analog of gopi worker --status; what it hid
+                      is reported on a [live] line.
       --kind takes ONE of the two species, never a list:
         --kind chat     conversations (a chats-table row)
         --kind run      run logs (a task run, a one-shot prompt, a resume)
@@ -255,6 +262,22 @@ in it.
 Neither arm runs on a schedule and neither creates anything to run later: a
 human invokes the verb and reads the report.
 
+# LIVE SESSIONS
+
+`gopi session list --live` answers "what is running right now": it keeps ONLY
+rows whose session directory carries a HELD kernel flock
+(`internal/runlock` — the same verdict `gopi session resume` takes before it
+appends). A row it drops is disclosed on the `[live]` line, never silently
+removed.
+
+A held flock is ALSO reported on the default view: the row's state word reads
+`running` (the chats row's stale `ended_at` does not outrank the kernel), and a
+chat row carries the `[live: pid N, lock held]` suffix. The pid printed is the
+one the kernel's lock row names — the process actually holding the directory.
+
+The JSON face carries the same evidence per row (keys `live`, `lock_state`,
+`lock_pid` and `summary`).
+
 # JSON KEYS
 
 `gopi session list --json` and `gopi session show --json` publish one object per
@@ -267,6 +290,10 @@ measure, and the two turn quantities are deliberately NOT the same word:
 | `turns_completed` | the turns that ENDED — the chat row's completed count. Omitted under the same rule as `turns` (below). |
 | `turns_provenance` | WHICH PRODUCER fed the turn block, and the key to branch on. `session-log-turn-openings` = the row has a `chats` row, so `turns` is a measurement (`0` included — a chat that ran no turn). `no-chats-row` = the row is a RUN LOG with no chats column behind it: `turns`, `turns_completed` and `deprecated_keys` are **omitted**, never published as `0`. |
 | `human_turns` | the PERSON-ONLY SUBSET of `turns` — the number `session log <id> --turns` tabulates. Omitted when unmeasured, with `human_turns_known` saying whether the key is a measurement and `human_turns_note` naming the reason it is absent. |
+| `live` | whether the session is RUNNING RIGHT NOW: the kernel flock on its session directory's `run.lock` is held (`internal/runlock.LiveHolderOf`). A stamped pid that happens to be alive is NOT evidence (pid recycling), so `--live` filters on this key alone. |
+| `lock_state` | the kernel-flock word (`held` / `free` / `unmeasured`), or `""` when the row had no session directory to probe. |
+| `lock_pid` | the pid the kernel's lock row names (`0` unless held) — the process actually holding the directory. |
+| `summary` | the row's short one-line head: the chat row's title/first message, or — when that is empty — the session log's FIRST real input (the operator's line, the voice-input transcript body, or a dispatched briefing's `[Task summary]` line), never a harness `[system]` carrier and never a bare session uuid. |
 
 **One session id, two rows, and the turn keys say which is which.** `gopi
 session list` answers one session id TWICE — `kind=chat` (the conversation, whose

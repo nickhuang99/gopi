@@ -306,12 +306,17 @@ func (s *voiceStagedStream) nextWithMaxExtensions(seconds, maxExtensions int) ([
 			// been delivering for 8 of them).
 			openDeadline = nil
 			pcm = append(pcm, chunk...)
-			if cut, done := plan.cut(pcm, false); done {
+			// THE ADAPTIVE FLOOR'S STATE GROWS WITH THE WINDOW (voiceWindowSplitFill):
+			// every block that arrived past the last scan is folded into the
+			// running minimum, so the floor reflects all of the audio in `pcm`.
+			plan = plan.voiceWindowSplitFill(pcm)
+			if cut, done := plan.cutFloored(pcm, false); done {
 				audio, done := s.finish(pcm, span, cut)
 				return audio, done, nil
 			}
 		case <-bound:
-			if cut, done := plan.cut(pcm, false); done {
+			plan = plan.voiceWindowSplitFill(pcm)
+			if cut, done := plan.cutFloored(pcm, false); done {
 				audio, done := s.finish(pcm, span, cut)
 				return audio, done, nil
 			}
@@ -325,27 +330,36 @@ func (s *voiceStagedStream) nextWithMaxExtensions(seconds, maxExtensions int) ([
 			// batch engine: there is no word to split and no transcript to show,
 			// so cutting it at the bound would submit silence every window (the
 			// hallucination case voiceWindowPlan.cut's comment measures).
-			limit := maxExtensions
-			if limit == voiceWindowBatchMaxExtensions && (!plan.hasSpeech(pcm) || len(pcm) < plan.minBytes) {
+			// THE SPEECHLESS-WINDOW EXEMPTION IS ABOUT A ZERO BUDGET: it exists
+			// because a budget of 0 would otherwise submit every silent window to
+			// the engine at its bound (the hallucination case
+			// voiceWindowPlan.cut's comment measures). With a non-zero batch
+			// budget (voice_batch_max_extensions > 0) the ordinary path below
+			// already extends only within the budget, so the exemption applies to
+			// maxExtensions == voiceWindowBatchMaxExtensions only.
+			if maxExtensions == voiceWindowBatchMaxExtensions &&
+				(!plan.hasSpeech(pcm) || len(pcm) < plan.minBytes) {
 				// a speechless (or too-short) window keeps the long budget: no
 				// word exists to split and no transcript to show.
-				limit = voiceWindowMaxExtensions
+				span.Extended++
+				bound = time.After(time.Duration(seconds) * time.Second)
+				continue
 			}
-			if limit == voiceWindowBatchMaxExtensions {
-				// BATCH ENGINE: cut at the bound now (no extension) and hand
-				// the window to the engine — the cut is inside speech and the
-				// span reports it as a split (Extended stays 0: no extension
-				// was taken).
-				cut, _ := plan.cut(pcm, true)
+			if maxExtensions == voiceWindowBatchMaxExtensions {
+				// BATCH ENGINE AT ITS DEFAULT BUDGET (0): cut at the bound now
+				// (no extension) and hand the window to the engine — the cut is
+				// inside speech and the span reports it as a split (Extended
+				// stays 0: no extension was taken).
+				cut, _ := plan.cutFloored(pcm, true)
 				audio, done := s.finish(pcm, span, cut)
 				return audio, done, nil
 			}
 			span.Extended++
-			if span.Extended <= limit {
+			if span.Extended <= maxExtensions {
 				bound = time.After(time.Duration(seconds) * time.Second)
 				continue
 			}
-			cut, _ := plan.cut(pcm, true)
+			cut, _ := plan.cutFloored(pcm, true)
 			audio, done := s.finish(pcm, span, cut)
 			return audio, done, nil
 		case <-openDeadline:

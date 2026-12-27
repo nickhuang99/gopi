@@ -614,7 +614,14 @@ func (a *Agent) cloneDeliveryConfig(taskID, workspace, branch string) (devworksp
 		// `git pull --rebase origin task/<id>` fails outright with
 		// `fatal: couldn't find remote ref task/<id>` (measured, git 2.43.0).
 		BaseBranch: devworkspace.DefaultBranch,
-		Log:        logWriterFunc(a.logAutoTaskf),
+		// THE SUBMITTER'S DECLARED WORKING BRANCH (`deliverable.target_branch`):
+		// empty for every row that declared none — the delivery then keeps the
+		// pre-existing shape byte for byte. Non-empty: the delivery pushes that
+		// branch (it is the branch the ground stands on and the destination the
+		// push addresses), so this leg and the spawn leg agree on one name
+		// (Rules 13/14).
+		TargetBranch: tools.TaskTargetBranchFor(taskID),
+		Log:          logWriterFunc(a.logAutoTaskf),
 	}
 	// THE ADDRESS IS NAMED ONLY WHEN THE WORKSPACE ALREADY STANDS ON IT — the
 	// same measurement `internal/tools/task_delivery_retry.go` makes, so a

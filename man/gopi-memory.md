@@ -77,6 +77,13 @@ date, or states a FUTURE one — a future date is dropped rather than rendered.
 Rows written before the `distilled_at` column existed fall back to the older
 `when_at` value for `stored=`.
 
+`sync --source TAG` narrows the outbound export to local rows carrying that ONE
+source tag (e.g. `brew`) instead of every local non-node row; the tag must be
+non-empty and comma-free (a comma list is refused rather than matching nothing).
+The same knob is settable as `GOPI_MEMORY_SYNC_SOURCE` or settings.json
+`memory_sync_source`, with the flag winning; `--dry-run` sizes the SAME filtered
+patch the real run would ship.
+
 `converge-keywords` prints the tail-block histogram before and after it writes,
 so a ledger that needs no work reports `{0,1}` on both lines — measure first,
 and read `{0,1}` as "nothing to collapse".

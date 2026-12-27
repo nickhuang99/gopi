@@ -394,7 +394,7 @@ immutable, and a briefing revision is itself an audit record.
 
   gopi task submit "<summary>" [--payload TEXT|@FILE] [--tags a,b] [--parent-task-id ID]
                    [--source agent|human|worker|merger|server] [--task-id X]
-                   [--session-id ID] [--db PATH]
+                   [--session-id ID] [--db PATH] [--branch NAME]
                    [--repo REPO_PATH] [--model NAME] [--priority N]
                    [--fixture] [--kind artifacts]
                    [--attachment ABS_PATH ...]
@@ -406,7 +406,9 @@ immutable, and a briefing revision is itself an audit record.
       and an unreadable reference is REFUSED by name ('@@text' stores a
       literal '@'). The task_submit TOOL reads the same reference through the
       same engine, so the two faces cannot disagree.
-      tags=["bug"] is the bug-flow entry. --source names the row's
+      tags=["bug"] is the bug-flow entry. --branch NAME declares the working
+      branch this row develops on (stored as deliverable.target_branch; man
+      gopi-task). --source names the row's
       ROLE, derived from this process's own evidence when omitted (an explicit
       --source human the GOPI_HUMAN_TERMINAL gate denies is refused, never
       stored as something else). --repo must be a git work tree, verified
@@ -611,6 +613,10 @@ type tasksOptions struct {
 	// under the directory `--artifacts-dir` names). Empty is the ordinary git
 	// shape and is what every pre-existing script types by omission.
 	kind string
+	// targetBranch is `task submit --branch NAME`: the working branch the row
+	// develops on (deliverable.target_branch). Empty = the integration branch,
+	// the pre-existing behaviour byte for byte.
+	targetBranch string
 	// artifactsDir / (its sibling artifactsDirSet) is `task update
 	// --artifacts-dir DIR`: WHERE a declared-artifact row's files are. It is the
 	// LOCATION half of the one artifact shape, never a third shape, and the
@@ -1696,6 +1702,15 @@ func parseTasksArgs(verb string, args []string) (*tasksOptions, error) {
 			opts.parentTaskID = strings.TrimSpace(opts.parentTaskIDs[0])
 		}
 		opts.source = fs.get("source")
+		opts.targetBranch = strings.TrimSpace(fs.get(taskBranchFlagName))
+		if fs.has(taskBranchFlagName) && opts.targetBranch == "" {
+			return nil, fmt.Errorf("task submit: --%s needs a branch NAME — an empty value is a dropped argument; omit the flag for the integration-branch default", taskBranchFlagName)
+		}
+		if opts.targetBranch != "" {
+			if err := tools.ValidateTaskBranchName(opts.targetBranch); err != nil {
+				return nil, err
+			}
+		}
 		opts.taskID = fs.get("task-id")
 		opts.sessionID = fs.get("session-id")
 		// --model: which model the submitter intends to execute the task.
@@ -2062,7 +2077,7 @@ func taskFlagMember(verb, flag string) bool {
 		}
 	case taskverbs.Submit:
 		switch flag {
-		case "db", "payload", taskTagsFlagName, taskParentTaskIDFlagName, "source", taskIDFlagName, "session-id", "repo", "model", "priority", "attachment", taskFixtureFlagName, taskKindFlagName:
+		case "db", "payload", taskTagsFlagName, taskParentTaskIDFlagName, "source", taskIDFlagName, "session-id", "repo", "model", "priority", "attachment", taskFixtureFlagName, taskKindFlagName, taskBranchFlagName:
 			return true
 		}
 	case taskverbs.Run:
@@ -2281,7 +2296,7 @@ func peerFlagError(flag, alias string) error {
 // (payload), which is exactly the confusion the old single-source briefing
 // caused (a rich summary was silently dropped when a payload existed).
 const (
-	taskBriefingHeaderSummary     = "[Task summary]"
+	taskBriefingHeaderSummary     = sessionevent.HarnessTaskSummaryHeader
 	taskBriefingHeaderPayload     = "[Briefing payload]"
 	taskBriefingHeaderAttachments = "[Attachments]"
 	taskBriefingAttachPrefix      = "[attachment"
@@ -3730,6 +3745,23 @@ func runTaskRunOnce(opts *tasksOptions) error {
 	// unrelated and left untouched.
 	cmd.Env = append(childEnv, tools.TaskWorkdirEnv+"="+execWorkdir)
 	cmd.Env = append(cmd.Env, tools.TaskWrapperEnv+"="+target)
+	// THE RUN-SCOPE LOCK GOES WITH THE CHILD (row 01a2990f): the flock this
+	// wrapper holds is what excludes a second process from the same run
+	// directory, and the kernel drops it the instant this process's descriptor
+	// closes — so the executor must hold a copy of it for as long as IT runs.
+	// Without this, a wrapper that exits (or is killed) freed the lock while the
+	// executor was still writing the same session.jsonl, and `gopi worker
+	// --resume` started a second agent loop into the same run directory
+	// (measured: pid 670851 wrapper dead, executor pid 672441 alive, resume pid
+	// 674193/674215 ran a second loop on the same jsonl).
+	//
+	// The pair is added ONLY when this process holds the lock; the child's main()
+	// adopts it (runlock.AdoptPassed) and keeps it for its lifetime. Close-on-exec
+	// is restored right after the spawn (taskRunLockChildEnvStarted) so the
+	// hand-off is for THIS exec alone.
+	if pair, ok := taskRunLockChildEnv(); ok {
+		cmd.Env = append(cmd.Env, pair)
+	}
 	// THE RESUME WITNESS, DECLARED BY THE DOOR (epic: land the resume witness on
 	// the RE-DISPATCH door). This wrapper is the ONE process that can answer
 	// "does this row already have a run?" without measuring anything — and the
@@ -3920,8 +3952,10 @@ func runTaskRunOnce(opts *tasksOptions) error {
 	// The reap scope's exclusion set (`accountRunChild`) is gone with the reap —
 	// this is the writer, and signalRunChild is the reader.
 	if err := taskRunSpawnChild(cmd, execRunFacts, target, opts.as, started); err != nil {
+		taskRunLockChildEnvStarted()
 		return taskRunSpawnFailure(target, err, opts.reportTo, opts.repo)
 	}
+	taskRunLockChildEnvStarted()
 	// CHILD REGISTRY (signal-handling epic, sandbox rig /tmp/self-release-*):
 	// a stop signal that arrives while the run's child is still executing has
 	// to reach the CHILD, not just this wrapper — otherwise the wrapper's
@@ -6701,10 +6735,11 @@ func runTaskSubmit(opts *tasksOptions) {
 		Source:          source,
 		SessionID:       opts.sessionID,
 		TaskID:          opts.taskID,
-		Model:           opts.model,    // empty = left empty; writeback backfills
-		Repo:            opts.repo,     // M4.8: verified + stamped as deliverable.repo
-		DeliverableKind: opts.kind,     // "" = the git shape; "artifacts" = measured on the disk
-		Priority:        opts.priority, // M4.11: 0 = derive from tags (rule ④ override)
+		Model:           opts.model,        // empty = left empty; writeback backfills
+		Repo:            opts.repo,         // M4.8: verified + stamped as deliverable.repo
+		DeliverableKind: opts.kind,         // "" = the git shape; "artifacts" = measured on the disk
+		TargetBranch:    opts.targetBranch, // "" = integration branch (unchanged); else deliverable.target_branch
+		Priority:        opts.priority,     // M4.11: 0 = derive from tags (rule ④ override)
 		Attachments:     opts.attachments,
 		// RefuseUngroundableID — the ARM (epic 01a12b86, the migration that made
 		// this armable). It was left false in 01a12b5c because the budget run

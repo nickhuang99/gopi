@@ -2144,7 +2144,7 @@ func taskBackfillDeliverableWorktreeAt(taskID, worktree, branch string, groundRe
 	if worktree == "" {
 		worktree = worktreeExisting
 	}
-	merged := taskDeliverableRebuild(taskDeliverable{Repo: repo, Branch: branch, Worktree: worktree, Grounds: parsed.Grounds, Attachments: parsed.Attachments})
+	merged := taskDeliverableRebuild(taskDeliverable{Repo: repo, Branch: branch, Worktree: worktree, Grounds: parsed.Grounds, Attachments: parsed.Attachments, TargetBranch: parsed.TargetBranch})
 	if merged == raw {
 		return false, nil // already stamped — no write
 	}

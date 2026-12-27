@@ -3,6 +3,7 @@ package tools
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/nickhuang99/gopi/internal/procstat"
 	"github.com/nickhuang99/gopi/internal/sessionevent"
@@ -37,6 +38,26 @@ import (
 // row states its provenance in the slot where a chat row prints the number:
 // `turns none (no chats row)`.
 const sessionSourceRowFormat = "%s  [%s]  %s  %s  (pid %s, %s, %s, started %s, %s)\n"
+
+// sessionSourceLiveClauseFormat is the liveness suffix appended to a CHAT row
+// whose session directory's kernel flock is held — the same fact a run row
+// prints in its own pid/alive columns, given the chat line has no slot for it
+// (Rule 1/13: one spelling).
+const sessionSourceLiveClauseFormat = "  [live: pid %s, lock %s]"
+
+// sessionSourceLockWord renders a row's kernel-flock word (runlock's own
+// vocabulary: held / free / unmeasured), or the not-probed word when the row
+// had no directory to probe.
+func sessionSourceLockWord(s SessionSource) string {
+	if s.LockState == "" {
+		return sessionSourceLockNotProbed
+	}
+	return s.LockState
+}
+
+// sessionSourceLockNotProbed is the lock word for a row with no session
+// directory to probe — a word, never a blank (Rule 15).
+const sessionSourceLockNotProbed = "not-probed"
 
 // sessionSourceAliveNotRecorded is the liveness word for a row that never
 // stamped a process — every chat row, and a run written before the stamp
@@ -119,7 +140,12 @@ const (
 func SessionSourceRowLine(s SessionSource) string {
 	if s.Kind == SessionKindChat {
 		if d, ok := s.ChatDetail(); ok {
-			return chatListRowLine(d)
+			line := chatListRowLine(d)
+			if s.LockHeld || s.LockState != "" {
+				line = strings.TrimSuffix(line, "\n") +
+					fmt.Sprintf(sessionSourceLiveClauseFormat, SessionSourcePIDWord(s), sessionSourceLockWord(s)) + "\n"
+			}
+			return line
 		}
 	}
 	return fmt.Sprintf(sessionSourceRowFormat,

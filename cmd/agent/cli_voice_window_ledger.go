@@ -60,8 +60,10 @@ const (
 	// is a cut — reported as a split (voiceWindowReport.split), never hidden.
 	voiceWindowMaxExtensions = 8
 
-	// voiceWindowBatchMaxExtensions is the extension budget of a BATCH engine
-	// (no interim text: deepseek, recording, local). It is ZERO: the window is
+	// voiceWindowBatchMaxExtensions is the DEFAULT extension budget of a BATCH
+	// engine (no interim text: deepseek, recording, local) — the built-in default
+	// of the voice_batch_max_extensions knob (config.VoiceBatchMaxExtensions;
+	// referenced, not mirrored: Rule 13/14). It is ZERO by default: the window is
 	// cut at its bound and handed to the engine, so continuous speech produces a
 	// transcript every window instead of sitting untranscribed until the operator
 	// pauses or presses Esc (measured: `/voice` + deepseek, continuous speech,
@@ -69,7 +71,7 @@ const (
 	// The cut is inside speech and REPORTED as a split — the same honest report
 	// the spent-budget cut always produced — and the audio after it is carried
 	// into the next window, so nothing is lost.
-	voiceWindowBatchMaxExtensions = 0
+	voiceWindowBatchMaxExtensions = config.VoiceBatchMaxExtensionsDefault
 
 	// voiceWindowMinPauseSpeechMS is how much SPEECH a window must carry before a
 	// pause may close it.
@@ -100,18 +102,20 @@ const (
 
 // voiceWindowMaxExtensionsForEngine is the extension budget ONE window of this
 // engine may spend past its bound. A BATCH engine (an engine that produces no
-// interim text — deepseek, recording, local) gets
-// voiceWindowBatchMaxExtensions (0): it transcribes a FINISHED recording, so a
-// window that keeps extending is audio the operator already spoke and the console
-// shows nothing about until a pause or Esc. The streaming channels keep the
-// longer budget because their own live arm produces interim text while speaking.
-// The value is derived from the engine name in one place (Rule 14), so the
-// recorder and any future window loop cannot answer it differently.
+// interim text — deepseek, recording, local) gets the voice_batch_max_extensions
+// knob (config.VoiceBatchMaxExtensions, default 0 — cut at the bound): it
+// transcribes a FINISHED recording, so a window that keeps extending is audio the
+// operator already spoke and the console shows nothing about until a pause or
+// Esc. The streaming channels keep the longer budget because their own live arm
+// produces interim text while speaking. The value is derived from the engine name
+// in one place (Rule 14), so the recorder and any future window loop cannot
+// answer it differently. Rule 2: the batch number comes from the knob's ONE
+// resolver, never from a constant at the call site.
 func voiceWindowMaxExtensionsForEngine(engine string) int {
 	if voiceWindowSplitWarnable(engine) {
 		return voiceWindowMaxExtensions
 	}
-	return voiceWindowBatchMaxExtensions
+	return config.VoiceBatchMaxExtensions().Extensions
 }
 
 // voiceWindowSplitWarnable reports whether a Split boundary of this engine is a
@@ -125,6 +129,19 @@ func voiceWindowMaxExtensionsForEngine(engine string) int {
 // from ONE table here (Rule 14), so the recorder's extension budget and the
 // mode's warning cannot disagree about which engines are which.
 func voiceWindowSplitWarnable(engine string) bool {
+	return voiceLargeBudgetEngine(engine)
+}
+
+// voiceLargeBudgetEngine reports whether an engine has the LONG, fixed extension
+// budget (voiceWindowMaxExtensions) rather than the batch knob's. It is ONE
+// predicate for two questions that used to be written twice: "which engines get
+// the long budget" (voiceWindowMaxExtensionsForEngine) and "which engines warn on
+// a split" (voiceWindowSplitWarnable — the split is an anomaly only where the
+// budget was the long one). Rule 14: with the batch budget a KNOB, the two
+// answers can no longer be derived from a constant comparison, and a split on a
+// batch engine with a non-zero budget stays quiet for the same reason it always
+// did: that boundary is the design, not an anomaly.
+func voiceLargeBudgetEngine(engine string) bool {
 	switch engine {
 	case config.AudioEngineStreaming, config.AudioEngineSauc:
 		return true
@@ -253,8 +270,28 @@ type voiceWindowPlan struct {
 	boundBytes int
 	// runBytes is the SHORTEST run that may close a window, in the stream's unit.
 	runBytes int
-	// floor is the shared statement of what counts as silence.
+	// floor is the FIXED statement of what counts as silence — the base the
+	// adaptive floor never falls below once the room has been measured (see
+	// voiceWindowSplitFill), and the value the capture path and the rig use
+	// (voiceCaptureSilenceFloor, unchanged).
 	floor voiceCaptureSilenceFloor
+	// noiseFloor is the block noise of the audio measured so far, in PCM16 RMS
+	// counts (voiceWindowPCMEnergy over voiceFloorAdaptiveBlockMS blocks — the
+	// same meter the silence-exit counter reads), and noiseBlocks how many blocks
+	// were folded into it. Together they feed voiceAdaptiveSilenceFloor
+	// (chat_voice_silence.go) — the SAME function the silence-exit accumulator
+	// uses — so "is this sample silence?" is one formula in this codebase
+	// (Rule 14). The fold itself is voiceWindowSplitFill's.
+	noiseFloor  float64
+	noiseBlocks int
+	// peakBlock is the LOUDEST block seen so far, kept only for the
+	// all-speech guard in floorAmplitude: a window whose quietest block is
+	// already within a factor of 3 of its loudest block carries no room noise to
+	// measure (it is all speech — measured on the operator's sample2.wav, whose
+	// quietest 128 ms block is 4499 counts against a 30114-count peak), and the
+	// adaptive floor would classify the whole window as silence; there the fixed
+	// base decides instead.
+	peakBlock float64
 }
 
 // newVoiceWindowPlan derives the plan for a window bound.
@@ -269,8 +306,105 @@ func newVoiceWindowPlan(seconds int) voiceWindowPlan {
 	}
 }
 
-// floorAmplitude is the amplitude below which the shared rule calls a run silent.
-func (p voiceWindowPlan) floorAmplitude() float64 { return p.floor.amplitude }
+// floorAmplitude is the amplitude below which the shared rule calls a run silent:
+// the ADAPTIVE floor — the measured noise of the audio in hand ×3, never below
+// voiceSilenceThresholdFloorDBFS (-50 dBFS) — until the adaptive floor has
+// settled, after which the floor is the LOWER of that and the fixed
+// voiceCaptureSilenceFloorDBFS (-40 dBFS) base the capture path uses.
+//
+// THE DATA IS FOLDED BEFORE THE SCAN (voiceWindowSplitFill, in nextWithMaxExtensions
+// and hasSpeech): sampleIsSilent reads p.noiseFloor, and a plan whose fill was
+// never called answers with the fixed floor — the behaviour of every version
+// before the adaptive floor existed.
+func (p voiceWindowPlan) floorAmplitude() float64 {
+	if p.noiseBlocks < voiceSilenceCalibrationWindows || p.noiseFloor*voiceSilenceNoiseFloorFactor >= p.peakBlock {
+		return p.floor.amplitude
+	}
+	return voiceAdaptiveSilenceFloor(p.noiseFloor, true)
+}
+
+// cutFloored is cut() with the adaptive floor folded over the buffer first: the
+// entry point every PRODUCTION caller uses (the stream's window loop), so the
+// adaptive floor cannot be left un-folded by a caller that forgot. cut() itself is
+// the pure rule over the plan it is given (the unit cases drive the cut rule
+// directly and expect the fixed floor until they fill it themselves).
+func (p voiceWindowPlan) cutFloored(pcm []byte, exhausted bool) (voiceWindowCut, bool) {
+	return p.voiceWindowSplitFill(pcm).cut(pcm, exhausted)
+}
+
+// voiceWindowSplitFill folds the hand-in-held audio's block noise into the plan's
+// ADAPTIVE floor state and returns the updated plan.
+//
+// WHAT IS MEASURED: the RMS of every voiceFloorAdaptiveBlockMS block of `pcm`
+// (voiceWindowPCMEnergy — the same meter the silence-exit counter reads) and the
+// QUIETEST block of the audio seen so far: the room's own noise is its quietest
+// moment, and the fold ONLY EVER DECREASES (the running-minimum rule of
+// chatVoiceSilenceVAD.observe), so the floor can only get quieter — the direction
+// that cannot cut a speaker off.
+//
+// WHY THE STATE LIVES ON THE PLAN ACROSS WINDOW EXTENSIONS: a staged window grows
+// by one bound at a time while it looks for a pause, and the floor must be a
+// property of the ROOM, not of whichever stretch of speech the current bound
+// happens to hold (the first measurement is taken at the bound — a window of
+// pure speech, whose quietest block is still the quietest speech, would put the
+// floor at 3× speech and call the speech silence: measured while building this,
+// a full-window minimum of the noise block was wrong for that exact content). A
+// folded minimum over the prefix is monotone non-increasing as the window grows,
+// which is the conservative direction the silence-exit accumulator takes.
+//
+// COLD START: until voiceSilenceCalibrationWindows blocks (256 ms) are in hand
+// there is no noise measurement, and floorAmplitude answers with the FIXED
+// voiceCaptureSilenceFloorDBFS floor (-40 dBFS) — the behaviour every earlier
+// version had, so the first windows of a session are never judged against an
+// unmeasured room.
+//
+// THE RESULT (voiceAdaptiveSilenceFloor, chat_voice_silence.go): once settled the
+// floor is max(-50 dBFS, noise×3) — the SAME formula the silence-exit threshold
+// uses. In a quiet room noise×3 is far below -50 dBFS and the absolute floor
+// decides — measured on the operator's clean fixtures (probe.wav, sample3.wav):
+// identical cuts. In a noisy room — the -30 dBFS / -15 dBFS simulation in
+// artifacts/vad-research/report.md §3.4, and sample2.wav's carrier noise — the
+// floor rises above the fixed -40 dBFS base and finds pauses the fixed floor
+// cannot (clean stitched stream 4 → 3 cuts inside speech; -30 dBFS noise 4 → 3;
+// -15 dBFS noise 5 → 2 — a 6 s window with a batch budget of 0).
+//
+// THE ALL-SPEECH GUARD: a window whose quietest block is within a factor of 3 of
+// its loudest (noise×3 >= peak) has no room noise to measure — it is speech all
+// the way (measured: sample2.wav's quietest block 4499 counts vs peak 30114). A
+// floor of 3×4499 = 13496 would call the speech's own quiet blocks silence; there
+// the FIXED base (-40 dBFS) decides, exactly as before the adaptive floor existed.
+func (p voiceWindowPlan) voiceWindowSplitFill(pcm []byte) voiceWindowPlan {
+	step := voiceBytesPerMilli(voiceFloorAdaptiveBlockMS)
+	if step <= 0 {
+		return p
+	}
+	scanned := p.noiseBlocks * step
+	if scanned > len(pcm) {
+		return p
+	}
+	q := p
+	for off := scanned; off+step <= len(pcm); off += step {
+		rms, ok := voiceWindowPCMEnergy(pcm[off : off+step])
+		if !ok {
+			continue
+		}
+		if q.noiseBlocks == 0 || rms < q.noiseFloor {
+			q.noiseFloor = rms
+		}
+		if rms > q.peakBlock {
+			q.peakBlock = rms
+		}
+		q.noiseBlocks++
+	}
+	return q
+}
+
+// voiceBytesPerMilli is how many bytes of the pinned capture geometry one
+// millisecond of audio is, times ms — the ONE arithmetic the adaptive-block
+// width is derived from (Rule 13).
+func voiceBytesPerMilli(ms int) int {
+	return voiceCaptureSampleRate * voiceCaptureBytesPerSample * ms / voiceMSPerSecond
+}
 
 // voiceWindowCut is the verdict one window's bytes produce: how much of the
 // buffer is this round's audio, how much belongs to the next window, and how the
@@ -420,6 +554,9 @@ func (p voiceWindowPlan) longestPause(pcm []byte, speechFloor, floor int) pauseR
 // never pauses (a batch engine cuts it at its bound) from a window of pure
 // silence (which keeps waiting for speech).
 func (p voiceWindowPlan) hasSpeech(pcm []byte) bool {
+	// THE ADAPTIVE FLOOR, folded up to the end of the buffer the question is about
+	// (voiceWindowSplitFill) — the caller's plan is not mutated by this question.
+	p = p.voiceWindowSplitFill(pcm)
 	for off := 0; off+voiceCaptureBytesPerSample <= len(pcm); off += voiceCaptureBytesPerSample {
 		if !p.sampleIsSilent(pcm, off) {
 			return true
@@ -467,7 +604,7 @@ func voiceWindowExtensionNote(extended int) string {
 	if extended == 0 {
 		return ""
 	}
-	return fmt.Sprintf(" after %d extension(s) past the %ds bound", extended, voiceChatWindowSeconds)
+	return fmt.Sprintf(" after %d extension(s) past the %ds bound", extended, voiceChatWindowBound())
 }
 
 // voiceWindowDuration renders a stream offset as a mm:ss.mmm stamp.

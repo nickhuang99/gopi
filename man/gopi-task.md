@@ -228,6 +228,26 @@ to do with the retired readouts.
 
 # FLAG CONTRACTS
 
+`gopi task submit --branch NAME` declares the row's WORKING BRANCH — a feature
+branch this row develops on. Omitted, the row works on the integration branch
+(`master`), and the row's behaviour is unchanged for every row that names none.
+When named, the name is validated as a git branch name BEFORE the row is
+written (an invalid name, an empty value, a leading dash or a `refs/`-prefixed
+spelling is refused by name), stored as `deliverable.target_branch`, and read by
+the clone channel in three places at once: the workspace is checked out on that
+branch (created from the integration base when it does not exist yet), a reused
+workspace keeps the branch's own commits, and the delivery publishes THAT branch
+instead of the integration branch. Merging it into the integration branch stays
+a separate reviewed step — `--branch` is not an auto-merge.
+
+`deliverable.target_branch` is deliberately a different fact from
+`deliverable.branch`: `branch` is the ADDRESS a run actually stood on (the
+ground's own branch, stamped when it is claimed and confirmed at completion,
+single-valued per ground — every parallel clone ground says `master` at once),
+while `target_branch` is the submitter's REQUEST and several rows may name one
+feature branch in sequence. `gopi task show` renders both, under their own
+labels.
+
 `gopi task submit --source` names the row's ROLE. Omitted, it is derived from
 this process's own evidence; an explicit `--source human` that the
 `GOPI_HUMAN_TERMINAL` gate denies is **refused**, never stored as something

@@ -92,6 +92,12 @@ type Config struct {
 	VisionModel   string `json:"vision_model,omitempty"`
 	VisionBaseURL string `json:"vision_base_url,omitempty"`
 
+	// DeepSeekToolsAPIKey is the DeepSeek OFFICIAL tools API's OWN credential
+	// (settings key "deepseek_tools_api_key"; env GOPI_DEEPSEEK_TOOLS_API_KEY;
+	// CLI --deepseek-tools-api-key). Read by config.DeepSeekToolsAPIKey (Rule
+	// 2); never shared with the LLM credential ladder.
+	DeepSeekToolsAPIKey string `json:"deepseek_tools_api_key,omitempty"`
+
 	// EndpointProtocol declares which protocol the model endpoint speaks:
 	// "auto" (default — derive the Anthropic path the historical way, then on
 	// a 404 probe the sibling candidate paths and, if the endpoint is an
@@ -158,6 +164,21 @@ type Config struct {
 	// value in the same unit it is compared in cannot be mis-scaled at the call
 	// site.
 	VoiceSilenceExitSeconds int `json:"voice_silence_exit_seconds,omitempty"`
+
+	// VoiceWindowSeconds is the LENGTH of one `/voice` recording window
+	// (settings key "voice_window_seconds"; env GOPI_VOICE_WINDOW_SECONDS; CLI
+	// --voice-window-seconds): the bound a round records for and the unit a
+	// window is extended by. Read by config.VoiceWindowSeconds (Rule 2), which
+	// reports an unusable value on stderr and lets the next channel decide
+	// (Rule 15). A pointer so "absent" and "declared 0" stay distinguishable.
+	VoiceWindowSeconds *int `json:"voice_window_seconds,omitempty"`
+
+	// VoiceBatchMaxExtensions is the EXTENSION BUDGET of a batch engine's
+	// `/voice` window (settings key "voice_batch_max_extensions"; env
+	// GOPI_VOICE_BATCH_MAX_EXTENSIONS; CLI --voice-batch-max-extensions). Read by
+	// config.VoiceBatchMaxExtensions (Rule 2). A pointer, so a declared 0 is
+	// distinct from an absent key.
+	VoiceBatchMaxExtensions *int `json:"voice_batch_max_extensions,omitempty"`
 
 	// ── the PRE-RENAME surface, still read (2026-10-09) ────────────────────
 	//
@@ -487,6 +508,38 @@ type Config struct {
 	// default, OFF, answers); non-nil = the file declared it, in BOTH directions.
 	LowMemory *bool `json:"low_memory,omitempty"`
 
+	// GoogleHumanSearch is the SWITCH of google web_search's CLASS-HUMAN leg
+	// (settings key "google_human_search"; env GOPI_GOOGLE_HUMAN_SEARCH; CLI
+	// --google-human-search): ON hands google_search.py's main() to
+	// plugins/websearch/scripts/google_human_search.py (headed Chrome on a
+	// private Xvfb display, xdotool typing + clicks, rendered text via the
+	// clipboard). Read by config.GoogleHumanSearch (Rule 2,
+	// internal/config/google_human_search.go). A POINTER like LowMemory: nil =
+	// the file did not mention the key (the built-in default, OFF, answers).
+	GoogleHumanSearch *bool `json:"google_human_search,omitempty"`
+
+	// GoogleHumanDisplay is the X11 display number the class-human Google leg
+	// starts its private Xvfb on (settings key "google_human_display"; env
+	// GOPI_GOOGLE_HUMAN_DISPLAY; CLI --google-human-display): 0 = auto-allocate
+	// the first free display. Read by config.GoogleHumanDisplay (Rule 2). A
+	// pointer so an absent key stays distinguishable from a declared 0.
+	GoogleHumanDisplay *int `json:"google_human_display,omitempty"`
+
+	// GoogleHumanWaitSec is the per-step wait in seconds of the class-human
+	// Google leg (settings key "google_human_wait_sec"; env
+	// GOPI_GOOGLE_HUMAN_WAIT_SEC; CLI --google-human-wait-sec). Read by
+	// config.GoogleHumanWaitSec (Rule 2). A pointer like GoogleHumanDisplay.
+	GoogleHumanWaitSec *int `json:"google_human_wait_sec,omitempty"`
+
+	// GoogleHumanAIOverview is the AI Overview channel of the class-human
+	// Google leg (settings key "google_human_ai_overview"; env
+	// GOPI_GOOGLE_HUMAN_AI_OVERVIEW; CLI --google-human-ai-overview): ON
+	// (default) requests the page WITHOUT udm=14 so the AI Overview block is
+	// served and parsed into the payload's separate ai_overview field; OFF
+	// restores the historical udm=14 pure-web page. Read by
+	// config.GoogleHumanAIOverview (Rule 2). A pointer like LowMemory.
+	GoogleHumanAIOverview *bool `json:"google_human_ai_overview,omitempty"`
+
 	// ChatTools is the `gopi chat` TOOLS-BY-DEFAULT switch (settings key
 	// "chat_tools"; env GOPI_CHAT_TOOLS): ON by default, and a declared false
 	// turns the chat's toolset off unless the command line says --tools. A
@@ -651,6 +704,15 @@ type Config struct {
 	// 0 means "the key is absent" — the resolver falls through to the default
 	// — because a stated 0 is REFUSED, so the two cannot be confused.
 	MemorySyncMaxRows int `json:"memory_sync_max_rows,omitempty"`
+
+	// MemorySyncSource is the SOURCE-TAG FILTER of a MANUAL memory-asset sync
+	// (settings key "memory_sync_source"): one source tag a local row must
+	// carry to be exported (e.g. "brew"), or "" for no filter (the wide gate).
+	// Resolved in exactly one place — config.ResolveMemorySyncSource (env
+	// GOPI_MEMORY_SYNC_SOURCE > here > ""), the CLI flag `--source` publishing
+	// into that env var. A blank or comma-carrying value on a channel that
+	// stated it is an error (Rule 15).
+	MemorySyncSource string `json:"memory_sync_source,omitempty"`
 
 	// --- task staleness (stale-REPORT grace) ---
 	// TaskStallSec is the heartbeat-stall grace: an in_progress row whose

@@ -13,6 +13,7 @@ import (
 	"github.com/nickhuang99/gopi/internal/cliverbs"
 	"github.com/nickhuang99/gopi/internal/config"
 	"github.com/nickhuang99/gopi/internal/deepseek"
+	"github.com/nickhuang99/gopi/internal/runlock"
 	"github.com/nickhuang99/gopi/internal/sessionlayout"
 	"github.com/nickhuang99/gopi/internal/signalrec"
 	"github.com/nickhuang99/gopi/internal/tools"
@@ -543,6 +544,23 @@ func main() {
 	if os.Getenv(tools.TaskWrapperEnv) != "" {
 		signal.Ignore(syscall.SIGPIPE)
 	}
+
+	// THE RUN-SCOPE LOCK THIS PROCESS INHERITED (row 01a2990f): a wrapper that
+	// claimed this row handed its run-directory flock down through the
+	// environment (runlock.PassFDEnv). The kernel holds an flock for as long as
+	// ANY copy of its open file description is open — so adopting the descriptor
+	// here is what keeps the run directory locked after the wrapper exits or is
+	// killed, for exactly as long as THIS executor lives. Without it the lock
+	// died with the wrapper while the executor was still writing the same
+	// session.jsonl, and `gopi worker --resume` started a second agent loop into
+	// the same run directory (measured: task 01a298fa).
+	//
+	// Nothing else is adopted or checked: the parent already took the lock, and
+	// the flock rides the open file description this process's copy shares.
+	// Placed BEFORE the subcommand chain so EVERY face that re-execs through
+	// this binary (a run child, a worker daemon's child, a chat) adopts what it
+	// was handed.
+	runlock.AdoptPassed()
 
 	// Process-global config flag bootstrap (subcommand-side twin of the
 	// --settings/--home config block below): apply a leading `--settings

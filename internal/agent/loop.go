@@ -1771,6 +1771,7 @@ func claudeToolDefs() []deepseek.ClaudeToolDef {
 				"Each subtask needs a self-contained payload briefing. " +
 				"3) work that only makes sense asynchronously/for others. " +
 				"Repo closure: work targeting ANOTHER repo (a foreign project) must carry that repo — the repo parameter stamps deliverable.repo and a runner picking the task up without one only gets a cross-project warning at claim time (verify-before-execute is on you). " +
+				"Branch: pass branch=<name> to develop the task on a feature branch (its ground is checked out there and the delivery publishes it); omit it for master — the default, unchanged behaviour. " +
 				"Every bug-tagged submit prints a running [bug-flow] tally (bug tasks total / verified / reopened) — the adoption loop's measurable heartbeat. " +
 				"ROUTE FIRST: trivially-doable work should just be done — task_submit is the 'separate work item' exit (bug report / well-scoped subtask), never a way to dodge work you can do. " +
 				"Anti-self-reference: this session never executes its own submissions (claims exclude the submitting session) — expect the task_id in the result and reference it via bash `gopi task show <task_id>`.",
@@ -1797,6 +1798,10 @@ func claudeToolDefs() []deepseek.ClaudeToolDef {
 					"repo": map[string]interface{}{
 						"type":        "string",
 						"description": "Optional git repo path/URL the work happens in. DEFAULT: your current working directory — the normal case, do NOT invent a repo path. The path is verified (git rev-parse) BEFORE the task row is written: a non-git directory aborts the whole submit with an error. Verified repo lands in the task's deliverable block (deliverable.repo) so verify/merge run with zero memory.",
+					},
+					"branch": map[string]interface{}{
+						"type":        "string",
+						"description": "Optional working branch the task develops on (a feature branch). Omit (the default) = the integration branch (master) — the pre-existing behaviour. When named, the task's clone ground is checked out on that branch (created from the integration base when absent), and its delivery publishes that branch instead of master; merging it into master stays a separate reviewed step. Stored as deliverable.target_branch (distinct from deliverable.branch, the address the run actually stood on).",
 					},
 					"priority": map[string]interface{}{
 						"type":        "integer",
@@ -7774,6 +7779,15 @@ func (a *Agent) executeToolDefaultCtx(ctx context.Context, tc deepseek.ToolCall)
 		// also defaults an empty repo to cwd but leniently for internal
 		// auto paths (epic task-submit-repo-default, t-1788441090).
 		repo, _ := args["repo"].(string)
+		// branch is the SUBMITTER'S DECLARED WORKING BRANCH (a feature branch).
+		// Empty is the pre-existing shape: the integration branch, unchanged.
+		branch, _ := args["branch"].(string)
+		branch = strings.TrimSpace(branch)
+		if branch != "" {
+			if verr := tools.ValidateTaskBranchName(branch); verr != nil {
+				return fmt.Sprintf("task_submit error: %v", verr)
+			}
+		}
 		// repoNote carries the dead-workspace repair's own line, if it ran: the
 		// model is told WHICH repository the row ended up naming and why.
 		var repoNote string
@@ -7860,6 +7874,7 @@ func (a *Agent) executeToolDefaultCtx(ctx context.Context, tc deepseek.ToolCall)
 			SessionID:    a.sessionIDForTasks(),
 			Model:        a.Model,
 			Repo:         repo,
+			TargetBranch: branch,
 			Priority:     priority,
 			Attachments:  attachments,
 		})

@@ -238,6 +238,10 @@ type deliveryRetryRow struct {
 	Repo     string
 	Branch   string
 	Worktree string
+	// TargetBranch is the submitter's declared working branch
+	// (`deliverable.target_branch`), read through the same finishCleanupParseDeliverable
+	// parser the row's other three fields use (Rule 14). Empty = none declared.
+	TargetBranch string
 }
 
 // deliveryRetryRow reads the row's deliverable out of the ledger. A missing
@@ -254,11 +258,12 @@ func deliveryRetryReadRow(ctx context.Context, db *sql.DB, taskID string) (deliv
 	}
 	d := finishCleanupParseDeliverable(blob)
 	return deliveryRetryRow{
-		TaskID:   taskID,
-		Status:   status,
-		Repo:     strings.TrimSpace(d.Repo),
-		Branch:   strings.TrimSpace(d.Branch),
-		Worktree: strings.TrimSpace(d.Worktree),
+		TaskID:       taskID,
+		Status:       status,
+		Repo:         strings.TrimSpace(d.Repo),
+		Branch:       strings.TrimSpace(d.Branch),
+		Worktree:     strings.TrimSpace(d.Worktree),
+		TargetBranch: strings.TrimSpace(d.TargetBranch),
 	}, nil
 }
 
@@ -957,6 +962,11 @@ func deliveryRetryCloneConfig(ctx context.Context, ground string, row deliveryRe
 		// this row's commits (defect 01a17dee; the same gate the run-time leg
 		// uses, one implementation).
 		Worktree: row.Worktree,
+		// THE SUBMITTER'S DECLARED WORKING BRANCH: empty for every row that
+		// declared none (the repair leg then behaves exactly as before); a
+		// non-empty value makes the repair push that branch, matching the
+		// run-time legs.
+		TargetBranch: row.TargetBranch,
 		// THE SECOND FACT THE EMPTY GATE NEEDS (row 01a182df): the tip this row's
 		// own delivery already recorded pushing. A repair leg runs in the very
 		// ground whose `origin/<base>` the earlier push moved onto that tip, so

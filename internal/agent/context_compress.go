@@ -10,9 +10,14 @@ package agent
 //     compression runs: the OLDEST RUN of messages is deleted from the head,
 //     down to DefaultCompactTargetRatio of the window, and the [IMPORTANT] notes
 //     this run recorded are put back at the head as one carrier message. The
-//     newest DefaultCompactKeepRecent SUBSTANTIVE messages are never touched —
-//     harness injection and content-less turns do not spend a slot of that
-//     floor, and a token ceiling (compactKeepRecentTokensCap) bounds it.
+//     newest DefaultCompactKeepRecent TURNS are never touched — a turn is the
+//     run of messages opened by one external input (the person's line, a
+//     `gopi notify` delivery, a briefing, a batch opener, a self-typed turn) and
+//     it carries its assistant tool_calls and tool_results with it; harness
+//     machinery written INSIDE a turn (a tick, a checkpoint, a [SELF-RECORD]
+//     carrier, a job notice) opens no turn and spends no slot of the floor. A
+//     token ceiling (compactKeepRecentTokensCap) bounds it, and the newest turn
+//     is never cut whatever the ceiling says.
 //
 // There is no LLM in this path. No tool result is folded. No memory block is
 // summarized. The notes are never compressed: they are re-rendered verbatim from
@@ -36,6 +41,7 @@ import (
 	"strings"
 
 	"github.com/nickhuang99/gopi/internal/deepseek"
+	"github.com/nickhuang99/gopi/internal/sessionevent"
 )
 
 // DefaultCompactTargetRatio is the waterline ONE compression aims at: the
@@ -231,10 +237,10 @@ const ContextWindowEnv = "GOPI_CONTEXT_WINDOW"
 // measurement is the defect this file was repaired for: the two lines an operator
 // reads at one instant must never disagree about the same request.
 //
-// THE TAIL IS DESCRIBED THE WAY IT IS MEASURED — "substantive messages" and the
+// THE TAIL IS DESCRIBED THE WAY IT IS MEASURED — "protected turns" and the
 // token ceiling — because a notice that said "outside the newest 8" would quote
 // the OLD unit at the operator and describe a floor this build no longer has.
-const uncompressedNoticeFormat = "⚠️ context compression could not shorten this conversation: the ESTIMATE is %d of the %d-token window (limit %d) — an estimate, because the window trigger carries no send-time reading — and only %d message(s) are outside the protected tail (%d substantive messages, at most %d tokens), so there is nothing this pass may delete without breaking the round in flight. This request still fits the send ceiling, but the conversation will keep growing until this session ends: finish what you need here and START A NEW SESSION for the next task; this session's own record is on disk, so nothing already written is lost."
+const uncompressedNoticeFormat = "⚠️ context compression could not shorten this conversation: the ESTIMATE is %d of the %d-token window (limit %d) — an estimate, because the window trigger carries no send-time reading — and only %d message(s) are outside the protected tail (%d protected turns, at most %d tokens), so there is nothing this pass may delete without breaking the round in flight. This request still fits the send ceiling, but the conversation will keep growing until this session ends: finish what you need here and START A NEW SESSION for the next task; this session's own record is on disk, so nothing already written is lost."
 
 // unrecoverableNoticeFormat is the OTHER state, and it is a different statement
 // rather than the same one with a number swapped: the send-time gate counted the
@@ -308,12 +314,25 @@ const compactionNoticeFormat = "⚠️ context compression: removed the %d oldes
 // below targetTokens, and returns how many messages went and how many of them
 // were compaction memory blocks left by an older gopi version.
 //
-// THE UNIT OF DELETION IS A RUN, not a message: an assistant message and the
-// tool results that immediately follow it leave together, so the surviving head
-// can never be a tool result whose tool_use was removed — the endpoint rejects
-// that (HTTP 400 "tool_use ids were found without tool_result blocks
-// immediately after"). verifyToolUsePairs is the proof of the same invariant at
-// the send boundary; this function is what keeps the invariant true here.
+// A DELIVERY IS NOW PROTECTED BY THE FLOOR ITSELF. The recent tail counts TURNS
+// and a `gopi notify` delivery IS a turn opening (sessionevent.OpensTurnFromText),
+// so the newest keepRecent turns carry every delivery that opened one of them,
+// together with the assistant/tool_result rounds it produced. The old "carry the
+// newest inbox notice forward" half is GONE: the floor is what keeps an
+// unanswered operator input now, and an outside notice is what the ledger exists
+// to shed (an outside notice older than the window is an answered old turn, not
+// a live instruction). What was measured (session 55d2a500, 2026-12-25) is
+// closed by the unit change itself, not by a special case.
+//
+// THE UNIT OF DELETION IS A TURN (or a single run): messages leave from the head
+// as whole turns — from one turn opening to the next — and a head that is not an
+// opening (an assistant message plus its tool results) leaves as that run. The
+// surviving head is therefore ALWAYS a turn boundary (or a message run whose
+// tool pair is intact), never a tool result whose tool_use was removed — the
+// endpoint rejects that (HTTP 400 "tool_use ids were found without tool_result
+// blocks immediately after"). verifyToolUsePairs is the proof of the same
+// invariant at the send boundary; this function is what keeps the invariant
+// true here.
 //
 // THE HISTORY IS NEVER EMPTIED. A compression trades old context for budget; it
 // must never trade away the request itself. Two guards, both load-bearing and
@@ -323,17 +342,36 @@ const compactionNoticeFormat = "⚠️ context compression: removed the %d oldes
 // malformed one — an empty slice serializes as `"messages":null` and the
 // endpoint answers HTTP 422.
 //
-// THE TAIL IS MEASURED IN SUBSTANTIVE MESSAGES, AND BOUNDED IN TOKENS (fixed
-// 2026-11-21). The COUNT decides how many messages the tail protects
-// (recentTailStart), and the loop below may not leave fewer than that many — so
-// the boundary is computed ONCE, before the loop: a predicate evaluated per
-// iteration would make the loop quadratic on exactly the context that is already
-// full, and it would also let the floor drift as the array shrinks.
+// THE TAIL IS MEASURED IN TURNS, AND BOUNDED IN TOKENS. keepRecent turns are
+// protected whole (recentTailStart), the newest turn is never cut, and the token
+// ceiling only retreats by whole turns from the oldest end. The boundary is
+// computed ONCE, before the loop: a predicate evaluated per iteration would make
+// the loop quadratic on exactly the context that is already full, and it would
+// also let the floor drift as the array shrinks.
 //
 // THE MEASUREMENT IS INVALIDATED when anything is removed: PromptTokens was
 // taken over the OLD, larger range, so keeping it would score the survivors
 // against a count that included the deleted messages, and the next round would
 // re-trigger on the stale count.
+// turnDropRun is how many messages of the HEAD leave together in one drop step:
+// the whole head turn when the head OPENS one (from its opening to the next turn
+// opening), else one assistant/tool-result run (1 + its paired tool results), so
+// a tool_use never loses its results and a turn is never left headless.
+func turnDropRun(msgs []deepseek.Message) int {
+	if len(msgs) == 0 {
+		return 0
+	}
+	if turnOpeningMessage(msgs[0]) {
+		for j := 1; j < len(msgs); j++ {
+			if turnOpeningMessage(msgs[j]) {
+				return j
+			}
+		}
+		return len(msgs)
+	}
+	return 1 + pairedToolResultRun(msgs, 0)
+}
+
 func (c *Context) dropOldestTo(targetTokens, keepRecent int) (removed, blocks int) {
 	if c == nil || targetTokens <= 0 {
 		return 0, 0
@@ -358,9 +396,11 @@ func (c *Context) dropOldestTo(targetTokens, keepRecent int) (removed, blocks in
 	// n hashes and n map lookups per drop, on a context that is large BY
 	// DEFINITION, since this is the path that runs when the window is full. With
 	// the per-message BPE costs cached, the exact new total is one subtraction.
+	// est still counts the carried message (it is coming back at the head), so
+	// the waterline arithmetic sees the same total the next request will.
 	est := c.EstimatedTokens()
 	for protected > 0 && len(c.Messages) > protected && est > targetTokens {
-		drop := 1 + pairedToolResultRun(c.Messages, 0)
+		drop := turnDropRun(c.Messages)
 		if drop > len(c.Messages)-protected {
 			break // never empty the history, never cut into the recent tail
 		}
@@ -382,53 +422,72 @@ func (c *Context) dropOldestTo(targetTokens, keepRecent int) (removed, blocks in
 	return removed, blocks
 }
 
-// substantiveMessage is THE predicate the recent-tail boundary is counted on: a
-// message a reader would recognise as content the model can work from.
+// turnOpeningMessage reports whether a message OPENS A TURN in the CONVERSATION
+// — the unit the recent-tail floor is counted on (DefaultCompactKeepRecent
+// turns, not messages).
 //
-// TWO CLASSES ARE NOT SUBSTANTIVE, and each is here because it was MEASURED
-// spending a slot of the eight-message floor without buying anything (task
-// 01a1fae1-411a: the eight newest messages of one real session held 19
-// characters of real content beside 460 characters of harness injection):
+// THE JUDGEMENT IS NOT MADE HERE (Rule 14): it is sessionevent.OpensTurnFromText,
+// the text-only face of the ONE turn-opening predicate. internal/agent adds only
+// the two facts a deepseek.Message carries that the text cannot: (1) the ROLE —
+// an assistant message and a tool result NEVER open a turn, whatever their text
+// says (a tool result that quotes a notify notice is still a tool result); (2) a
+// user message is one row, so the text test can be applied to it verbatim.
 //
-//   - HARNESS INJECTION — a `[system] …` checkpoint, a task-area nudge, a
-//     handle-forward block. It is addressed to the model, but it is the
-//     FRAMEWORK talking, not the round: the same discipline that keeps it from
-//     being attributed to the operator in a transcript (isHarnessInjectedUserMessage)
-//     keeps it from claiming one of the eight protected slots.
-//   - AN EMPTY TURN — no content, no tool call, no image, no reasoning. It is a
-//     wire artifact (a streamed turn that produced nothing), and protecting it
-//     protects a blank line.
-//
-// EVERYTHING ELSE IS SUBSTANTIVE, deliberately inclusive: a bare tool RESULT is
-// substantive, because it is the material the next round is reasoning over, and
-// so is a user message in ANY language or with any markup. The predicate is
-// therefore a floor, never a filter — "is this worth keeping" is a judgement the
-// compression may not make about the newest messages, and every heuristic that
-// tried (length, prefix, role) would silently narrow the protection.
-func substantiveMessage(m deepseek.Message) bool {
-	if isHarnessInjectedUserMessage(m) {
+// WHY TURNS AND NOT MESSAGES (measured). The floor used to count "substantive
+// messages": a turn's assistant tool_calls and its tool_results each spent a
+// slot, so eight tool results could fill the whole floor while the operator's
+// question that produced them sat one message further back and was deleted —
+// the model then read a conversation whose last input was "tool output" and
+// reported it had no instruction. Counting TURNS keeps the whole newest
+// exchange: one notify delivery plus its 40 assistant/tool_result rounds is ONE
+// protected turn, every message of it.
+func turnOpeningMessage(m deepseek.Message) bool {
+	if m.Role != roleUserMessage {
 		return false
 	}
-	return m.Content != "" || len(m.ToolCalls) > 0 || len(m.Images) > 0 || len(m.ToolResultImages) > 0 || m.ReasoningContent != ""
+	return sessionevent.OpensTurnFromText(m.Content)
+}
+
+// isHarnessInboxNotice reports whether a message is the harness's notice FOR an
+// external delivery — the sentence `gopi notify --session <id> --message <text>`
+// hands this session (`[system] An external process sent this session a
+// message: …`, and the batch opener `<n> notices are pending: … — this turn
+// was opened to report them`).
+//
+// IT IS HARNESS-WRITTEN AND IT IS STILL AN INPUT: the harness composed the
+// sentence, what it carries is an external input. The predicate is not
+// re-spelled here (Rule 14) — it is sessionevent.IsInboxNotice.
+func isHarnessInboxNotice(m deepseek.Message) bool {
+	return m.Role == roleUserMessage && sessionevent.IsInboxNotice(m.Content)
 }
 
 // recentTailStart answers the ONE question the compression and its refusal both
 // need: at which index does the PROTECTED tail begin — i.e. how many of the
 // oldest messages may a pass remove?
 //
-// It walks BACKWARDS from the newest message and stops as soon as both halves of
-// the floor are satisfied: at least keepRecent SUBSTANTIVE messages are inside
-// the tail, and the tail costs no more than capTokens. The two halves pull in
-// opposite directions on purpose — the count is the floor ("do not throw away
-// the round in flight"), the token ceiling is the ceiling ("do not hold the
-// window hostage to it"), and a tail of eight 40 KB tool results is exactly the
-// case the count alone would make unbounded.
+// THE FLOOR IS TURNS (keepRecent of them). A turn is the run of messages opened
+// by ONE external input — a person's line, a `gopi notify` delivery, a briefing,
+// the batch opener, a self-typed turn — plus every assistant tool_calls message
+// and tool_result that answers it, until the next input. The judgement of WHAT
+// opens a turn is sessionevent's (turnOpeningMessage). Machinery written inside
+// a turn — a clock tick, a task-start checkpoint, a [SELF-RECORD] carrier, a
+// job-completion notice — opens no turn, so it spends no slot of the floor: the
+// floor extends back until keepRecent turns are inside the tail and then keeps
+// the WHOLE oldest of those turns (every message from its opening to the newest).
+//
+// THE CEILING DOES NOT CUT A TURN. compactKeepRecentTokensCap is still a brake,
+// but the newest turn is NEVER cut (the operator's rule: the latest turn is never
+// deleted), and the ceiling trims the tail message-by-message only from its
+// OLDEST end, stopping at the newest turn's own first message. A tail of eight
+// turns whose oldest is huge gives back old turns until it fits; a tail whose
+// only turn is huge keeps that turn whole and the ceiling loses to the invariant.
 //
 // THE RESULT IS ALWAYS <= len(msgs)-1 when the array is non-empty: a compression
-// may never take the whole history, so the newest message is inside the
-// protected tail whatever the ceiling says. capTokens <= 0 disables the ceiling
-// (the count still applies); keepRecent <= 0 protects nothing by count, which is
-// what the linearity arm asks for.
+// may never take the whole history (an empty slice serializes `"messages":null`,
+// HTTP 422), so the newest message is inside the protected tail whatever the
+// count says. capTokens <= 0 disables the ceiling (the turn count still
+// applies); keepRecent <= 0 protects only the newest message, which is what the
+// linearity arm asks for.
 //
 // COST: O(tail), one CACHED token lookup per message considered — never a BPE
 // pass per iteration (messageTokens is content-keyed, and the tail is by
@@ -438,37 +497,63 @@ func recentTailStart(c *Context, keepRecent, capTokens int) int {
 		return 0
 	}
 	msgs := c.Messages
-	tailStart := len(msgs) - 1 // the newest message is never removable
+	last := len(msgs) - 1
 	if keepRecent <= 0 {
-		return tailStart
+		return last
 	}
-	// PHASE 1 — the FLOOR: walk back admitting every message (substantive or not)
-	// until keepRecent SUBSTANTIVE ones are inside the tail, or the array runs
-	// out. This is the half that changed units: a run of harness injection and
-	// blank turns no longer eats the floor — it simply does not satisfy it, so
-	// the tail keeps extending until it reaches real content.
-	tokens, substantive := c.messageTokens(msgs[len(msgs)-1]), 0
-	if substantiveMessage(msgs[len(msgs)-1]) {
-		substantive = 1
-	}
-	for i := len(msgs) - 2; i >= 0 && substantive < keepRecent; i-- {
-		tokens += c.messageTokens(msgs[i])
-		if substantiveMessage(msgs[i]) {
-			substantive++
+	// PHASE 1 — THE FLOOR, in turns. Every opening index, newest first.
+	openings := make([]int, 0, keepRecent+1)
+	for i := last; i >= 0 && len(openings) <= keepRecent; i-- {
+		if turnOpeningMessage(msgs[i]) {
+			openings = append(openings, i)
 		}
-		tailStart = i
 	}
-	// PHASE 2 — the CEILING: if that tail costs more than capTokens, give back
-	// its OLDEST messages until it fits. This is the brake, not the rule: the
-	// floor is what a pass normally keeps, and the ceiling only matters when the
-	// substantive messages themselves are huge (a tail of eight 40 KB tool
-	// results). When the two disagree the ceiling wins, because an unbounded
-	// protected tail makes compression impossible by construction — the very
-	// "nothing outside the newest N" refusal this file reports.
+	// newestTurnStart is the hard floor the ceiling may never cross: the newest
+	// turn (its opening, or the newest message itself when the whole history
+	// opens no turn — then there is no turn to protect by text, so the newest
+	// message alone is the floor).
+	newestTurnStart := last
+	if len(openings) > 0 {
+		newestTurnStart = openings[0]
+	}
+	// tailStart is the oldest opening that still leaves keepRecent turns in the
+	// tail; fewer than keepRecent turns in the whole history protects all of it
+	// (tailStart = 0), which is also where openings has no entry to name.
+	tailStart := 0
+	switch {
+	case len(openings) >= keepRecent:
+		tailStart = openings[keepRecent-1]
+	case len(openings) > 0:
+		tailStart = 0
+	}
+	// PHASE 2 — THE CEILING, retreating by WHOLE TURNS from the oldest end: a
+	// turn is dropped whole (never split), and the newest turn is never dropped
+	// whatever the ceiling says. Each step costs one CACHED token lookup per
+	// message, and the walk is linear.
 	if capTokens > 0 {
-		for tokens > capTokens && tailStart < len(msgs)-1 {
-			tokens -= c.messageTokens(msgs[tailStart])
-			tailStart++
+		tokens := 0
+		for i := tailStart; i <= last; i++ {
+			tokens += c.messageTokens(msgs[i])
+		}
+		// nextOpening is the opening of the turn AFTER tailStart, or -1 when
+		// there is no later opening to retreat to.
+		nextOpening := func(from int) int {
+			for i := from + 1; i <= last; i++ {
+				if turnOpeningMessage(msgs[i]) {
+					return i
+				}
+			}
+			return -1
+		}
+		for tokens > capTokens && tailStart < newestTurnStart {
+			next := nextOpening(tailStart)
+			if next <= tailStart || next > newestTurnStart {
+				break
+			}
+			for i := tailStart; i < next; i++ {
+				tokens -= c.messageTokens(msgs[i])
+			}
+			tailStart = next
 		}
 	}
 	return tailStart
@@ -481,10 +566,7 @@ func recentTailStart(c *Context, keepRecent, capTokens int) int {
 //
 // IT ASKS recentTailStart, the same callee dropOldestTo uses (ONE judgement, not
 // two) — including the token ceiling, so a refusal counts the tail the removal
-// would actually have kept. Previously this subtracted keepRecent from the
-// message count, which meant "deletable = 12" could be reported for a context in
-// which the pass then removed 12 harness-injected messages and left 19
-// characters of real content behind.
+// would actually have kept.
 func (c *Context) deletableMessages(keepRecent int) int {
 	if c == nil || keepRecent < 0 {
 		return 0

@@ -59,6 +59,10 @@ const SettingsPrivateMode os.FileMode = 0o600
 var CredentialSettingsKeys = []string{
 	APIKeySettingsKey,
 	DoubaoAPIKeySettingsKey,
+	// The DeepSeek OFFICIAL tools API's own credential (deepseek_tools_api_key,
+	// internal/config/deepseek_tools_api_key.go): a live secret, so
+	// `gopi config show` renders its shape and never its bytes.
+	DeepSeekToolsAPIKeySettingsKey,
 	// The streaming channel's credential, inline-able since 2026-10-09: the
 	// APPID is not a bearer secret on its own (it names the application) but it
 	// is a credential FIELD the vendor issues beside the token, and a renderer

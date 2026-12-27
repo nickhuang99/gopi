@@ -199,12 +199,19 @@ const sessionUsage = `GoPi session subcommands — inspect and continue sessions
 
 Usage:
   gopi session list [--kind KIND] [--mode MODE] [--source WHO] [--limit N]
-                    [--all] [--json]
+                    [--all] [--live] [--json]
       List EVERY session this machine has, newest first, from TWO sources: the
       chat index (conversations) and the sessions tree (the run logs a task run,
       a one-shot prompt or a resume writes — they register no chat row). One row
-      per session: its id, kind, state and, for a run, the pid that wrote it.
+      per session: its id, kind, state, a short summary of its first input
+      (so a running chat can be found and addressed with gopi notify --session
+      <id>), and, for a run or a live chat, the pid and liveness evidence — the
+      kernel flock on the session directory's run.lock is the verdict, the
+      stamped pid is diagnosis.
       The id is a FULL session uuid, and it is what every sibling verb takes.
+      --live          ONLY the sessions RUNNING RIGHT NOW (a held kernel run
+                      lock) — the analog of gopi worker --status; what it hid
+                      is reported on a [live] line.
       --kind takes ONE of the two species, never a list:
         --kind chat     conversations (a chats-table row)
         --kind run      run logs (a task run, a one-shot prompt, a resume)
@@ -453,6 +460,7 @@ func runSessionList(args []string) int {
 	source := ""
 	limit := 0
 	asJSON := false
+	liveOnly := false
 	// includeMissing is the COMPLETE-index switch. Its zero value is the ruled
 	// default (sessionListLocalOnly, false once negated) — the flag is what
 	// turns it on.
@@ -481,6 +489,8 @@ func runSessionList(args []string) int {
 			asJSON = true
 		case sessionAllFlag:
 			includeMissing = true
+		case sessionLiveFlag:
+			liveOnly = true
 		default:
 			fmt.Fprintf(os.Stderr, "gopi session %s: unexpected argument %q\n%s", sessionSubcmdList, a, sessionUsage)
 			return 1
@@ -497,7 +507,7 @@ func runSessionList(args []string) int {
 	// orders the union; the chat half keeps the table's own semantics.
 	page, err := tools.SessionSourceList(tools.SessionSourceFilter{
 		Chat: tools.ChatListFilter{Mode: chatModeForSources(mode), Source: source, LocalOnly: !includeMissing},
-		Kind: kind, Mode: mode, Limit: limit,
+		Kind: kind, Mode: mode, Limit: limit, LiveOnly: liveOnly,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gopi session %s: %v\n", sessionSubcmdList, err)
@@ -555,6 +565,9 @@ func sessionSourceDisclosure(page tools.SessionSourcePage) string {
 	var b strings.Builder
 	if page.HiddenKind > 0 {
 		fmt.Fprintf(&b, sessionHiddenKindFormat+"\n", page.HiddenKind, sessionKindFlag, sessionModeFlag)
+	}
+	if page.HiddenLive > 0 {
+		fmt.Fprintf(&b, sessionHiddenLiveFormat+"\n", page.HiddenLive, sessionLiveFlag)
 	}
 	if note := tools.ChatFileHiddenNote(page.HiddenPresence); note != "" {
 		b.WriteString(note + "\n")
@@ -695,6 +708,11 @@ const sessionDegradedExit = 3
 // typo is a named refusal rather than an empty list (Rule 1/13/15).
 const sessionKindFlag = "--kind"
 
+// sessionLiveFlag is `--live` on `session list`: show ONLY the sessions running
+// right now (the analog of `gopi worker --status`). Its predicate is
+// tools.SessionSource.Live — one definition, shared with the JSON field.
+const sessionLiveFlag = "--live"
+
 // The merged listing's disclosure line shapes. Each names the flag a reader must
 // type to widen the view, so they are built from the CLI's OWN flag constants
 // (Rule 13: the instruction and the parser share one spelling).
@@ -704,6 +722,8 @@ const (
 	// sessionHiddenKindFormat discloses the rows the --kind/--mode filter
 	// dropped (the chat index's own [hidden] line covers the presence drop).
 	sessionHiddenKindFormat = "[filtered] %d session(s) hidden by %s/%s — drop the filter to see them"
+	// sessionHiddenLiveFormat discloses the rows the --live filter dropped.
+	sessionHiddenLiveFormat = "[live] %d session(s) hidden — not running right now (drop %s to see them)"
 	// sessionHiddenLimitFormat discloses the rows --limit cut off the END of
 	// the ordered view (not "the oldest": the view is newest-first).
 	sessionHiddenLimitFormat = "[limit] %d more session(s) matched; %s N raises the cut"
@@ -1445,6 +1465,16 @@ type sessionSourceJSONRow struct {
 	// "not-recorded" rather than with a blank.
 	PID   int    `json:"pid"`
 	Alive string `json:"alive"`
+	// Live is the ONE "running right now" predicate: a held kernel run lock, or
+	// a run whose stamped pid is alive with no recorded end. LockState / LockPid
+	// are the kernel-flock evidence behind it (runlock's vocabulary; LockState
+	// is "" when the row had no session directory to probe, LockPid 0 unless held).
+	Live      bool   `json:"live"`
+	LockState string `json:"lock_state"`
+	LockPid   int    `json:"lock_pid"`
+	// Summary is the short first-input title (the same text the human table
+	// prints as the row's head), so a script can pick a session to notify.
+	Summary string `json:"summary"`
 	// Workdir / LogPath / RawLogPath / GitBranch / GitRepo are the run's
 	// recorded paths and the branch git reports for them; all "" when the row
 	// has none (a chat row's are its own columns).
@@ -1479,6 +1509,10 @@ func jsonSessionSources(rows []tools.SessionSource) (string, error) {
 			// cannot spell one row's liveness two ways (Rule 13).
 			PID:            r.PID,
 			Alive:          tools.SessionSourceAliveWord(r),
+			Live:           r.Live,
+			LockState:      r.LockState,
+			LockPid:        r.LockPID,
+			Summary:        r.Head,
 			Workdir:        r.Workdir,
 			LogPath:        r.LogPath,
 			RawLogPath:     r.RawLogPath,

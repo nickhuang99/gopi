@@ -205,7 +205,7 @@ const agentPrefix = "[gopi] "
 // switch — so both survive; dropping either would delete a neighbouring run's
 // advertised surface. The OFF switch is spelled from its constant (Rule 13), and
 // the replay word from its own, so neither can drift from the parser.
-var chatUsage = `Usage: gopi chat [--tools|--no-tools] [--no-editor] [` + chatFlagNoNotify + `|` + chatFlagNoEvents + `] [--no-color] [-v|--verbose] [--dump-screen[=PATH]|--no-dump-screen] [` + chatSgrStreamFlag + `[=PATH]|` + chatNoSgrStreamFlag + `] [` + chatSgrReplayFlag + ` SESSION|FILE] [--voice-audio FILE] [--resume [SESSION]] [--replay SESSION [` + chatFlagFromTurn + ` N]] [--policy POSTURE] [--film DIR [` + chatFlagOut + ` FILE.gif]] [` + config.ChatIdealGeometryFlagName + ` COLS` + config.ChatIdealGeometryDimSep + `ROWS] [` + config.AmbiguousWidthFlagName + ` ` + config.AmbiguousWidthWide + `|` + config.AmbiguousWidthNarrow + `] [` + config.ChatSurfaceTurnsFlagName + ` N] [` + config.ChatTtsMaxSecondsFlagName + ` SEC] [raw-log-path|session-id]
+var chatUsage = `Usage: gopi chat [--tools|--no-tools] [--no-editor] [` + chatFlagNoNotify + `|` + chatFlagNoEvents + `] [--no-color] [-v|--verbose] [--dump-screen[=PATH]|--no-dump-screen] [` + chatSgrStreamFlag + `[=PATH]|` + chatNoSgrStreamFlag + `] [` + chatSgrReplayFlag + ` SESSION|FILE] [--voice-audio FILE] [--resume [SESSION]] [--replay SESSION [` + chatFlagFromTurn + ` N]] [--policy POSTURE] [--film DIR [` + chatFlagOut + ` FILE.gif]] [` + config.ChatIdealGeometryFlagName + ` COLS` + config.ChatIdealGeometryDimSep + `ROWS] [` + config.AmbiguousWidthFlagName + ` ` + config.AmbiguousWidthWide + `|` + config.AmbiguousWidthNarrow + `] [` + config.ChatSurfaceTurnsFlagName + ` N] [` + config.ChatTtsMaxSecondsFlagName + ` SEC] [` + config.VoiceWindowSecondsFlagName + ` SEC] [` + config.VoiceBatchMaxExtensionsFlagName + ` N] [raw-log-path|session-id]
        gopi chat --once [-p|--prompt PROMPT] [--tools|--no-tools] [--max-turns N]
                         [--max-seconds S] [--stop-on TEXT]
 
@@ -378,7 +378,7 @@ WHO READS IT — gopi itself, from inside, with no human in the loop:
                    marker is a CLAIM, not a credential: the permission lives in
                    that document, which no agent prompt can write for you.
 
-` + chatGeometryUsage + chatAmbiguousWidthUsage + chatSurfaceTurnsUsage + chatTtsMaxSecondsUsage + chatPrefetchUsage + `--policy POSTURE   the chat POSTURE: the answer this run gives a command line
+` + chatGeometryUsage + chatAmbiguousWidthUsage + chatSurfaceTurnsUsage + chatTtsMaxSecondsUsage + voiceWindowSecondsUsage + voiceBatchMaxExtensionsUsage + chatPrefetchUsage + `--policy POSTURE   the chat POSTURE: the answer this run gives a command line
                    that no rule matched.
                    ` + chatPolicyWordsHelp() + `
                    (` + chatPolicyDefaultNote() + ` is the default — every command
@@ -457,7 +457,7 @@ Slash commands (type a line starting with '/'):
   /help <cmd>
            detailed usage for ONE command (also -h on any command)
   /voice   continuous local VOICE INPUT: records the microphone and transcribes
-           on this machine every ` + fmt.Sprintf("%d", voiceChatWindowSeconds) + `s, APPENDING each transcript to the
+           on this machine every ` + fmt.Sprintf("%d", voiceChatWindowBound()) + `s, APPENDING each transcript to the
            input line so you keep editing while you speak; Enter sends the whole
            line as ONE ordinary turn, Esc (or /voice stop) leaves the mode and
            keeps the line. Bare /voice toggles; /voice <engine> one-shot; status only.
@@ -602,6 +602,14 @@ const chatSurfaceTurnsFlag = "--" + config.ChatSurfaceTurnsFlagName
 // CEILING knob (chat_tts_max_seconds, chat_tts.go).
 const chatTtsMaxSecondsFlag = "--" + config.ChatTtsMaxSecondsFlagName
 
+// chatVoiceWindowSecondsFlag and chatVoiceBatchMaxExtensionsFlag are this verb's
+// spellings of the two `/voice` VAD knobs (voice_window_seconds,
+// voice_batch_max_extensions), derived from the knobs' own flag names
+// (Rule 1b/13/14).
+const chatVoiceWindowSecondsFlag = "--" + config.VoiceWindowSecondsFlagName
+
+const chatVoiceBatchMaxExtensionsFlag = "--" + config.VoiceBatchMaxExtensionsFlagName
+
 // chatAmbiguousWidthFlag is this verb's spelling of the A-class width reading,
 // derived from the knob's own flag name (Rule 1b/13/14) so the parser, the usage
 // page and the catalog row cannot spell three different flags. It is accepted
@@ -650,7 +658,8 @@ const (
 		"[" + chatSgrStreamFlag + "[=PATH]|" + chatNoSgrStreamFlag + "] [" + chatSgrReplayFlag + " SESSION|FILE] [--film DIR [" + chatFlagOut + " FILE.gif]] " +
 		"[" + chatGeometryFlag + " COLS" + config.ChatIdealGeometryDimSep + "ROWS] " +
 		"[" + chatAmbiguousWidthFlag + " " + config.AmbiguousWidthWide + "|" + config.AmbiguousWidthNarrow + "] " +
-		"[" + chatSurfaceTurnsFlag + " N] [" + chatTtsMaxSecondsFlag + " SEC] [raw-log-path|session-id]"
+		"[" + chatSurfaceTurnsFlag + " N] [" + chatTtsMaxSecondsFlag + " SEC] " +
+		"[" + chatVoiceWindowSecondsFlag + " SEC] [" + chatVoiceBatchMaxExtensionsFlag + " N] [raw-log-path|session-id]"
 	// chatSeededToolsMismatchFormat is the ONE sentence every face prints when
 	// a seeded checkpoint came from a TOOL-ENABLED run but this run has tools
 	// off: recovering a crash must not silently strip the capability the
@@ -827,6 +836,8 @@ func chatREPLFlags() []string {
 		chatAmbiguousWidthFlag,
 		chatSurfaceTurnsFlag,
 		chatTtsMaxSecondsFlag,
+		chatVoiceWindowSecondsFlag,
+		chatVoiceBatchMaxExtensionsFlag,
 	}
 }
 
@@ -893,6 +904,8 @@ func chatResumeValuedFlags() []string {
 		chatAmbiguousWidthFlag,
 		chatSurfaceTurnsFlag,
 		chatTtsMaxSecondsFlag,
+		chatVoiceWindowSecondsFlag,
+		chatVoiceBatchMaxExtensionsFlag,
 	}
 }
 
@@ -1153,6 +1166,51 @@ func chatParseTtsMaxSecondsArg(a, next string, hasNext bool) (value string, cons
 	}
 	return next, true, nil
 }
+
+// chatParseVoiceWindowSecondsArg parses this verb's spelling of the /voice
+// window length: the bare flag with an inline value
+// (--voice-window-seconds=10) or a spaced value. A missing or empty value is a
+// USAGE error naming the flag (Rule 15); the value itself is validated by the
+// ONE resolver (config.ParseVoiceWindowSeconds).
+func chatParseVoiceWindowSecondsArg(a, next string, hasNext bool) (value string, consumed bool, err error) {
+	return chatParseValuedKnobArg(a, next, hasNext, chatVoiceWindowSecondsFlag, chatFlagVoiceWindowValueShape)
+}
+
+// chatParseVoiceBatchMaxExtensionsArg parses this verb's spelling of the batch
+// engine's extension budget: the bare flag with an inline value
+// (--voice-batch-max-extensions=1) or a spaced value. A missing or empty value
+// is a USAGE error naming the flag (Rule 15); the value itself is validated by
+// the ONE resolver (config.ParseVoiceBatchMaxExtensions).
+func chatParseVoiceBatchMaxExtensionsArg(a, next string, hasNext bool) (value string, consumed bool, err error) {
+	return chatParseValuedKnobArg(a, next, hasNext, chatVoiceBatchMaxExtensionsFlag, chatFlagVoiceBatchExtensionsValueShape)
+}
+
+// chatParseValuedKnobArg is the ONE shape of a chat-verb flag that takes a whole
+// number of seconds/extensions: `--flag VALUE` or `--flag=VALUE`, a missing or
+// empty value refused by name, a spaced value consumed. It exists so the two new
+// VAD knobs (and any later one) state the rule once (Rule 13/14).
+func chatParseValuedKnobArg(a, next string, hasNext bool, flag, shape string) (value string, consumed bool, err error) {
+	if a != flag && !strings.HasPrefix(a, flag+chatFlagValueSep) {
+		return "", false, nil
+	}
+	if k := strings.Index(a, chatFlagValueSep); k > 0 {
+		inline := a[k+1:]
+		if inline == "" {
+			return "", true, fmt.Errorf("%s was given an empty value — write %s %s", flag, flag, shape)
+		}
+		return inline, true, nil
+	}
+	if !hasNext || strings.HasPrefix(next, chatFlagPrefix) {
+		return "", true, fmt.Errorf("%s needs a value — write %s %s", flag, flag, shape)
+	}
+	return next, true, nil
+}
+
+// The shape words the chat-verb usage refusals name (Rule 13: one spelling).
+const (
+	chatFlagVoiceWindowValueShape          = "SEC"
+	chatFlagVoiceBatchExtensionsValueShape = "N"
+)
 
 func chatParseSurfaceTurnsArg(a, next string, hasNext bool) (value string, consumed bool, err error) {
 	if a != chatSurfaceTurnsFlag && !strings.HasPrefix(a, chatSurfaceTurnsFlag+chatFlagValueSep) {
@@ -2093,7 +2151,7 @@ func chatReplSlashVocabulary(word string) (string, bool) {
 		// Same shape (chat_voice.go): the usage block is built from the SAME
 		// constants the recorder's window and the refusal sentences read, so the
 		// help cannot promise a bound the loop does not keep.
-		return voiceChatUsage, true
+		return voiceChatUsageText(), true
 	}
 	if word != webClearCommandName {
 		return "", false
@@ -2940,6 +2998,35 @@ func runChatWithInput(args []string, provided *chatInput) int {
 			// which reports an unusable value and falls through to the next
 			// channel — the same soft policy the geometry and turns knobs apply.
 			config.PublishChatTtsMaxSecondsFlag(v)
+			if !strings.Contains(a, chatFlagValueSep) {
+				i++ // the value was in the next slot: consume it
+				spacedBesideHelp++
+			}
+			continue
+		}
+		if v, consumed, perr := chatParseVoiceWindowSecondsArg(a, chatNextArg(args, i), i+1 < len(args)); consumed {
+			if perr != nil {
+				i = holdRefusal(perr, args, i)
+				continue
+			}
+			// The flag's ONE representation is the env var (Rules 2/13/14); the ONE
+			// resolver (config.VoiceWindowSeconds) validates the value and reports
+			// an unusable one (Rule 15).
+			config.PublishVoiceWindowSecondsFlag(v)
+			if !strings.Contains(a, chatFlagValueSep) {
+				i++ // the value was in the next slot: consume it
+				spacedBesideHelp++
+			}
+			continue
+		}
+		if v, consumed, perr := chatParseVoiceBatchMaxExtensionsArg(a, chatNextArg(args, i), i+1 < len(args)); consumed {
+			if perr != nil {
+				i = holdRefusal(perr, args, i)
+				continue
+			}
+			// The flag's ONE representation is the env var (Rules 2/13/14); the ONE
+			// resolver (config.VoiceBatchMaxExtensions) validates the value.
+			config.PublishVoiceBatchMaxExtensionsFlag(v)
 			if !strings.Contains(a, chatFlagValueSep) {
 				i++ // the value was in the next slot: consume it
 				spacedBesideHelp++
@@ -5818,13 +5905,6 @@ func runChatWithInput(args []string, provided *chatInput) int {
 		// (measured 2026-11-04: 13.789s / 13.798s / 13.807s).
 		sess.witness.mark()
 
-		// TTS speak hook (chat_tts.go): the turn's FINAL reply text is `result` —
-		// never the reasoning stream, never tool payloads, never the notices
-		// printed above. SpeakReply is silent when /tts is off.
-		if !interrupted {
-			ttsMode.SpeakReply(input, ag.Model, result)
-		}
-
 		// Track per-turn iteration + token counts for the final session_end.
 		// One turn = one logical iteration regardless of internal ReAct
 		// rounds (CostTracker has no request counter; the session JSONL's
@@ -5848,6 +5928,21 @@ func runChatWithInput(args []string, provided *chatInput) int {
 		// (the close-out's pass count) never reaches the row.
 		status.clearTool()
 		turnStatus.publish(status, sess.chatTurnDisplay(operatorTurns), statusLiveIdleTurn, totalTokens)
+
+		// TTS speak hook (chat_tts.go): the turn's FINAL reply text is `result` —
+		// never the reasoning stream, never tool payloads, never the notices
+		// printed above. SpeakReply is silent when /tts is off.
+		//
+		// THE TURN IS ALREADY PUBLISHED IDLE ABOVE (defect 01a2a7eb, measured on
+		// session fcea2089 turn 444): SpeakReply SYNTHESISES AND PLAYS the reply
+		// synchronously on the REPL goroutine — a 2146-rune reply spent 3m34s in
+		// synthesis + aplay while the status row still read `resp` (the
+		// in-flight word), because this call used to sit BEFORE the publish.
+		// The row now returns to `ready` the moment the answer is final and
+		// only the audio playback continues.
+		if !interrupted {
+			ttsMode.SpeakReply(input, ag.Model, result)
+		}
 
 		// M4.6 钩子分流: chat processes register into the CHATS table (session
 		// facts), NOT the tasks ledger — the [auto] chat rows are retired.

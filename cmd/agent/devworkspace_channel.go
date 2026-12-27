@@ -207,8 +207,14 @@ func taskRunCloneChannelFor(taskID string, log io.Writer) (*cloneRunState, tools
 		// BaseBranch stays: it is the integration point this workspace rebases
 		// onto before every delivery AND the one destination its push moves.
 		BaseBranch: base,
-		RootSource: rootSource,
-		Log:        log,
+		// THE SUBMITTER'S DECLARED WORKING BRANCH (`deliverable.target_branch`):
+		// empty for every row that named none (the pre-existing shape), non-empty
+		// when `task submit --branch NAME` (or the task_submit tool's branch)
+		// declared one — the ground is checked out on it and the delivery
+		// publishes it.
+		TargetBranch: tools.TaskTargetBranchFor(taskID),
+		RootSource:   rootSource,
+		Log:          log,
 	}}
 	rc, err := resolveCloneChannelBuild(state.cfg, repo)
 	if err != nil {
@@ -287,8 +293,12 @@ func taskRunCloneChannelFor(taskID string, log io.Writer) (*cloneRunState, tools
 	// without (delivery_destination.go: class ② is normal, and its merge stays on
 	// this machine). It costs the same probe the delivery leg runs, and the two
 	// answers are printed side by side so a reader cannot be told two shapes.
+	spawnShapeBase := base
+	if t := strings.TrimSpace(state.cfg.TargetBranch); t != "" {
+		spawnShapeBase = t
+	}
 	spawnShape := devworkspace.ResolveDeliveryDestination(
-		context.Background(), deliveryPoint, base, taskID)
+		context.Background(), deliveryPoint, spawnShapeBase, taskID)
 	fmt.Fprintf(log, "task %s: delivery shape %s — %s\n", taskID, spawnShape.Shape, spawnShape.Why)
 
 	opened, err := devworkspace.Open(context.Background(), state.cfg)

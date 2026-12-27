@@ -79,10 +79,51 @@ func taskRunLockDir(target string) (string, error) {
 // shape — a process is either executing a run directory or it is not.
 var runLockHeldDir string
 
+// runLockHeldHandle is the descriptor-carrying handle of the lock this process
+// holds (nil when it holds none). It exists so the EXECUTOR CHILD can be handed
+// a copy of the flock: the kernel releases an flock when the last descriptor
+// carrying it closes, so a wrapper that exits would free the run directory's
+// lock while the executor it spawned is still writing it — the measured
+// double-run of row 01a2990f (two agent loops on one session.jsonl).
+// internal/runlock/passfd.go states the property; this variable is the one
+// place in this process that knows the descriptor to pass.
+var runLockHeldHandle *runlock.Handle
+
 // taskRunLockHeldByThisProcess reports whether dir is already locked by this
 // process (the worker-round hand-off above).
 func taskRunLockHeldByThisProcess(dir string) bool {
 	return dir != "" && runLockHeldDir == dir
+}
+
+// taskRunLockChildEnv returns the "NAME=FD" environment pair that hands the
+// held run-scope lock to a child about to be exec'd, or ("", false) when this
+// process holds no run lock (then there is nothing to pass).
+//
+// It clears close-on-exec on the descriptor first, so the NEXT exec carries a
+// copy of it: the child's main() adopts it and keeps it for the child's own
+// lifetime (runlock.AdoptPassed). Rule 15: a hand-off that fails is reported on
+// stderr and returns false — the run still starts, and the failure is visible
+// rather than a silent "the child thinks it holds nothing".
+func taskRunLockChildEnv() (string, bool) {
+	if runLockHeldHandle == nil {
+		return "", false
+	}
+	pair, err := runLockHeldHandle.ChildEnv()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: run lock hand-off to the executor child failed: %v\n", taskProgName, err)
+		return "", false
+	}
+	return pair, true
+}
+
+// taskRunLockChildEnvStarted restores close-on-exec on the held lock after the
+// child has been started, so ONLY that exec inherited it (every later child
+// this process spawns — git, go, a tool shell — must not keep the run directory
+// locked past the executor's own life).
+func taskRunLockChildEnvStarted() {
+	if runLockHeldHandle != nil {
+		runLockHeldHandle.RestoreCloseOnExec()
+	}
 }
 
 // taskRunTakeLock takes the run-scope lock for target and returns the function
@@ -140,6 +181,7 @@ func taskRunTakeLockDir(dir, label string, refuse func(error) error) (func(), er
 		return nil, refuse(err)
 	}
 	runLockHeldDir = dir
+	runLockHeldHandle = h
 	// Announce the held lock on the round's own stream: the line names the path
 	// an operator (or a test) can stat, and it is the evidence that this
 	// process, and not another, is the one executing the directory. `label` is
@@ -160,6 +202,7 @@ func taskRunTakeLockDir(dir, label string, refuse func(error) error) (func(), er
 		}
 		if runLockHeldDir == dir {
 			runLockHeldDir = ""
+			runLockHeldHandle = nil
 		}
 	}, nil
 }

@@ -101,12 +101,13 @@ Subcommands:
       binary that changed the segmenter — it is not scheduled by anything.
 
   gopi memory sync --peer <alias> [--db PATH] [--dry-run]
-                   [--push | --pull] [--timeout SECONDS]
+                   [--push | --pull] [--timeout SECONDS] [--max-rows N] [--source TAG]
   gopi memory sync --serve-assets [--db PATH]
       MANUAL unique-only session with a declared memory_peers peer: each side
       ends up with the superset (identity = the exact question; an existing
       row is never touched). --push / --pull name one direction, neither =
       BIDIRECTIONAL; --dry-run sizes the patch without contacting the peer;
+      --source TAG narrows the export to ONE source tag (e.g. 'brew');
       --serve-assets is the PEER side (ssh'd, never typed). One invocation,
       one session, exit — nothing schedules it; 'memory backup' is the OTHER
       door (snapshot + one-way ship, no import), not a peer merge.

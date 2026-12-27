@@ -295,6 +295,15 @@ const (
 	DeliverableBranchKey = "branch"
 	DeliverableRepoKey   = "repo"
 
+	// DeliverableTargetBranchKey is the SUBMITTER'S DECLARED working branch
+	// (`task submit --branch NAME`): the feature branch a row was filed to
+	// develop on, as opposed to DeliverableBranchKey above, which is the
+	// ADDRESS the run ended up standing on. Several rows may name one
+	// target_branch; a `branch` value belongs to at most one live ground. Spelled
+	// once here because the submit renderer, the parser/rebuild and
+	// `task show` all read it (Rules 1b/13).
+	DeliverableTargetBranchKey = "target_branch"
+
 	// merge-note: both sides kept. master's three live-owner/branch refusal
 	// markers are referenced by the merged tree's step ④ machinery
 	// (finishCleanupBranchLiveOwnerMarker / finishCleanupBranchNotDeliveredMarker
@@ -1573,9 +1582,10 @@ func finishCleanupDiagnosticLine(out []byte, err error) string {
 // (M4.9). The blob is parsed leniently — missing fields stay empty and the
 // caller decides whether that disqualifies the row.
 type taskFinishDeliverable struct {
-	Repo     string `json:"repo"`
-	Branch   string `json:"branch,omitempty"`
-	Worktree string `json:"worktree,omitempty"`
+	Repo         string `json:"repo"`
+	Branch       string `json:"branch,omitempty"`
+	Worktree     string `json:"worktree,omitempty"`
+	TargetBranch string `json:"target_branch,omitempty"`
 }
 
 // DeliverableWorktreePath extracts the worktree directory a row's

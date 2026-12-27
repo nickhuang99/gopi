@@ -217,7 +217,7 @@ func Lock(dir string) (*Handle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("runlock: open lock file %q: %w", path, err)
 	}
-	// lockTry / lockUnlock are the per-platform flock primitives
+	// lockTry is the per-platform flock primitive
 	// (flock_posix.go / flock_windows.go): a target with no flock binding refuses
 	// here, BY NAME, instead of pretending the lock was taken.
 	if err, wouldBlock := lockTry(int(f.Fd())); err != nil {
@@ -256,15 +256,16 @@ func (h *Handle) Release() error {
 		return nil
 	}
 	h.released = true
-	// The close alone would drop the lock; the explicit unlock is the tidy
-	// path and its failure is reported (never swallowed: Rule 15) while the
-	// close still runs.
-	unlockErr := lockUnlock(int(h.f.Fd()))
+	// THE CLOSE ALONE RELEASES THE LOCK, AND ONLY FOR THIS PROCESS. It used to
+	// call flock(LOCK_UN) first, which is NOT equivalent once the descriptor can
+	// be handed to a child (passfd.go, row 01a2990f): LOCK_UN releases the lock
+	// on the shared open file description — so a holder that unlocked here
+	// freed the run directory for EVERY copy, including a live executor child
+	// that was still writing it. Closing this process's copy instead drops the
+	// lock exactly when the LAST copy closes, which is the property the hand-off
+	// exists for.
 	closeErr := h.f.Close()
 	h.f = nil
-	if unlockErr != nil {
-		return fmt.Errorf("runlock: unlock %q: %w", h.path, unlockErr)
-	}
 	if closeErr != nil {
 		return fmt.Errorf("runlock: close %q: %w", h.path, closeErr)
 	}

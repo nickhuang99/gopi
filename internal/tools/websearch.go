@@ -239,6 +239,12 @@ type webSearchPayload struct {
 	// number that makes "how much was lost" answerable at all (Rule 15: a loss
 	// that is reported only as a boolean is a loss that cannot be sized).
 	TruncatedBytes int `json:"truncated_bytes,omitempty"`
+	// AiOverview is the Google AI Overview block when the google leg reports
+	// one — a SEPARATE field, never mixed into Results (so it cannot take part
+	// in merge_results.py's dedup / scoring / n_sources). json.RawMessage so the
+	// payload survives capWebSearchResult byte-for-byte; the script owns its
+	// shape ({"status":"present|absent","text":...,"cited_sources":[...]}).
+	AiOverview json.RawMessage `json:"ai_overview,omitempty"`
 }
 
 // webSearchInput reports one method's outcome inside a merged payload.
@@ -395,6 +401,36 @@ func clampWebSearchCount(count int) int {
 	return count
 }
 
+// webSearchKnobEnv renders the class-human Google leg's three knobs as env
+// assignments for the plugin child, resolved through the ONE resolvers
+// (internal/config) so flag > env > settings > default holds on every face
+// (`gopi web search` returns from main() at the subcommand chain and never
+// reaches the agent-path config block). Empty slice when no knob is declared
+// beyond the built-in defaults the script already carries — nothing extra is
+// injected then.
+func webSearchKnobEnv() []string {
+	var env []string
+	if st := config.GoogleHumanSearch(); st.On {
+		env = append(env, config.GoogleHumanSearchEnv+"="+config.EnvBoolOn)
+	} else if st.Source == config.GoogleHumanSearchEnv || st.Source == config.GoogleHumanSearchSettingsKey {
+		// an explicit OFF must reach the child too — otherwise a settings
+		// `false` would be indistinguishable from unset to the script.
+		env = append(env, config.GoogleHumanSearchEnv+"=off")
+	}
+	if st := config.GoogleHumanDisplay(); st.Display > 0 {
+		env = append(env, config.GoogleHumanDisplayEnv+"="+strconv.Itoa(st.Display))
+	}
+	if st := config.GoogleHumanWaitSec(); st.Source != config.GoogleHumanWaitSecSourceDefault {
+		env = append(env, config.GoogleHumanWaitSecEnv+"="+strconv.Itoa(st.Seconds))
+	}
+	if st := config.GoogleHumanAIOverview(); st.On {
+		env = append(env, config.GoogleHumanAIOverviewEnv+"="+config.EnvBoolOn)
+	} else if st.Source == config.GoogleHumanAIOverviewEnv || st.Source == config.GoogleHumanAIOverviewSettingsKey {
+		env = append(env, config.GoogleHumanAIOverviewEnv+"=off")
+	}
+	return env
+}
+
 // runWebSearchScript runs one plugin script (all python3 — the plugin ships
 // .py entrypoints) and returns its stdout JSON verbatim. Every failure (start
 // error, timeout, non-zero exit, empty output, unparseable JSON) degrades to
@@ -415,7 +451,7 @@ func runWebSearchScript(ctx context.Context, path, method, query string, count i
 		args = append(args, webSearchLangFlag, lang)
 	}
 
-	out, err := runPluginScript(ctx, path, args, webSearchScriptTimeout)
+	out, err := runPluginScript(ctx, path, args, webSearchScriptTimeout, webSearchKnobEnv()...)
 	if err != nil {
 		return unavailableJSON(method, fmt.Sprintf("%s: %v", method, err))
 	}
@@ -431,12 +467,19 @@ func runWebSearchScript(ctx context.Context, path, method, query string, count i
 // unavailable/error payload. The script runs in its own process group so the
 // timeout can kill the WHOLE group, not just the interpreter (same pattern
 // as the bash tool).
-func runPluginScript(ctx context.Context, path string, args []string, timeout time.Duration) (string, error) {
+func runPluginScript(ctx context.Context, path string, args []string, timeout time.Duration, extraEnv ...string) (string, error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, "python3", append([]string{path}, args...)...)
 	cmd.SysProcAttr = childGroupSysProcAttr()
+	if len(extraEnv) > 0 {
+		// The knobs travel to the plugin script through the SAME env names the
+		// config resolvers read (flag > env > settings > default, Rule 2): a
+		// settings-only declaration must reach a CLI subcommand (`gopi web
+		// search`) whose process never ran ApplyEnv.
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

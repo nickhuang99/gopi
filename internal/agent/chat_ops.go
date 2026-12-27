@@ -759,10 +759,11 @@ func (a *Agent) ChatOps(userInput string, history []deepseek.Message, images ...
 		// append-only. The one reduction gopi has is threshold compression
 		// (context_compress.go): it fires when the history crosses
 		// DefaultCompactTriggerRatio of the window and keeps the newest
-		// DefaultCompactKeepRecent SUBSTANTIVE messages (8 — harness injection and
-		// content-less turns do not spend a slot of that floor) verbatim, bounded by
-		// compactKeepRecentTokensCap. No knob here chooses a window and no turn
-		// leaves this context.
+		// DefaultCompactKeepRecent TURNS (8 — a turn is the messages opened by one
+		// external input plus its assistant/tool_result rounds; harness machinery
+		// inside a turn opens no turn and spends no slot) verbatim, bounded by
+		// compactKeepRecentTokensCap (which never cuts the newest turn). No knob
+		// here chooses a window and no turn leaves this context.
 
 		// P0-3: background-job completion notices AND external messages enter
 		// the inbox BEFORE the request is built — the model never polls.

@@ -4116,6 +4116,12 @@ const (
 	// spelling.
 	TaskShowDeliverableKindLabel      = "deliverable.kind:"
 	TaskShowDeliverableArtifactsLabel = "deliverable.artifacts:"
+	// TaskShowDeliverableTargetBranchLabel renders the SUBMITTER'S DECLARED
+	// working branch (`--branch NAME`) beside deliverable.branch (the address
+	// the run actually stood on) — two different facts, and a reader of the
+	// render must be able to tell which is the request and which is the
+	// measurement.
+	TaskShowDeliverableTargetBranchLabel = "deliverable.target_branch:"
 )
 
 // The VERDICT line of `task show` — the second render face of the row's
@@ -4278,6 +4284,11 @@ type TaskDeliverableSpec struct {
 	// directory that is empty, absent, or holds only pre-run files still
 	// measures `produced-nothing` and is REFUSED exactly as before.
 	ArtifactsDir string `json:"artifacts_dir,omitempty"`
+	// TargetBranch is the branch the SUBMITTER declared the run should work on
+	// (`--branch NAME` / task_submit `branch`). Empty is the pre-existing shape
+	// (the run works on the integration branch). See DeliverableTargetBranchKey
+	// and taskDeliverableSpec.TargetBranch for why it is not `branch`.
+	TargetBranch string `json:"target_branch,omitempty"`
 }
 
 // TaskDeliverableBranch reads the deliverable blob's branch field. A row with
@@ -4726,11 +4737,12 @@ func taskShowWithDB(ctx context.Context, db *sql.DB, taskID string) (string, err
 	// an unparsable blob falls through to the raw string (forward compat).
 	if t.Deliverable != "" {
 		var deliv struct {
-			Repo     string                  `json:"repo"`
-			Branch   string                  `json:"branch"`
-			Worktree string                  `json:"worktree"`
-			Kind     string                  `json:"kind"`
-			Grounds  []taskDeliverableGround `json:"grounds"`
+			Repo         string                  `json:"repo"`
+			Branch       string                  `json:"branch"`
+			TargetBranch string                  `json:"target_branch"`
+			Worktree     string                  `json:"worktree"`
+			Kind         string                  `json:"kind"`
+			Grounds      []taskDeliverableGround `json:"grounds"`
 		}
 		// A DECLARED DELIVERABLE SHAPE IS RENDERED, not inferred from the blob's
 		// emptiness: a row whose deliverable is the files under its own session
@@ -4752,6 +4764,9 @@ func taskShowWithDB(ctx context.Context, db *sql.DB, taskID string) (string, err
 			if deliv.Repo != "" {
 				fmt.Fprintf(&b, "%s %s\n", TaskShowDeliverableRepoLabel, deliv.Repo)
 			}
+			if deliv.TargetBranch != "" {
+				fmt.Fprintf(&b, "%s %s\n", TaskShowDeliverableTargetBranchLabel, deliv.TargetBranch)
+			}
 			if deliv.Branch != "" {
 				fmt.Fprintf(&b, "%s %s\n", TaskShowDeliverableBranchLabel, deliv.Branch)
 			}
@@ -4763,6 +4778,9 @@ func taskShowWithDB(ctx context.Context, db *sql.DB, taskID string) (string, err
 			}
 		} else if err := json.Unmarshal([]byte(t.Deliverable), &deliv); err == nil && deliv.Repo != "" {
 			fmt.Fprintf(&b, "%s %s\n", TaskShowDeliverableRepoLabel, deliv.Repo)
+			if deliv.TargetBranch != "" {
+				fmt.Fprintf(&b, "%s %s\n", TaskShowDeliverableTargetBranchLabel, deliv.TargetBranch)
+			}
 			if deliv.Branch != "" {
 				fmt.Fprintf(&b, "%s %s\n", TaskShowDeliverableBranchLabel, deliv.Branch)
 			}
@@ -7684,6 +7702,12 @@ type TaskSubmitOptions struct {
 	// so a repo stamp could only add a path that the run's own ground deletes
 	// (the exact defect epic 01a0d55b closed for explicit repos).
 	DeliverableKind string
+	// TargetBranch is the branch the run should work on (`gopi task submit
+	// --branch NAME`, task_submit `branch`). Empty means the integration
+	// branch — every pre-existing row's behaviour, byte for byte. A non-empty
+	// value is validated as a git branch name BEFORE the row is written and
+	// recorded as `deliverable.target_branch`.
+	TargetBranch string
 	// Repo is the git repo the work happens in (M4.8 deliverable closure,
 	// t-1788089584). A non-empty value is validated with
 	// `git rev-parse --is-inside-work-tree` BEFORE the row is written — a
@@ -7978,19 +8002,36 @@ func taskDeliverableSubmitJSON(repo string, atts []TaskAttachment) string {
 // repository at all (operator ruling 2026-12-05, row 01a242f6). Every
 // repo-bearing row keeps the pre-existing "no repo, no blob" contract.
 func taskDeliverableSubmitJSONKind(repo, kind string, atts []TaskAttachment) string {
+	return taskDeliverableSubmitJSONFor(repo, kind, "", atts)
+}
+
+// taskDeliverableSubmitJSONFor is taskDeliverableSubmitJSONKind with the
+// SUBMITTER'S DECLARED TARGET BRANCH (`--branch NAME`). An EMPTY target branch
+// is byte-identical to taskDeliverableSubmitJSONKind's output — the v1 blob,
+// the v2 blob and the kind blob are all unchanged — so every pre-existing
+// caller keeps its exact shape (Rule 1b/15: a declaration only ever ADDS a
+// field, never reshapes the blob around it).
+func taskDeliverableSubmitJSONFor(repo, kind, targetBranch string, atts []TaskAttachment) string {
 	kind = strings.TrimSpace(kind)
-	if kind == "" && repo == "" {
+	targetBranch = strings.TrimSpace(targetBranch)
+	if kind == "" && repo == "" && targetBranch == "" {
 		return ""
 	}
-	if kind == "" {
+	if kind == "" && targetBranch == "" {
 		if len(atts) > 0 {
 			return taskDeliverableRenderV2(repo, atts)
 		}
 		return taskDeliverableRepoJSON(repo)
 	}
-	out := map[string]interface{}{"kind": kind}
+	out := map[string]interface{}{}
+	if kind != "" {
+		out["kind"] = kind
+	}
 	if repo != "" {
 		out["repo"] = repo
+	}
+	if targetBranch != "" {
+		out[DeliverableTargetBranchKey] = targetBranch
 	}
 	if len(atts) > 0 {
 		out["attachments"] = atts
@@ -8276,6 +8317,16 @@ func TaskSubmitReturningID(opts TaskSubmitOptions) (string, string, error) {
 		return "", "", fmt.Errorf("task_submit: deliverable kind %q is not one this build can prove — the only "+
 			"declarable value is %q (the files under the row's own <sessions>/<id>/%s tree); a row that declares "+
 			"nothing keeps the git measurement", kind, TaskDeliverableKindArtifacts, sessionlayout.ArtifactsDirName)
+	}
+	// THE DECLARED TARGET BRANCH (`--branch NAME`): validated BEFORE the row is
+	// written, because a name git would refuse at `checkout -b`/`push` time is a
+	// submitter's mistake to hear about now, not a delivery that fails hours
+	// later (Rule 15). Empty = no declaration = the integration branch.
+	opts.TargetBranch = strings.TrimSpace(opts.TargetBranch)
+	if opts.TargetBranch != "" {
+		if err := ValidateTaskBranchName(opts.TargetBranch); err != nil {
+			return "", "", err
+		}
 	}
 	repo := strings.TrimSpace(opts.Repo)
 	if repo == "" && kind == TaskDeliverableKindArtifacts {
@@ -8605,7 +8656,7 @@ func TaskSubmitReturningID(opts TaskSubmitOptions) (string, string, error) {
 		Tags:             opts.Tags,
 		Payload:          opts.Payload,
 		Source:           opts.Source,
-		Deliverable:      taskDeliverableSubmitJSONKind(repo, opts.DeliverableKind, attManifest),
+		Deliverable:      taskDeliverableSubmitJSONFor(repo, opts.DeliverableKind, opts.TargetBranch, attManifest),
 		Priority:         opts.Priority,
 	})
 	if err != nil {

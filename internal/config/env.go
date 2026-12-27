@@ -308,6 +308,15 @@ func ApplyEnv(cfg *Config, fromFlags bool) {
 		set(ChatTtsMaxSecondsEnv, strconv.Itoa(*cfg.ChatTtsMaxSeconds))
 	}
 
+	// The `/voice` window length and the batch extension budget, published the
+	// same pointer way (Rule 2: one representation, one reader).
+	if cfg.VoiceWindowSeconds != nil {
+		set(VoiceWindowSecondsEnv, strconv.Itoa(*cfg.VoiceWindowSeconds))
+	}
+	if cfg.VoiceBatchMaxExtensions != nil {
+		set(VoiceBatchMaxExtensionsEnv, strconv.Itoa(*cfg.VoiceBatchMaxExtensions))
+	}
+
 	// The screen_capture tool_result inline-image switch. Its resolver reads
 	// the env and settings channels directly (like MemoryPrefetch), so ApplyEnv
 	// only has to publish the FLAG's explicit value (flag > env).
@@ -373,6 +382,20 @@ func ApplyEnv(cfg *Config, fromFlags bool) {
 	setInt(ChatHistoryMaxMessagesEnv, cfg.ChatHistoryMaxMessages)
 	if cfg.LowMemory != nil {
 		setBool(LowMemoryEnv, *cfg.LowMemory)
+	}
+	// The class-human Google leg's three knobs (settings key → the SAME env the
+	// resolvers read; flag + settings meet in ONE representation, Rule 2).
+	if cfg.GoogleHumanSearch != nil {
+		setBool(GoogleHumanSearchEnv, *cfg.GoogleHumanSearch)
+	}
+	if cfg.GoogleHumanDisplay != nil {
+		set(GoogleHumanDisplayEnv, strconv.Itoa(*cfg.GoogleHumanDisplay))
+	}
+	if cfg.GoogleHumanWaitSec != nil {
+		set(GoogleHumanWaitSecEnv, strconv.Itoa(*cfg.GoogleHumanWaitSec))
+	}
+	if cfg.GoogleHumanAIOverview != nil {
+		setBool(GoogleHumanAIOverviewEnv, *cfg.GoogleHumanAIOverview)
 	}
 	// The HTTP transport's response-header timeout. Published from a POINTER
 	// (0 is a legal declaration: no limit). Any non-nil value publishes its

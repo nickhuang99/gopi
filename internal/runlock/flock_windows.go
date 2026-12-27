@@ -46,5 +46,13 @@ func lockTry(n int) (err error, wouldBlock bool) {
 		errLockUnsupported, runtime.GOOS, runtime.GOARCH), false
 }
 
-// lockUnlock has nothing to release, for the same reason.
-func lockUnlock(n int) error { return nil }
+// clearCloseOnExec refuses on this target: there is no flock descriptor to hand
+// on (see the header of this file).
+func clearCloseOnExec(n int) error {
+	return fmt.Errorf("%w for descriptor %d — there is no flock descriptor to inherit on this target", errLockUnsupported, n)
+}
+
+// setCloseOnExec refuses for the same reason as clearCloseOnExec.
+func setCloseOnExec(n int) error {
+	return fmt.Errorf("%w for descriptor %d — there is no flock descriptor to inherit on this target", errLockUnsupported, n)
+}

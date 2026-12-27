@@ -113,7 +113,7 @@ const (
 	// merges: a delivery loop from another host must not be able to hand the
 	// model a thousand instructions in a single round. The remainder stays
 	// pending — a later boundary takes the next slice (the level stays true).
-	sessionInboxTakeBudget = 16
+	sessionInboxTakeBudget = 1 // one message per round boundary: a burst must not dilute replies to any single one
 	// sessionMessageIDHexLen is the hex LENGTH of a delivery id, named once
 	// because two producers mint one: sessionMessageID() from 8 random bytes,
 	// and NotifyDeliveryID by truncating a content digest. Both must produce the
@@ -570,14 +570,40 @@ func SessionInboxLoad(dir string) ([]ExternalMessage, error) {
 
 	// ONE locked critical section: the merge into the single queue, then the
 	// markers that say it happened.
+	//
+	// QUEUE-DEPTH CAP (one external message in flight at a time): a message
+	// already merged and not yet taken occupies the ONE external slot. Merging
+	// another here would let the in-process queue grow past sessionInboxTakeBudget
+	// across successive loads (the idle poller re-loads every tick), and the
+	// single take point would then inject 2-3 external messages into one request.
+	// The remainder stays pending ON DISK (no delivered marker is written), so
+	// the next boundary after the take loads the next message.
 	theJobs.mu.Lock()
-	for _, m := range out {
+	// Only notices from THIS session's inbox occupy the slot: another session's
+	// pending external notice (a shared process, a sibling test) must not block
+	// this inbox from loading, and vice versa.
+	pendingExternal := 0
+	for _, n := range theJobs.notices {
+		if n.External != nil && n.External.Dir == dir {
+			pendingExternal++
+		}
+	}
+	allowed := sessionInboxTakeBudget - pendingExternal
+	if allowed < 0 {
+		allowed = 0
+	}
+	merged := out
+	if len(merged) > allowed {
+		merged = merged[:allowed]
+	}
+	for _, m := range merged {
 		theJobs.notices = append(theJobs.notices, JobNotice{
 			Status:   JobRunning, // no job produced this fact; nothing has exited
 			External: &ExternalMessage{ID: m.ID, SessionID: m.SessionID, Dir: m.Dir, Message: m.Message, Source: m.Source, CreatedAt: m.CreatedAt},
 		})
 	}
 	theJobs.mu.Unlock()
+	out = merged
 
 	for _, m := range out {
 		if err := sessionInboxAppend(f, sessionMessageRecord{Kind: sessionMessageRecordDelivered, ID: m.ID}); err != nil {

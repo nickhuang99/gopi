@@ -82,7 +82,44 @@ const (
 	// catch a spoken word does not define the room, short enough that an
 	// abandoned console is not left recording while the floor settles.
 	voiceSilenceCalibrationWindows = 2
+
+	// voiceFloorAdaptiveBlockMS is the block the WINDOW SPLIT's adaptive noise
+	// measurement is taken in: the same 128 ms block voiceCapturePeakWindowMS
+	// names for the trailing-silence peak (Rule 14 — one width), so "how loud is
+	// the room" is read on the same grain on both sides of the cut rule.
+	voiceFloorAdaptiveBlockMS = 128
 )
+
+// voiceWindowSplitFloorDBFS is the ONE formula both the `/voice` silence bound
+// and the window-split cut rule use to answer "is this audio silence?", given
+// the noise floor measured from a window of audio.
+//
+// THE FORMULA (task 01a20cad's chatVoiceSilenceVAD, reused rather than
+// re-derived — artifacts/vad-research/report.md §5 方案 2): the room's noise is
+// the QUIETEST thing seen, and speech is voiceSilenceNoiseFloorFactor (3) times
+// that; the result never falls below voiceSilenceThresholdFloorDBFS (-50 dBFS),
+// which is what makes the arithmetic safe in a digitally silent room (0×3 = 0).
+//
+// `noiseAmplitude` is in PCM16 counts (the unit voiceWindowPCMEnergy reports and
+// voicePCM16AmplitudeAtDBFS derives). `settled` is false until enough audio has
+// been folded in to have a floor at all (voiceSilenceCalibrationWindows blocks):
+// until then the ABSOLUTE floor alone decides — the conservative cold start, so
+// the first windows of a session are never judged against an unmeasured room.
+//
+// IT IS ONE FUNCTION (Rule 14): chatVoiceSilenceVAD.thresholdAmplitude calls it
+// with its running minimum, voiceWindowPlan.floor calls it with the window's own
+// noise block measurement, and the two cannot drift into two opinions of what
+// counts as silence.
+func voiceAdaptiveSilenceFloor(noiseAmplitude float64, settled bool) float64 {
+	abs := voicePCM16AmplitudeAtDBFS(voiceSilenceThresholdFloorDBFS)
+	if !settled {
+		return abs
+	}
+	if adaptive := noiseAmplitude * voiceSilenceNoiseFloorFactor; adaptive > abs {
+		return adaptive
+	}
+	return abs
+}
 
 // voiceChatWindowEnergy is what a recorder reports about the window it just
 // produced: how loud it was, and how much audio it carried.
@@ -224,13 +261,7 @@ func newChatVoiceSilenceVADWithLimit(limitSeconds int, source string) *chatVoice
 // whole point of adapting (a fixed threshold either never fires there, leaving
 // the original defect live, or fires on the room's own noise during speech).
 func (v *chatVoiceSilenceVAD) thresholdAmplitude() float64 {
-	if v.windows < voiceSilenceCalibrationWindows {
-		return v.thresholdFloor
-	}
-	if adaptive := v.floorAmplitude * voiceSilenceNoiseFloorFactor; adaptive > v.thresholdFloor {
-		return adaptive
-	}
-	return v.thresholdFloor
+	return voiceAdaptiveSilenceFloor(v.floorAmplitude, v.windows >= voiceSilenceCalibrationWindows)
 }
 
 // observe folds ONE window into the accumulator and answers whether the mode

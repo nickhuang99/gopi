@@ -909,7 +909,7 @@ func chatNativeUsage(word string) (string, bool) {
 		// /VOICE's block lives in chat_voice.go: the word, the window length the
 		// recorder enforces and the refusal sentences are one const block's
 		// reading, and /help voice must document the SAME window the loop keeps.
-		return voiceChatUsage, true
+		return voiceChatUsageText(), true
 	case chatTtsCommandName:
 		// /TTS's block lives in chat_tts.go — one definition, shared by the
 		// table entry, /help tts and the REPL arm.

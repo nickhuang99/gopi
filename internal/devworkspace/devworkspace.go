@@ -382,6 +382,27 @@ type Config struct {
 	// sentence then carries no scope clause at all, which is the pre-existing
 	// wording for every caller with no row to compare against.
 	RowRepo string
+	// TargetBranch is the SUBMITTER'S DECLARED working branch (`task submit
+	// --branch NAME`, recorded as `deliverable.target_branch`): the feature
+	// branch this row develops on, created from the integration base when it
+	// does not exist yet and checked out in this workspace.
+	//
+	// EMPTY IS THE PRE-EXISTING SHAPE, byte for byte: the workspace stands on
+	// the integration branch (GroundBranch empty, BaseBranch base) and the
+	// delivery pushes base — every row that declared no branch behaves exactly
+	// as it did before this field existed.
+	//
+	// NON-EMPTY means THREE things at once, and the same name is all three on
+	// purpose:
+	//   · the ref the workspace STANDS ON (Open checks it out, creating it at
+	//     the current HEAD when absent — a reused workspace keeps the branch's
+	//     own accumulated commits);
+	//   · the branch the DELIVERY PUSHES (ResolveDeliveryDestination is told
+	//     the name, so the push targets it instead of base; a server destination
+	//     takes it exactly as it takes base);
+	//   · NOT the rebase point: `pull --rebase` still integrates the
+	//     integration base, which is the same rule GroundBranch already obeys.
+	TargetBranch string
 	// Log receives one line per step; nil = no narration.
 	Log io.Writer
 }
@@ -832,6 +853,28 @@ func Open(ctx context.Context, cfg Config) (Result, error) {
 			return res, err
 		}
 		branch = ground
+	} else if target := strings.TrimSpace(cfg.TargetBranch); target != "" {
+		// THE DECLARED WORKING BRANCH WINS over the integration branch: the
+		// submitter asked this row to develop ON `target`, so the ground is put
+		// there — created at the cloned HEAD when the ref does not exist yet
+		// (a brand-new feature branch starts from the integration base), and
+		// checked out as it stands when it does (a second row on the same
+		// feature branch continues its commits). The pull below still rebases
+		// onto the INTEGRATION base (baseBranchOf never returns the target:
+		// TargetBranch is not GroundBranch, and Branch is the target only when
+		// the caller named it, so baseBranchOf's `b != GroundBranch` branch
+		// would return it — see baseBranchOf's callers: it is passed
+		// cfg.BaseBranch which is the integration branch on this channel).
+		if target == baseBranchOf(cfg, branch) {
+			// The submitter named the integration branch itself: the ordinary
+			// shape, no private branch to stand on.
+			if err := standOnBranch(ctx, dir, target); err != nil {
+				return res, err
+			}
+		} else if err := checkOutGroundBranch(ctx, dir, target); err != nil {
+			return res, err
+		}
+		branch = target
 	} else if base := baseBranchOf(cfg, branch); branch != base {
 		if err := standOnBranch(ctx, dir, base); err != nil {
 			return res, err
@@ -1020,6 +1063,11 @@ func AttemptDelivery(ctx context.Context, cfg Config, dir string) (Result, *Bloc
 		// the push addresses — see the ADDRESS-vs-DESTINATION comment below, and
 		// publishGround's own: the delivery's one destination is `base`.
 		branch = g
+	} else if t := strings.TrimSpace(cfg.TargetBranch); t != "" {
+		// THE DECLARED WORKING BRANCH is BOTH the address and the destination:
+		// the run develops on it and the delivery publishes it, so the result
+		// reports the branch the workspace really stands on (the same name).
+		branch = t
 	}
 	if branch == "" {
 		b, err := currentBranch(ctx, dir)
@@ -1061,7 +1109,17 @@ func AttemptDelivery(ctx context.Context, cfg Config, dir string) (Result, *Bloc
 	// and this loop pushes what the measurement names: the integration branch for
 	// a server, the run's own task branch for a local project. See that file for
 	// the three classes of project and the measured reason each exists.
-	dest := ResolveDeliveryDestination(ctx, cfg.deliveryPoint(), base, cfg.TaskID)
+	// THE DESTINATION IS THE DECLARED WORKING BRANCH when the row named one:
+	// ResolveDeliveryDestination is told the ref this delivery wants to push
+	// (`base` otherwise), so the probe asks the destination about THAT ref and
+	// the push targets it. A server destination accepts a new branch exactly as
+	// it accepts the integration branch (the probe's criterion is the branch's
+	// own checked-out state, never its name) — see ResolveDeliveryDestination.
+	destBase := base
+	if t := strings.TrimSpace(cfg.TargetBranch); t != "" {
+		destBase = t
+	}
+	dest := ResolveDeliveryDestination(ctx, cfg.deliveryPoint(), destBase, cfg.TaskID)
 	res.pushDestination = dest
 	res.printf(cfg.Log, "destination: %s", dest.Why)
 	build := strings.TrimSpace(cfg.Build)

@@ -269,7 +269,7 @@ func taskSubmitForwardRow(opts TaskSubmitOptions, repo string, attManifest []Tas
 		Status:             taskStatusPending,
 		CreatedAt:          now,
 		UpdatedAt:          now,
-		Deliverable:        taskDeliverableSubmitJSON(repo, attManifest),
+		Deliverable:        taskDeliverableSubmitJSONFor(repo, "", strings.TrimSpace(opts.TargetBranch), attManifest),
 		DeliverableVersion: deliverableVersionKnown,
 	}
 }
