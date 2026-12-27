@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>gopi — work is a ledger row, not a chat window</title>
+<style>
+:root{--bg:#0b1016;--panel:#121a24;--line:#243245;--txt:#e6edf3;--dim:#8b9bb0;--accent:#58c4a8;--blue:#6aa6ff;--amber:#f0b45a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.6 ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.wrap{max-width:1080px;margin:0 auto;padding:32px 20px 64px}
+header{text-align:center;padding:28px 0 18px}
+h1{font-size:42px;margin:0 0 8px;letter-spacing:-.02em}
+.sub{color:var(--dim);font-size:17px;max-width:720px;margin:0 auto 18px}
+.badges span{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:2px 10px;margin:0 4px;font-size:12px;color:var(--dim)}
+.cta{display:inline-block;margin-top:18px;background:var(--accent);color:#07130f;font-weight:700;text-decoration:none;padding:10px 20px;border-radius:8px}
+.cta.alt{background:transparent;color:var(--txt);border:1px solid var(--line);margin-left:8px}
+.flow{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:28px 0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;position:relative}
+.card .n{font:700 12px ui-monospace,monospace;color:var(--accent)}
+.card h3{margin:4px 0 6px;font-size:15px}
+.card p{margin:0;color:var(--dim);font-size:13px}
+.card:not(:last-child):after{content:"→";position:absolute;right:-14px;top:44%;color:var(--accent);font-size:18px;z-index:2}
+section{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px;margin:16px 0}
+h2{margin:0 0 6px;font-size:20px}
+.note{color:var(--dim);font-size:13px;margin:0 0 14px}
+table{width:100%;border-collapse:collapse;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--dim);font-weight:600}
+.pill{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:700}
+.p-completed{background:#12352b;color:var(--accent)}.p-claimed{background:#332a13;color:var(--amber)}.p-pending{background:#1b2738;color:var(--blue)}
+pre{background:#080d13;border:1px solid var(--line);border-radius:8px;padding:14px;overflow:auto;font:12.5px/1.55 ui-monospace,monospace;color:#cfe0f0}
+pre .k{color:var(--accent)}pre .d{color:var(--dim)}pre .w{color:var(--amber)}
+.tabs{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}
+button.tab{background:#0b1016;color:var(--dim);border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer;font:13px ui-monospace,monospace}
+button.tab.on{background:#1c3540;color:var(--accent);border-color:var(--accent)}
+footer{text-align:center;color:var(--dim);font-size:12px;margin-top:32px}
+a{color:var(--blue)}
+@media(max-width:780px){.flow{grid-template-columns:1fr}.card:after{display:none}h1{font-size:32px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>gopi</h1>
+  <p class="sub">A single Go binary coding agent that keeps the books.<br>Work becomes a <strong>row in a ledger</strong>, a worker runs it in its own git clone, and the lesson is remembered next time.</p>
+  <div class="badges"><span>MIT</span><span>Go 1.24+</span><span>No CGO</span><span>Zero runtime dependencies</span></div>
+  <div>
+    <a class="cta" href="https://github.com/nickhuang99/gopi">View source on GitHub</a>
+    <a class="cta alt" href="https://github.com/nickhuang99/gopi/discussions">Give feedback</a>
+  </div>
+</header>
+
+<div class="flow">
+  <div class="card"><div class="n">01</div><h3>File the work</h3><p>A task is a row in a SQLite ledger with a state machine — not a stretch of chat that vanishes on compaction.</p></div>
+  <div class="card"><div class="n">02</div><h3>Isolate the run</h3><p>A worker claims the row and runs in its own linked worktree on <code>task/&lt;id&gt;</code>.</p></div>
+  <div class="card"><div class="n">03</div><h3>Self-merge delivery</h3><p>Sync with master, commit, leave a clean tree; merge is a separate reviewed step.</p></div>
+  <div class="card"><div class="n">04</div><h3>Remember the lesson</h3><p>Distilled experience goes into memory so the next run does not re-derive it.</p></div>
+</div>
+
+<section>
+  <h2>The ledger, live</h2>
+  <p class="note">A read-only replay of a real ledger shape. Click a row to see what the worker actually did.</p>
+  <table id="rows">
+    <thead><tr><th>ID</th><th>Task</th><th>State</th><th>Branch / worktree</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</section>
+
+<section>
+  <h2>What the worker did</h2>
+  <div class="tabs" id="tabs"></div>
+  <pre id="out"></pre>
+</section>
+
+<section>
+  <h2>Three commands to first reply</h2>
+  <p class="note">One API key is all it takes. Full install alternatives: <a href="https://github.com/nickhuang99/gopi/blob/master/INSTALL.md">INSTALL.md</a>.</p>
+  <pre><span class="k">curl</span> -fsSL https://raw.githubusercontent.com/nickhuang99/gopi/master/install.sh | sh
+<span class="k">gopi</span> config setup                <span class="d"># creates ~/.gopi/settings.json (template) + the ledger</span>
+<span class="k">$EDITOR</span> ~/.gopi/settings.json    <span class="d"># add your API key, then: gopi chat</span></pre>
+</section>
+
+<section>
+  <h2>Honest boundaries</h2>
+  <p class="note">gopi is opinionated about delegation. It is not a hosted service, not multi-tenant, and not for people who want to approve every edit.</p>
+  <p style="margin:0;color:var(--dim)">Commands run, files are edited, commits and pushes happen without asking. What still requires a human is narrow: an irreversible git ref move, a signal to a process it does not own, a destructive system operation. <a href="https://github.com/nickhuang99/gopi/blob/master/CONTRIBUTING.md">Contributing</a> · <a href="https://github.com/nickhuang99/gopi/discussions">Discussions</a></p>
+</section>
+
+<footer>Static replay — no API key, no backend, no tracking. <a href="https://github.com/nickhuang99/gopi">nickhuang99/gopi</a></footer>
+</div>
+<script>
+const rows = [
+  {id:"01a2b601", task:"Retry when Google serves a non-search landing page", state:"completed",
+   branch:"task/01a2b601 · commit 0a35e6acb",
+   out:`$ go test ./internal/... -run TestLandingPageRetry
+36 passed
+$ git log -1 --oneline
+0a35e6acb fix(websearch): treat any non-/search google path as "not searched"
+$ curl -4 https://api.github.com/repos/nickhuang99/gopi/issues/4
+"state": "closed"`,
+   note:"Lesson stored: check the landing URL, not just a hardcoded doodle marker."},
+  {id:"01a2943c", task:"Release notification to collaborators", state:"completed",
+   branch:"task/01a2943c · mail sent",
+   out:`$ gopi notify --peer sager --session 55d2a500 ... --message "..."
+queued on sager: message 06948b0343307dae
+$ send_mail.py --in-reply-to "<original Message-ID>" ...
+RELAY SEND OK <gopi-release-notify-reply@example.invalid>
+$ gopi task update 01a2943c --status completed`,
+   note:"Lesson stored: always carry In-Reply-To / References to stay in the email thread."},
+  {id:"01a2b530", task:"Fix transfer.html city-name lookup (bug report)", state:"completed",
+   branch:"task/01a2b530 · h3mtxt-fork",
+   out:`$ gopi task submit "transfer.html only matches same-name station" --tags bug
+01a2b530-9622-7dd2-8e24-676c9010ac5d
+$ make test-budget PKGS='./internal/...'
+PASS
+$ git status --porcelain
+(empty)  # clean tree, ready for delivery`,
+   note:"Lesson stored: a clean worktree is the deliverable; dirty is an error, never swept."},
+  {id:"01a2b62e", task:"Add good-first-issue labels + Discussions welcome", state:"claimed",
+   branch:"task/01a2b62e · origin/master b5564dab",
+   out:`$ gh api repos/nickhuang99/gopi/issues/3 --method POST -f labels[]='good first issue'
+"labels": [{"name": "good first issue"}]
+$ gh api repos/nickhuang99/gopi/issues/4 --method POST -f labels[]='good first issue'
+$ git push origin master
+b5564dab docs: README landing page, CONTRIBUTING, issue templates`,
+   note:"Lesson stored: once the landing page is fixed, external feedback can finally arrive."},
+  {id:"01a2b6ff", task:"Evaluate static demo page for GitHub Pages", state:"pending",
+   branch:"unclaimed · ready to dispatch",
+   out:`$ gopi task next
+01a2b6ff  [next]  static demo page (pure HTML+CSS+JS, no API key)
+$ gopi task update 01a2b6ff --status claimed
+claimed by worker on task/01a2b6ff`,
+   note:"This page is the result of that row."}
+];
+const tb=document.querySelector('#rows tbody'), tabs=document.getElementById('tabs'), out=document.getElementById('out');
+function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;')}
+function show(r){
+  tabs.innerHTML=rows.map((x,i)=>`<button class="tab ${x.id===r.id?'on':''}" data-i="${i}">${esc(x.id)}</button>`).join('');
+  out.innerHTML=`<span class="d"># ${esc(r.task)}\n# branch: ${esc(r.branch)}\n</span>`+esc(r.out)+`\n\n<span class="d"># memory: ${esc(r.note)}</span>`;
+  tabs.querySelectorAll('button').forEach(b=>b.onclick=()=>show(rows[+b.dataset.i]));
+}
+tb.innerHTML=rows.map(r=>`<tr data-id="${r.id}" style="cursor:pointer"><td>${r.id}</td><td>${esc(r.task)}</td><td><span class="pill p-${r.state}">${r.state}</span></td><td>${esc(r.branch.split(' · ')[0])}</td></tr>`).join('');
+tb.querySelectorAll('tr').forEach(tr=>tr.onclick=()=>show(rows.find(r=>r.id===tr.dataset.id)));
+show(rows[0]);
+</script>
+</body>
+</html>
