@@ -180,47 +180,213 @@ is refused before any request is sent.
 it, for every knob, is in [`CONFIG.md`](CONFIG.md); `gopi --help-env` prints the same
 catalog from the binary.
 
-### Voice input — a second, separate account (optional)
+### Why DeepSeek, and why cache-hit rate is the whole ballgame
 
-Speech-to-text is **not** DeepSeek. It runs against **Volcengine (ByteDance)**, which is a
-separate service with a separate account — billed separately. Voice input is **optional in
-the sense that nothing else depends on it**: no other command reads this configuration, and
-every command that does not transcribe works with none of it set.
+A coding agent is not a chatbot: it re-sends a growing context on **every** request
+of a long run. Measured on a real 61-request worker run, the per-request prompt ranged from
+66,198 tokens to 108,579 — and across the whole run, 98.43% of everything sent was
+already seen. So the price that decides what an agent costs is not the output
+price. It is **the price of a cache-hit input token**.
 
-**But a missing or empty `audio_engine` is NOT "off".** It resolves to the **default**
-engine `recording` — the cloud **batch** engine (`volc.seedasr.auc`) — which **uploads**
-your audio. Its credential is one API key, resolved on three rungs:
-`audio_engine_param.recording.api_key`, then a key file named by `$GOPI_AUDIO_KEY_FILE` /
-`audio_engine_param.recording.key_file`, then the **legacy** file `~/.doubao/apikey.txt`.
-That last rung is why "nothing configured" is not "nothing sent": a machine that ever ran
-another doubao tool still has that file and will upload. The run refuses **before**
-capturing audio only when no rung yields a key (measured 2026-11-30 with an empty `$HOME`:
-`doubao engine needs an API key: <path>`).
+Here is the rate card gopi ships (元 per 1M tokens; `internal/pricing/pricing.go`):
 
-`settings.example.json` selects **`sauc`** — the v3 **streaming** engine
-(`volc.seedasr.sauc.duration`), whose credential is the **legacy console pair** (app id +
-access token), not the single API key. Fill in the pair below, or point
-`$GOPI_AUDIO_KEY_FILE` at your own pair file; with neither, a `sauc` run is refused before
-anything is sent (measured 2026-11-30:
-`the sauc engine needs a credential (<path>): ... no such file or directory`). Set
-`"audio_engine": "recording"` for the batch engine, or use `--engine local` to keep audio
-on this machine.
+| | cache hit | input miss | output |
+|---|---|---|---|
+| **DeepSeek-V4.1-Flash** (off-peak) | **0.02** | 1 | 4 |
+| DeepSeek-V4.1-Flash (peak, 2×) | 0.04 | 2 | 8 |
+| GLM-5.3-flash (list) | 0.23 | 0.8 | 2.8 |
+| GLM-5.3-flash (5折 window) | 0.115 | 0.4 | 1.4 |
 
-```jsonc
-"audio_engine": "sauc",
-"audio_engine_param": {
-  "sauc": {
-    "endpoint": "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async",
-    "resource_id": "volc.seedasr.sauc.duration",
-    "app_id": "your-volcengine-app-id",
-    "token":  "your-volcengine-access-token"
-  },
-  "streaming": {
-    "app_id": "your-volcengine-app-id",
-    "token":  "your-volcengine-access-token"
-  }
-}
+A cache hit on DeepSeek is **0.02** against 0.115–0.23 elsewhere: 5.8× to 11.5× cheaper on
+the one line item that dominates. That is the whole reason this project is built
+around DeepSeek and only *understands* other models. It is not a compatibility
+limitation we are proud of — it is a measurement.
+
+The consequence is visible per session, priced against the official page:
+
+```console
+$ gopi session stats <session-id> --cost
+cache          98.43% hit (5.28M) / 84K miss
+total cost     0.3601 元 @ CNY
+  cache hit    0.1057 元  (5.28M tokens)
+  input miss   0.0842 元  (84K tokens)
+  output       0.1703 元  (43K tokens)
+money split    29.3% / 23.4% / 47.3%
 ```
+
+Read that first pair: **62.8× more tokens, 1.26× the money.** 5.28M cached tokens cost
+0.1057 元; the 84K that missed cost 0.0842 元. Had those 5.28M been billed as misses,
+the same run would have cost **5.54 元 instead of 0.36 元** — a 15× swing, from nothing
+but whether the provider's cache held. That is not a tuning detail; it is the
+difference between an agent you can leave running and one you cannot.
+
+Two honest qualifications. **The 98.43% is DeepSeek's server-side prompt cache**, read
+from the API's own usage fields — not something gopi implements. gopi's contribution is
+to measure it, price it, and refuse to report a number it did not observe (see
+[`examples/token-and-cache/`](examples/token-and-cache/), where our own tokenizer
+matches the server's billed count on 61 of 61 requests, diff `+0`). And **gopi does
+speak GLM** — `glm-*` model names route to the Anthropic-compatible endpoint
+(`internal/deepseek/claude_client.go`), and the card above is in the binary so a session
+billed during a promotion is priced at that promotion, not at today's list price. Use
+GLM if you want; we just do not pretend the two cost the same.
+
+### Which model provider to point it at
+
+The three rows below are the providers with a real story here; anything else you may have
+read is either a compatible re-skin (last row) or something gopi has no evidence for.
+
+| Provider | How it is wired | What you need | Status |
+|---|---|---|---|
+| **DeepSeek** (recommended — gopi is built around it) | first-class, priced per the card above | a key from <https://platform.deepseek.com/> (**the registration line is the section above** — there is nothing else to install) | **supported** |
+| **GLM** (Zhipu) | `glm-*` names route to the Anthropic-compatible endpoint | a key from <https://bigmodel.cn/>, `"model": "glm-5.3-flash"` | **supported** |
+| **Tencent hy4** (`hy4-preview`) | Anthropic-compatible endpoint | your own endpoint and key | **connects, not priced** — it has no rate card entry, so gopi reports the session but does not compute its cost |
+| anything Anthropic- or OpenAI-shaped | `gopi tool proxy` (see [README.md](README.md) § What it can do) | — | your own arrangement, not a gopi claim |
+
+**The one model name you have to remember is `deepseek-flash`.** It *is*
+DeepSeek-V4.1-Flash. Older guides name `deepseek-v4-flash` and `deepseek-v4-pro`; both
+are **historical names** that now route to that same model at the same price, so a
+settings file carrying them needs no change — they are one route, not three options to
+choose between.
+
+The whole file is three lines:
+
+```json
+{ "api_key": "sk-...", "base_url": "https://api.deepseek.com/anthropic", "model": "deepseek-flash" }
+```
+
+### Voice input (optional, and it is NOT DeepSeek)
+
+Dictation is a **separate subsystem with its own account and its own bill**. Two
+engines, and neither is the LLM provider:
+
+| Engine | Weights on disk | Audio leaves the machine | What you need |
+|---|---|---|---|
+| `--engine recording` (**default**; legacy alias `doubao`) | **0 B** — nothing to download | **yes**, uploaded | a Volcengine (ByteDance) **API key** (录音文件识别, `volc.seedasr.auc`) |
+| `--engine sauc` (what `settings.example.json` selects) | **0 B** | **yes**, uploaded | the **legacy console pair** — app id + access token (`volc.seedasr.sauc.duration`) |
+| `--engine local` | **1.7 GB on disk** (910 MB loaded per run) | **no** | those files, plus a ~6 MB runtime you build |
+
+**Cloud engine.** Speech-to-text is Volcengine (the 豆包 / Doubao ASR service), not
+DeepSeek. Different vendor, different console, different invoice.
+
+**Where to get the credential, and which engine to pick.** Open
+<https://console.volcengine.com/speech/new/overview?projectName=default> — the Doubao
+speech console overview, which is where the service is activated. That single link is the
+one we have a source for — the vendor's own billing page states it in words: 免费试用及服务开通等操作均需手动前往豆包语音控制台开启 — and we deliberately do not
+print a deeper URL with a resource id baked into it. **Take the engine you see in the
+console menu as the authority** — we are not going to invent a menu path for you.
+
+**Use `recording`.** It is the default, it needs **one** API key, it downloads nothing,
+and it is the path we actually ran. Only pick `sauc` if you already have the legacy
+console pair (app id + token) and specifically want the v3 streaming product — a
+different product line with a different credential shape. A settings fragment that
+works:
+
+```json
+{ "audio_engine": "recording", "audio_engine_param": { "recording": { "api_key": "..." } } }
+```
+
+One note on that fragment. `settings.example.json` selects `sauc`, and that is **not a
+mistake**: its own `_voice_optional` comment explains both product lines and both
+credential shapes in full — what is missing is an INSTALL-level pointer, which is what
+you are reading.
+
+**An empty `audio_engine` is not "off" — it is the default.** A missing or blank
+`audio_engine` resolves to `recording`, the cloud **batch** engine, which uploads to
+`https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit`. Its credential is one
+API key, looked up on three rungs: `audio_engine_param.recording.api_key`, then a key
+file named by `$GOPI_AUDIO_KEY_FILE` / `audio_engine_param.recording.key_file`, then
+the **legacy** file `~/.doubao/apikey.txt` — so a machine that ever ran another doubao
+tool will upload without any voice configuration of its own. The run refuses *before*
+capturing audio only when **no** rung yields a key (measured 2026-11-30 with an empty
+`$HOME`: `doubao engine needs an API key: <path>`). Nothing else in gopi is affected
+either way: every command that does not transcribe never touches this subsystem.
+
+**`settings.example.json` selects `sauc`**, so the endpoint and resource id it carries
+*are* read. `sauc` is the v3 **streaming** engine and takes a different credential
+shape — the legacy console **pair** (`audio_engine_param.sauc.app_id` + `.token`, or
+the legacy file `~/.doubao/v2_voice.env`). That endpoint does not take the single API
+key above: the vendor answers it with HTTP 403 `requested resource not granted` (recorded
+in `internal/config/audio_engine_param.go` from a 2026-10-13 measurement — **not** re-measured
+on 2026-11-30, because a run with no pair refuses pre-flight and cannot reach the wire; what
+*was* measured that day is the pair channel itself: with a dummy app id + token filled in, the
+credential check passed, 32000 bytes were captured, and the endpoint refused the WebSocket
+upgrade with `401 Unauthorized: {"error":"load grant: requested grant not found in SaaS
+storage"}` — i.e. the pair is the credential it reads, and a wrong pair fails at the wire,
+not at the pre-flight check). With no pair configured, a
+`sauc` run is refused before anything is sent (measured 2026-11-30, empty `$HOME`:
+`the sauc engine needs a credential (<path>): … no such file or directory`, naming the
+file it looked for). Set `"audio_engine": "recording"` to get the batch engine back.
+
+**Local engine.** Fun-ASR-Nano (SAN-M encoder + Qwen3-0.6B) running on your own CPU
+through the official FunASR **llama.cpp** runtime — 1.7 GB of weights on disk
+(910 MB loaded per run) that never leave disk, and no audio leaves the machine. Same clip, same scorer, measured:
+
+```
+Fun-ASR-Nano (local)   CER 1.58%   at 0.32x realtime
+whisper-small          CER 5.14%   at 0.95x realtime
+whisper-medium         CER 2.77%   at 3.4x  realtime
+```
+
+That is better accuracy than whisper-medium at a tenth of its compute cost. The
+catch is honest and it is deployment, not quality: **you have to obtain the
+weights — 1.7 GB on disk — and compile a C++ runtime.** gopi does not ship either, and does not download
+them for you.
+
+Where gopi looks for a local deployment, in order:
+
+```
+<gopi profile>/voice           i.e. ~/.gopi/voice   ← what it prefers
+$HOME/work/funasr-models                            ← legacy, read-only
+```
+
+When neither is there it loads nothing, names the missing file, and prints the
+directory to put it in — plus the way to need none of it (`--engine doubao`).
+close to 2 GB of weights plus a foreign runtime is a normal thing *not* to have installed,
+and gopi treats it that way rather than as a broken install.
+
+**If you do not want dictation at all, ignore this section entirely.** Nothing else
+in gopi touches it. Background: `devdoc/doubao-audio-endpoint-credential-config.md`
+and `devdoc/audio-engine-config-surface.md`.
+
+---
+
+### Using voice: talk to it, and hear its reply (1/2/3)
+
+`gopi chat` already runs with its tools on. Two voice features sit on top, and both
+work with **one key** — the DeepSeek key you already set — when the model endpoint is
+DeepSeek:
+
+**Dictation (speech → text).** Inside `gopi chat`:
+
+1. Type `/voice` and press Enter — voice mode starts (the status line turns to `rec`).
+2. Talk. Each transcript is appended to the editing line as it is recognised; the
+   screen shows `rec` while recording and `stt` while transcribing.
+3. Press **Esc** to stop, then **Enter** to send the line. (`/voice stop` also stops.
+   Typing `/v` opens a completion menu with two entries, `/voice` and `/version` —
+   write `/voice` or pick it and press Enter.)
+
+**Spoken replies (text → speech).** `/tts` is **ON by default for a DeepSeek model**
+(the model's final reply is read aloud after each turn):
+
+- `/tts` — toggle on/off for this session
+- `/tts off` — stop speaking (use this in an open-plan office)
+- `/tts on` — speak again
+- `/tts status` — the current state
+
+Turn it off for good in one of three channels: `--no-tts` on the command line,
+`GOPI_CHAT_TTS=0` in the environment, or `"chat_tts": false` in `settings.json`
+(the row in [CONFIG.md](CONFIG.md)). A non-DeepSeek model starts with `/tts` OFF and
+says nothing; `/tts` never speaks the reasoning stream, only the final reply, and it
+skips speaking while `/voice` is recording.
+
+**Where the settings file lives, per OS.** Linux (and macOS *if* you build from
+source; untested) — `~/.gopi/settings.json`. On Windows use WSL and the Linux path
+applies; a native Windows build does not exist. Setting `GOPI_HOME=/some/dir` moves
+the whole profile to `/some/dir/.gopi/` (settings, ledger and sessions together);
+`GOPI_SETTINGS` points at one specific settings file. `gopi config show` prints
+which file is actually in force.
+
+---
 
 ---
 

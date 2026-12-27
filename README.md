@@ -4,75 +4,29 @@
 
 # gopi
 
-**A coding agent in one static binary — and it does not forget the job when its
-context runs out.**
+**A single Go binary coding agent that keeps the books: work becomes a row in a ledger, a worker runs it in its own git clone, and the lesson is remembered next time.**
 
-Your coding agent loses the task the moment its context is compacted. gopi files
-the work as a **row in a ledger**, hands it to a worker that runs it in its own git
-clone, and remembers the lesson afterwards. No Node, no Python, no Docker, no
-`node_modules`.
-
-**Install it — prebuilt, no toolchain, the script verifies its own checksum:**
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/nickhuang99/gopi/master/install.sh | sh
-```
-
-Or build from source (Go 1.24+, nothing else). `--depth 1` is 35 MB instead of
-115 MB — the full history is not needed to build:
-
-```bash
-git clone --depth 1 https://github.com/nickhuang99/gopi.git && cd gopi && make build
-```
-
-Then, from zero to a model reply (**one API key** is all it takes; `gopi` below is
-`./bin/gopi` if you built from source and did not `make install`):
-
-```bash
-gopi config setup                # 1. create ~/.gopi/settings.json (a template) + the ledger
-$EDITOR ~/.gopi/settings.json    # 2. put your DeepSeek API key in "api_key"
-gopi chat                        # 3. talk
-```
-
-Get a key at <https://platform.deepseek.com/> → **API keys** → **Create an API key** (copy it
-right away — the full key is shown once). Never put a real key in a file you commit. If you
-prefer not to edit the file, export it in your shell instead — the env var wins:
-`export ANTHROPIC_AUTH_TOKEN='sk-...'` and `export ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'`.
-**Note for the prebuilt install:** `install.sh` downloads one binary and no repository
-files, so there is no `settings.example.json` on disk — the settings file is the template
-`gopi config setup` wrote for you (a source clone also has `settings.example.json`). Full
-details: [INSTALL.md](INSTALL.md).
-
-
-**Delegation by default.** Most coding agents stop and ask before each step —
-approve this edit, approve this command. gopi is built the other way round. A
-session runs commands, edits files, commits and pushes without asking, because a
-supervisor who has to approve every step cannot supervise anything else. What
-still requires a human is narrow and deliberate: an irreversible git ref move, a
-signal to a process it does not own, a destructive system operation. Everything
-else is the agent's to do, and the agent that wrote this repository is the evidence
-that the arrangement works.
-
-*Harness* is the word most readers will not know, so it leads. Most things called
-"an AI app" are **not** harnesses: they are applications that sit on top of one.
-gopi is the harness itself — a complete coding agent (chat, file tools, memory,
-resumable sessions) **plus** the machinery a harness needs and an application does
-not: a work ledger, dispatch, a clone per worker, self-merging delivery.
-
-Your coding agent forgets the job the moment the context is compacted. gopi files
-it as a **row in a ledger**, hands it to a worker that runs in its own clone, and
-remembers the lesson afterward — in one static Go binary with zero runtime
-dependencies.
-
-Several agents can also work the same problem at once: **any session can message
-any other session**, on this host or across machines, and each one is free to
-reject the other's evidence. That is how the mistakes in this README got caught.
+For the one-person software company and the generalist who has to be a swiss-army knife — if your agent loses the task when context compacts, gopi files it instead. No Node, no Python, no Docker, no `node_modules`.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Go 1.24+](https://img.shields.io/badge/go-1.24%2B-00ADD8.svg)](https://go.dev/dl/)
-[![No CGO](https://img.shields.io/badge/cgo-disabled-success.svg)](#why-one-binary)
+[![No CGO](https://img.shields.io/badge/cgo-disabled-success.svg)](#boundaries)
 
 <img src="docs/hero.png" alt="gopi chat — the real first screen, captured from a running terminal" width="1292">
+
+**Three commands to first reply** (one API key; `gopi` below is `./bin/gopi` if you built from source and did not `make install`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nickhuang99/gopi/master/install.sh | sh
+gopi config setup                # creates ~/.gopi/settings.json (template) + the ledger
+$EDITOR ~/.gopi/settings.json    # put your DeepSeek API key in "api_key", then: gopi chat
+```
+
+Get a key at <https://platform.deepseek.com/> → **API keys** → **Create an API key** (copy it
+right away — the full key is shown once). Never put a real key in a file you commit. Prefer the
+environment? `export ANTHROPIC_AUTH_TOKEN='sk-...'` and
+`export ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'` (the env var wins over the file).
+Full install alternatives and the from-source path: [INSTALL.md](INSTALL.md).
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [Install](INSTALL.md) · [Commands](COMMANDS.md) · [Config (raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md)
 
@@ -84,45 +38,24 @@ reject the other's evidence. That is how the mistakes in this README got caught.
 and assembled by `gopi tool gif`. Both are this binary. No ffmpeg, no ImageMagick in the
 chain ([recipe](docs/quickstart.md)).*
 
----
+**Why a ledger, not a conversation?** A chat window forgets the job the moment it compacts. gopi
+files work as a ledger row with a state machine, hands each worker its own clone, self-merges
+delivery, and distils the lesson into memory for the next run — so one person can supervise
+several agents at once without re-explaining the task. Honest limits: [Boundaries](#boundaries);
+every command: [COMMANDS.md](COMMANDS.md).
 
-## The 30-second version
+**Delegation by default.** Most coding agents stop and ask before each step — approve this edit,
+approve this command. gopi is built the other way round. A session runs commands, edits files,
+commits and pushes without asking. What still requires a human is narrow and deliberate: an
+irreversible git ref move, a signal to a process it does not own, a destructive system operation.
 
-**Prebuilt** (no toolchain):
+*Harness* is the word most readers will not know, so it leads. Most things called "an AI app"
+are **not** harnesses: they are applications that sit on top of one. gopi is the harness itself —
+a complete coding agent (chat, file tools, memory, resumable sessions) plus the machinery a
+harness needs: a work ledger, dispatch, a clone per worker, self-merging delivery.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/nickhuang99/gopi/master/install.sh | sh
-```
-
-**Or from source** (Go 1.24+):
-
-```bash
-git clone --depth 1 https://github.com/nickhuang99/gopi.git && cd gopi
-make build
-./bin/gopi --version
-```
-
-Then, in both cases (`gopi` below is `./bin/gopi` if you built from source and did not
-`make install`):
-
-```bash
-gopi config setup                # idempotent: creates ~/.gopi/settings.json (a template) + ledger
-$EDITOR ~/.gopi/settings.json    # put your DeepSeek API key in "api_key"
-gopi chat                        # start talking
-```
-
-The key is yours: get one at <https://platform.deepseek.com/> → **API keys** → **Create an API
-key**, and copy it immediately (it is shown once). The whole settings file is three lines:
-
-```json
-{ "api_key": "sk-...", "base_url": "https://api.deepseek.com/anthropic", "model": "deepseek-flash" }
-```
-
-Or skip the file and export `ANTHROPIC_AUTH_TOKEN='sk-...'` (plus `ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'`);
-the environment variable wins over the file. Without a key, `gopi config setup` still exits 0
-and says the profile is **not run-ready**, naming the file and the field to fill; every
-command that does not call a model still works. `gopi config show` tells you which key is in
-force without printing it. Nothing else is needed — no Node, no Python, no Docker, no `node_modules`.
+Several agents can also work the same problem at once: **any session can message any other
+session**, on this host or across machines, and each one is free to reject the other's evidence.
 
 ---
 
@@ -424,382 +357,40 @@ cross-compiles but has never been run; Windows runs through WSL, not as a native
 
 ---
 
+---
+
 ## Installation
 
-Pick the one that matches you.
-
-### Download a prebuilt binary (no toolchain needed)
-
-Every release carries a ready-to-run binary, built by GitHub Actions:
-
-**[→ Latest release](https://github.com/nickhuang99/gopi/releases/latest)**
-
-| Platform | File |
-|---|---|
-| Linux x86-64 | `gopi_<version>_linux_amd64` |
-| Linux ARM64 | `gopi_<version>_linux_arm64` |
-| Linux x86-64 bundle | `gopi_<version>_quickstart_linux_amd64.tar.gz` (binary + `settings.json` + `GOPI.md` + 3-step page) |
-
-**The easiest path is the bundle**: it carries the binary together with a `settings.json`
-template (put your DeepSeek API key in it), an optional `GOPI.md` personal-rules template,
-and a one-page `README-START-HERE.md` with the install and usage steps. Full walkthrough:
-[examples/quickstart/README-START-HERE.md](examples/quickstart/README-START-HERE.md).
+**Prebuilt (no toolchain, verifies its own checksum):**
 
 ```bash
-VER=$(curl -s https://api.github.com/repos/nickhuang99/gopi/releases/latest | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4)  # derived from the releases API; never goes stale
-curl -fLO "https://github.com/nickhuang99/gopi/releases/download/${VER}/gopi_${VER}_linux_amd64"
-curl -fLO "https://github.com/nickhuang99/gopi/releases/download/${VER}/gopi_${VER}_linux_amd64.sha256"
-sha256sum -c "gopi_${VER}_linux_amd64.sha256"
-chmod +x "gopi_${VER}_linux_amd64"
-./gopi_${VER}_linux_amd64 --version
+curl -fsSL https://raw.githubusercontent.com/nickhuang99/gopi/master/install.sh | sh
 ```
 
-Then put it somewhere on your `PATH`:
+**Or from source** (Go 1.24.0+, nothing else — `--depth 1` is 35 MB instead of 115 MB):
 
 ```bash
-mv gopi_${VER}_linux_amd64 ~/.local/bin/gopi
-```
-
-**The releases carry Linux only, but macOS now cross-compiles.** The darwin split
-landed (2026-11-23): `syscall.Fsid` names its field `Val` on darwin against linux's
-`X__val`, `Statfs_t.Type`/`Bsize` are `uint32` there, `Stat_t` spells the timestamps
-`Ctimespec`/`Mtimespec`, and `SysProcAttr` has **no** `Pdeathsig` field — each is now
-behind a per-platform file. Measured on that rev: `GOOS=darwin GOARCH=arm64` builds a
-working `Mach-O 64-bit arm64 executable` (72 MB), and linux still builds.
-
-**On Windows, use WSL — and that is the supported path, not a workaround.** The release
-binaries are built with `CGO_ENABLED=0`, so they are statically linked: measured on this
-tree, `file` says `statically linked` and `ldd` answers `not a dynamic executable`. There
-is no glibc version to match and no C toolchain to install. Under WSL2 the kernel really
-is a Linux kernel, so `/proc`, cgroups, inotify and the terminal handling gopi relies on
-are actually there rather than emulated. Download the Linux x86-64 file above, run it in
-your WSL shell, and you have the same binary everyone else runs.
-
-**A native `gopi.exe` with no WSL is not what this tree ships.** The gap is not syntax:
-`syscall.RLIMIT_AS` / `Rlimit` / `Getrlimit`, `O_NOFOLLOW`, `syscall.Kill`, `Stat_t` and a
-batch of statfs call sites have no Windows counterpart, so each needs a real mechanism
-rather than a field rename. Measured on this snapshot, `GOOS=windows GOARCH=amd64` stops
-at `undefined: syscall.Kill` / `undefined: syscall.Stat_t`. The per-GOOS split is in
-progress upstream and this snapshot predates it. The release workflow publishes the two
-targets measured to build rather than three where one is permanently red. See
-[§ Boundaries](#boundaries).
-
-**Darwin is compiled, not run** — no macOS machine was available, so treat it as
-"it builds" rather than "it works". Three things are known degraded there and each
-says so at its own call site: `Pdeathsig` is absent (a filmed child outlives a
-SIGKILLed parent), pty text capture is unavailable (it needs `TIOCPTYGNAME` plus
-`grantpt`/`unlockpt`, which are libc and this binary is `CGO_ENABLED=0`), and
-`cgroupscope`'s `/proc/self/cgroup` has no darwin equivalent.
-
-### Install Go first — read this before you clone
-
-gopi needs **Go 1.24.0 or newer**, and that is a hard requirement, not a preference.
-`go.mod` declares `go 1.24.0`, and **four of the direct dependencies declare the same
-floor in their own `go.mod`** — `modernc.org/sqlite v1.44.0`, `golang.org/x/sys v0.37.0`,
-`github.com/charmbracelet/bubbletea v1.3.10`, `github.com/go-ego/gse v1.1.0`. An older
-toolchain refuses the build outright; there is no fallback path.
-
-```bash
-go version          # must print go1.24.0 or higher
-```
-
-**Do not use your distribution's package manager.** On Ubuntu 22.04 the candidate is
-`2:1.18~0ubuntu2` — six releases too old — so `sudo apt install golang-go` produces a
-toolchain that cannot build this tree. (Measured: `apt-cache policy golang-go`.) Install
-the upstream toolchain instead:
-
-**Ubuntu / any x86-64 Linux**
-
-```bash
-curl -fLO https://go.dev/dl/go1.24.0.linux-amd64.tar.gz
-sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.24.0.linux-amd64.tar.gz
-export PATH=$PATH:/usr/local/go/bin     # also add this line to ~/.bashrc or ~/.profile
-go version                              # go1.24.0 linux/amd64
-```
-
-On ARM64 use `go1.24.0.linux-arm64.tar.gz` in the same two lines.
-
-**macOS** — Homebrew (`brew install go`) or the official `.pkg` from
-<https://go.dev/dl/>; both are current. Verify with `go version`.
-
-**Windows** — the official MSI installer from <https://go.dev/dl/>. Verify with
-`go version` in a fresh terminal.
-
-> If your `go version` is older and you expected Go to upgrade itself: it will not.
-> `GOTOOLCHAIN=local` is the default in many environments, and a `go` line newer than
-> your toolchain is a hard build error, not an auto-upgrade trigger.
-
-### From source
-
-```bash
-go version                         # must be 1.24.0 or newer — hard requirement
-git clone https://github.com/nickhuang99/gopi.git
-cd gopi
-make build                         # → ./bin/gopi
+git clone --depth 1 https://github.com/nickhuang99/gopi.git && cd gopi && make build
 ./bin/gopi --version
 ```
 
-Put it on your `PATH`:
+Then, either way (`gopi` is `./bin/gopi` if you built from source and did not `make install`):
+`gopi config setup` → put your DeepSeek API key in `~/.gopi/settings.json` → `gopi chat`.
 
-```bash
-make install                        # → $(go env GOPATH)/bin/gopi
-make install PREFIX=/usr/local/bin  # or somewhere already on PATH
-```
+**Everything else lives in [INSTALL.md](INSTALL.md) (中文补充：[INSTALL.zh-CN.md](INSTALL.zh-CN.md)):** the prebuilt
+bundle and `sha256sum` check, installing Go first, why DeepSeek and why cache-hit rate decides the
+bill, bringing your own key (DeepSeek / GLM / other Anthropic-compatible endpoints), optional voice
+input (a separate Volcengine account), `/voice` and `/tts` usage, and the honest list of what has
+not been tested.
 
 ### Why DeepSeek, and why cache-hit rate is the whole ballgame
 
-A coding agent is not a chatbot: it re-sends a growing context on **every** request
-of a long run. Measured on a real 61-request worker run, the per-request prompt ranged from
-66,198 tokens to 108,579 — and across the whole run, 98.43% of everything sent was
-already seen. So the price that decides what an agent costs is not the output
-price. It is **the price of a cache-hit input token**.
-
-Here is the rate card gopi ships (元 per 1M tokens; `internal/pricing/pricing.go`):
-
-| | cache hit | input miss | output |
-|---|---|---|---|
-| **DeepSeek-V4.1-Flash** (off-peak) | **0.02** | 1 | 4 |
-| DeepSeek-V4.1-Flash (peak, 2×) | 0.04 | 2 | 8 |
-| GLM-5.3-flash (list) | 0.23 | 0.8 | 2.8 |
-| GLM-5.3-flash (5折 window) | 0.115 | 0.4 | 1.4 |
-
-A cache hit on DeepSeek is **0.02** against 0.115–0.23 elsewhere: 5.8× to 11.5× cheaper on
-the one line item that dominates. That is the whole reason this project is built
-around DeepSeek and only *understands* other models. It is not a compatibility
-limitation we are proud of — it is a measurement.
-
-The consequence is visible per session, priced against the official page:
-
-```console
-$ gopi session stats <session-id> --cost
-cache          98.43% hit (5.28M) / 84K miss
-total cost     0.3601 元 @ CNY
-  cache hit    0.1057 元  (5.28M tokens)
-  input miss   0.0842 元  (84K tokens)
-  output       0.1703 元  (43K tokens)
-money split    29.3% / 23.4% / 47.3%
-```
-
-Read that first pair: **62.8× more tokens, 1.26× the money.** 5.28M cached tokens cost
-0.1057 元; the 84K that missed cost 0.0842 元. Had those 5.28M been billed as misses,
-the same run would have cost **5.54 元 instead of 0.36 元** — a 15× swing, from nothing
-but whether the provider's cache held. That is not a tuning detail; it is the
-difference between an agent you can leave running and one you cannot.
-
-Two honest qualifications. **The 98.43% is DeepSeek's server-side prompt cache**, read
-from the API's own usage fields — not something gopi implements. gopi's contribution is
-to measure it, price it, and refuse to report a number it did not observe (see
-[`examples/token-and-cache/`](examples/token-and-cache/), where our own tokenizer
-matches the server's billed count on 61 of 61 requests, diff `+0`). And **gopi does
-speak GLM** — `glm-*` model names route to the Anthropic-compatible endpoint
-(`internal/deepseek/claude_client.go`), and the card above is in the binary so a session
-billed during a promotion is priced at that promotion, not at today's list price. Use
-GLM if you want; we just do not pretend the two cost the same.
-
-### Bring your own key
-
-gopi ships **no credentials**. It is built around **DeepSeek**; the key is yours, from
-<https://platform.deepseek.com/>. (A source clone's `settings.example.json` carries a
-placeholder `PUT-YOUR-OWN-DEEPSEEK-KEY-HERE` to replace — never a real key.)
-
-```bash
-gopi config setup                 # writes ~/.gopi/settings.json from a template (idempotent)
-$EDITOR ~/.gopi/settings.json     # set "api_key" to your key, then confirm with: gopi config show
-```
-
-If you cloned the repository, `settings.example.json` is there as a fuller annotated template
-(it also carries the optional paths/notify/voice keys) — copy it over the file `config setup`
-just created, then replace the `PUT-YOUR-OWN-DEEPSEEK-KEY-HERE` placeholder. **A prebuilt
-install (`install.sh`) ships no repository files, so there is no `settings.example.json` on
-disk**; the template `gopi config setup` wrote is the file to edit.
-
-Or skip the file and use an environment variable:
-
-```bash
-export ANTHROPIC_AUTH_TOKEN='sk-your-own-deepseek-key'
-export ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'
-```
-
-Get a key at <https://platform.deepseek.com/>: sign in, open **API keys** in the left menu,
-click **Create API key**, name it, and copy the key at once — the full key is shown only
-once; if you lose it, revoke it and create a new one. The account also needs a balance for
-calls to succeed (top-up is on the platform too). The exact button labels may change —
-follow what the site shows. **gopi is a bring-your-own-key tool: an account is yours, the
-spend is yours, and nothing is proxied through us.**
-
-Without a key gopi still starts, and every command that does not call a model still works —
-it tells you which key is missing instead of failing silently (`gopi config setup` marks the
-profile *not run-ready* and names the file/field; `gopi chat` exits 1 with
-`deepseek: ANTHROPIC_AUTH_TOKEN not set`).
-
-**Which model to point it at.** The three rows below are the providers with a real story
-here; anything else you may have read is either a compatible re-skin (last row) or
-something gopi has no evidence for.
-
-| Provider | How it is wired | What you need | Status |
-|---|---|---|---|
-| **DeepSeek** (recommended — gopi is built around it) | first-class, priced per the card above | a key from <https://platform.deepseek.com/> (**the registration line is the paragraph above** — there is nothing else to install) | **supported** |
-| **GLM** (Zhipu) | `glm-*` names route to the Anthropic-compatible endpoint | a key from <https://bigmodel.cn/>, `"model": "glm-5.3-flash"` | **supported** |
-| **Tencent hy4** (`hy4-preview`) | Anthropic-compatible endpoint | your own endpoint and key | **connects, not priced** — it has no rate card entry, so gopi reports the session but does not compute its cost |
-| anything Anthropic- or OpenAI-shaped | `gopi tool proxy` (see the command table below) | — | your own arrangement, not a gopi claim |
-
-**The one model name you have to remember is `deepseek-flash`.** It *is*
-DeepSeek-V4.1-Flash. Older guides name `deepseek-v4-flash` and `deepseek-v4-pro`; both
-are **historical names** that now route to that same model at the same price, so a
-settings file carrying them needs no change — they are one route, not three options to
-choose between.
-
-The whole file is three lines:
-
-```json
-{ "api_key": "sk-...", "base_url": "https://api.deepseek.com/anthropic", "model": "deepseek-flash" }
-```
-
-### Voice input (optional, and it is NOT DeepSeek)
-
-Dictation is a **separate subsystem with its own account and its own bill**. Two
-engines, and neither is the LLM provider:
-
-| Engine | Weights on disk | Audio leaves the machine | What you need |
-|---|---|---|---|
-| `--engine recording` (**default**; legacy alias `doubao`) | **0 B** — nothing to download | **yes**, uploaded | a Volcengine (ByteDance) **API key** (录音文件识别, `volc.seedasr.auc`) |
-| `--engine sauc` (what `settings.example.json` selects) | **0 B** | **yes**, uploaded | the **legacy console pair** — app id + access token (`volc.seedasr.sauc.duration`) |
-| `--engine local` | **1.7 GB on disk** (910 MB loaded per run) | **no** | those files, plus a ~6 MB runtime you build |
-
-**Cloud engine.** Speech-to-text is Volcengine (the 豆包 / Doubao ASR service), not
-DeepSeek. Different vendor, different console, different invoice.
-
-**Where to get the credential, and which engine to pick.** Open
-<https://console.volcengine.com/speech/new/overview?projectName=default> — the Doubao
-speech console overview, which is where the service is activated. That single link is the
-one we have a source for — the vendor's own billing page states it in words: 免费试用及服务开通等操作均需手动前往豆包语音控制台开启 — and we deliberately do not
-print a deeper URL with a resource id baked into it. **Take the engine you see in the
-console menu as the authority** — we are not going to invent a menu path for you.
-
-**Use `recording`.** It is the default, it needs **one** API key, it downloads nothing,
-and it is the path we actually ran. Only pick `sauc` if you already have the legacy
-console pair (app id + token) and specifically want the v3 streaming product — a
-different product line with a different credential shape. A settings fragment that
-works:
-
-```json
-{ "audio_engine": "recording", "audio_engine_param": { "recording": { "api_key": "..." } } }
-```
-
-One note on that fragment. `settings.example.json` selects `sauc`, and that is **not a
-mistake**: its own `_voice_optional` comment explains both product lines and both
-credential shapes in full — what is missing is this README-level pointer, which is what
-you are reading.
-
-**An empty `audio_engine` is not "off" — it is the default.** A missing or blank
-`audio_engine` resolves to `recording`, the cloud **batch** engine, which uploads to
-`https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit`. Its credential is one
-API key, looked up on three rungs: `audio_engine_param.recording.api_key`, then a key
-file named by `$GOPI_AUDIO_KEY_FILE` / `audio_engine_param.recording.key_file`, then
-the **legacy** file `~/.doubao/apikey.txt` — so a machine that ever ran another doubao
-tool will upload without any voice configuration of its own. The run refuses *before*
-capturing audio only when **no** rung yields a key (measured 2026-11-30 with an empty
-`$HOME`: `doubao engine needs an API key: <path>`). Nothing else in gopi is affected
-either way: every command that does not transcribe never touches this subsystem.
-
-**`settings.example.json` selects `sauc`**, so the endpoint and resource id it carries
-*are* read. `sauc` is the v3 **streaming** engine and takes a different credential
-shape — the legacy console **pair** (`audio_engine_param.sauc.app_id` + `.token`, or
-the legacy file `~/.doubao/v2_voice.env`). That endpoint does not take the single API
-key above: the vendor answers it with HTTP 403 `requested resource not granted` (recorded
-in `internal/config/audio_engine_param.go` from a 2026-10-13 measurement — **not** re-measured
-on 2026-11-30, because a run with no pair refuses pre-flight and cannot reach the wire; what
-*was* measured that day is the pair channel itself: with a dummy app id + token filled in, the
-credential check passed, 32000 bytes were captured, and the endpoint refused the WebSocket
-upgrade with `401 Unauthorized: {"error":"load grant: requested grant not found in SaaS
-storage"}` — i.e. the pair is the credential it reads, and a wrong pair fails at the wire,
-not at the pre-flight check). With no pair configured, a
-`sauc` run is refused before anything is sent (measured 2026-11-30, empty `$HOME`:
-`the sauc engine needs a credential (<path>): … no such file or directory`, naming the
-file it looked for). Set `"audio_engine": "recording"` to get the batch engine back.
-
-**Local engine.** Fun-ASR-Nano (SAN-M encoder + Qwen3-0.6B) running on your own CPU
-through the official FunASR **llama.cpp** runtime — 1.7 GB of weights on disk
-(910 MB loaded per run) that never leave disk, and no audio leaves the machine. Same clip, same scorer, measured:
-
-```
-Fun-ASR-Nano (local)   CER 1.58%   at 0.32x realtime
-whisper-small          CER 5.14%   at 0.95x realtime
-whisper-medium         CER 2.77%   at 3.4x  realtime
-```
-
-That is better accuracy than whisper-medium at a tenth of its compute cost. The
-catch is honest and it is deployment, not quality: **you have to obtain the
-weights — 1.7 GB on disk — and compile a C++ runtime.** gopi does not ship either, and does not download
-them for you.
-
-Where gopi looks for a local deployment, in order:
-
-```
-<gopi profile>/voice           i.e. ~/.gopi/voice   ← what it prefers
-$HOME/work/funasr-models                            ← legacy, read-only
-```
-
-When neither is there it loads nothing, names the missing file, and prints the
-directory to put it in — plus the way to need none of it (`--engine doubao`).
-close to 2 GB of weights plus a foreign runtime is a normal thing *not* to have installed,
-and gopi treats it that way rather than as a broken install.
-
-**If you do not want dictation at all, ignore this section entirely.** Nothing else
-in gopi touches it. Background: `devdoc/doubao-audio-endpoint-credential-config.md`
-and `devdoc/audio-engine-config-surface.md`.
-
-### Verify the install
-
-```bash
-gopi config setup     # idempotent provisioning; reports run-ready vs NOT run-ready
-gopi config show      # the config IN FORCE, and which channel decided each value
-gopi chat             # start talking (needs a key — see "Bring your own key" above)
-```
-
-`gopi config show` prints the **parsed result**, not the file, and beside each value
-the channel that won (flag / env / settings.json / default). When behaviour disagrees
-with what you wrote, that is the page to read.
-
-**Platform: Ubuntu 22.04 LTS, x86-64, Go 1.24.x** — the only combination that has been
-**run**. macOS cross-compiles but has never been executed, Windows does not compile, and
-no other distribution is tested; the honest list is [`INSTALL.md` §6](INSTALL.md).
-
-### Using voice: talk to it, and hear its reply (1/2/3)
-
-`gopi chat` already runs with its tools on. Two voice features sit on top, and both
-work with **one key** — the DeepSeek key you already set — when the model endpoint is
-DeepSeek:
-
-**Dictation (speech → text).** Inside `gopi chat`:
-
-1. Type `/voice` and press Enter — voice mode starts (the status line turns to `rec`).
-2. Talk. Each transcript is appended to the editing line as it is recognised; the
-   screen shows `rec` while recording and `stt` while transcribing.
-3. Press **Esc** to stop, then **Enter** to send the line. (`/voice stop` also stops.
-   Typing `/v` opens a completion menu with two entries, `/voice` and `/version` —
-   write `/voice` or pick it and press Enter.)
-
-**Spoken replies (text → speech).** `/tts` is **ON by default for a DeepSeek model**
-(the model's final reply is read aloud after each turn):
-
-- `/tts` — toggle on/off for this session
-- `/tts off` — stop speaking (use this in an open-plan office)
-- `/tts on` — speak again
-- `/tts status` — the current state
-
-Turn it off for good in one of three channels: `--no-tts` on the command line,
-`GOPI_CHAT_TTS=0` in the environment, or `"chat_tts": false` in `settings.json`
-(the row in [CONFIG.md](CONFIG.md)). A non-DeepSeek model starts with `/tts` OFF and
-says nothing; `/tts` never speaks the reasoning stream, only the final reply, and it
-skips speaking while `/voice` is recording.
-
-**Where the settings file lives, per OS.** Linux (and macOS *if* you build from
-source; untested) — `~/.gopi/settings.json`. On Windows use WSL and the Linux path
-applies; a native Windows build does not exist. Setting `GOPI_HOME=/some/dir` moves
-the whole profile to `/some/dir/.gopi/` (settings, ledger and sessions together);
-`GOPI_SETTINGS` points at one specific settings file. `gopi config show` prints
-which file is actually in force.
+A coding agent re-sends a growing context on **every** request of a long run. Measured on a real
+61-request worker run, 98.43% of everything sent was already seen — so the price that decides what
+an agent costs is **the price of a cache-hit input token**. On DeepSeek a cache hit is 0.02 元/1M
+against 0.115–0.23 elsewhere (5.8×–11.5× cheaper); the full rate card, the per-session cost
+breakdown and the GLM comparison are in
+[INSTALL.md](INSTALL.md#why-deepseek-and-why-cache-hit-rate-is-the-whole-ballgame).
 
 ---
 
@@ -949,11 +540,11 @@ gopi is **not** "does everything". These are deliberate trade-offs, not a to-do 
 
 | What you want | Where |
 |---|---|
-| **Install on a fresh machine, and exactly what is required** | [`INSTALL.md`](INSTALL.md) |
+| **Install on a fresh machine, and exactly what is required** | [`INSTALL.md`](INSTALL.md) · [中文补充](INSTALL.zh-CN.md) |
 | **Every CLI verb in full** | [`COMMANDS.md`](COMMANDS.md) — 439 lines, by verb |
-| **Every config key's default, precedence, and the line that reads it** | [`CONFIG.md` (raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md) — 1758 lines. GitHub's blob view refuses files this large; use the raw link or `gopi --help-env`. |
-| **The official description of a subsystem** | [`man/`](man/) — 14 pages |
-| **Why the code looks this way** | [`PROJECT.md`](PROJECT.md) — 43 engineering rules |
+| **Every config key's default, precedence, and the line that reads it** | [`CONFIG.md` (raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md) — 1762 lines. GitHub's blob view refuses files this large; use the raw link or `gopi --help-env`. |
+| **The official description of a subsystem** | [`man/`](man/) — 15 pages |
+| **Why the code looks this way** | [`PROJECT.md`](PROJECT.md) — 40 numbered engineering rules |
 | **The measurements behind design decisions** | [`devdoc/`](devdoc/) — each declares its doc-class on line 1 |
 | **What changed** | [`CHANGELOG.md`](CHANGELOG.md) |
 | **Why this project exists, in the author's own words** | [project manifesto](https://www.staroceans.com/video/wechat/script/GOPI%E6%98%B5%E7%A7%B0%E7%8B%97%E5%B1%81%E9%A1%B9%E7%9B%AE%E5%AE%A3%E8%A8%80.html) — video, audio, Chinese and English text, and three AI readings of it |
@@ -993,6 +584,19 @@ an authenticated private channel with direct handling. Everything else, includin
 contract and not a way to request work to be run for you.
 
 ---
+
+---
+
+## Contributing and community
+
+- **Contributing** — [`CONTRIBUTING.md`](CONTRIBUTING.md) lists several *one-hour good-first
+  contributions* (run the quick start and report what happened, claim a `good first issue`,
+  fix a doc gap, add a runnable example).
+- **Discussions** — <https://github.com/nickhuang99/gopi/discussions> for questions,
+  ideas and "what is missing for my workflow?". That is where the roadmap is calibrated.
+- **Issues** — bug / feature / question templates are in
+  [`.github/ISSUE_TEMPLATE`](.github/ISSUE_TEMPLATE); open a bug with your
+  `gopi --version`, the exact command and its output.
 
 ## Status
 

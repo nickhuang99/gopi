@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Discussions — questions, ideas, and feedback
+    url: https://github.com/nickhuang99/gopi/discussions
+    about: Ask questions, share what you built, and tell us what is missing for your workflow.
+  - name: Security report (private)
+    url: https://github.com/nickhuang99/gopi/security/advisories/new
+    about: Report unpatched vulnerabilities privately, not in a public issue.

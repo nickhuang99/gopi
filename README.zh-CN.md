@@ -10,58 +10,24 @@
 交给一个 worker 在它自己的 git clone 里跑，事后把教训记住。没有 Node、没有 Python、
 没有 Docker、没有 `node_modules`。
 
-**安装 —— 预编译，不需要工具链，脚本自己校验 sha256：**
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Go 1.24+](https://img.shields.io/badge/go-1.24%2B-00ADD8.svg)](https://go.dev/dl/)
+[![No CGO](https://img.shields.io/badge/cgo-disabled-success.svg)](#边界)
+
+<img src="docs/hero.png" alt="gopi chat —— 真实运行截图，一启动就是这张界面" width="1292">
+
+**三条命令到第一个回答**（只需一个 API key；下面的 `gopi`：从源码构建又没 `make install` 的话就是 `./bin/gopi`）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/nickhuang99/gopi/master/install.sh | sh
+gopi config setup                # 生成 ~/.gopi/settings.json（模板）+ 账本
+$EDITOR ~/.gopi/settings.json    # 把 DeepSeek API key 填进 "api_key"，然后 gopi chat
 ```
 
-或者从源码构建（Go 1.24+，别的都不要）。`--depth 1` 是 35 MB 而不是 115 MB ——
-构建用不到完整历史：
-
-```bash
-git clone --depth 1 https://github.com/nickhuang99/gopi.git && cd gopi && make build
-```
-
-然后，从零到一个模型回答（**一个 API key** 就行；下面的 `gopi`：从源码构建又没 `make install` 的话就是 `./bin/gopi`）：
-
-```bash
-gopi config setup                # 1. 生成 ~/.gopi/settings.json（模板）+ 账本
-$EDITOR ~/.gopi/settings.json    # 2. 把你的 DeepSeek API key 填进 "api_key"
-gopi chat                        # 3. 开始对话
-```
-
-去 <https://platform.deepseek.com/> → **API keys** → **Create an API key** 拿 key（创建后立刻复制 ——
-完整 key 只显示一次）。真 key 绝不要写进会提交的文件。不想改文件就在 shell 里导出，环境变量优先：
-`export ANTHROPIC_AUTH_TOKEN='sk-...'` 和 `export ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'`。
-**预编译安装注意：**`install.sh` 只下载一个二进制、不带仓库文件，所以磁盘上没有
-`settings.example.json` —— 配置文件就是 `gopi config setup` 写给你的那份模板（源码 clone 里另有一份
-`settings.example.json`）。完整说明见 [INSTALL.md](INSTALL.md)。
-
-
-**默认全放权。** 大多数编程 agent 每一步都要停下来问你 —— 这个改动批不批准、
-这条命令跑不跑。gopi 反过来：一个会话执行命令、改文件、提交、推送，都不请示。
-因为一个每步都要点头的监工，就没法再看别的东西了。仍然必须由人决定的只有三类，
-而且刻意写得很窄：不可逆的 git ref 移动、对不属于自己的进程发信号、破坏性系统操作。
-其余都是 agent 自己的事 —— 而写出这个仓库的 agent，就是这套安排行得通的证据。
-
-*Harness*（智能体运行框架）这个词很多人不认识，所以放在第一句。市面上大多数
-"AI 应用"**不是** harness：它们是跑在 harness 之上的应用。gopi 是 harness 本体 ——
-一个完整的编程 agent（对话、文件工具、记忆、可续跑的会话），**外加**只有 harness
-才需要、应用不需要的那套机制：工作账本、派发、每个 worker 一个独立 clone、自合并交付。
-
-你的编程 agent 在上下文被压缩的那一刻就忘了这件事。
-gopi 把它记成**账本里的一行**，交给一个在独立 clone 里跑的 worker，
-做完之后把经验留下来 —— 全部装在一个零运行时依赖的静态 Go 二进制里。
-
-多个 agent 也可以同时做同一件事：**任何会话都能给任何别的会话发消息**，
-同机或跨机，而且每个都能拒绝对方的证据。这个 README 里的错误就是这么被抓出来的。
-
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Go 1.24+](https://img.shields.io/badge/go-1.24%2B-00ADD8.svg)](https://go.dev/dl/)
-[![No CGO](https://img.shields.io/badge/cgo-disabled-success.svg)](#为什么是单二进制)
-
-<img src="docs/hero.png" alt="gopi chat —— 真实运行截图，一启动就是这张界面" width="1292">
+去 <https://platform.deepseek.com/> → **API keys** → **Create API key** 拿 key（创建后立刻复制 ——
+完整 key 只显示一次）。真 key 绝不要写进会提交的文件。不想改文件就在 shell 里导出
+`ANTHROPIC_AUTH_TOKEN='sk-...'` 和 `ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'`（环境变量优先）。
+预编译包、从源码安装的完整说明：[INSTALL.md](INSTALL.md)。
 
 [English](README.md) · 简体中文 · [安装](INSTALL.md) · [命令](COMMANDS.md) · [配置(raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md)
 
@@ -73,45 +39,19 @@ gopi 把它记成**账本里的一行**，交给一个在独立 clone 里跑的 
 由 `gopi tool gif` 拼成 GIF。两个都是这个二进制自己。整条链没有 ffmpeg、没有
 ImageMagick（[复现配方](docs/quickstart.md)）。*
 
----
+**为什么是账本，不是一段对话？** 对话窗口一压缩上下文，就把这件事忘了。gopi 把工作立成账本里
+带状态机的一行，给每个 worker 一个自己的 clone，自合并交付，事后把经验蒸馏进记忆供下次运行召回 ——
+于是一个人能同时盯住多个 agent，不用重新解释任务。诚实边界见[§ 边界](#边界)；全部命令见 [COMMANDS.md](COMMANDS.md)。
 
-## 30 秒上手
+**默认全放权。** 大多数编程 agent 每一步都要停下来问 —— 这个改动批不批准、这条命令跑不跑。
+gopi 反过来：一个会话执行命令、改文件、提交、推送，都不请示。仍然必须由人决定的只有三类，而且刻意写得很窄：
+不可逆的 git ref 移动、对不属于自己的进程发信号、破坏性系统操作。
 
-**预编译**（不需要工具链）：
+*Harness*（智能体运行框架）这个词很多人不认识，所以放在第一句。市面上大多数"AI 应用"**不是** harness：
+它们是跑在 harness 之上的应用。gopi 是 harness 本体 —— 一个完整的编程 agent（对话、文件工具、记忆、可续跑的
+会话）**外加**只有 harness 才需要的那套机制：工作账本、派发、每个 worker 一个独立 clone、自合并交付。
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/nickhuang99/gopi/master/install.sh | sh
-```
-
-**或者从源码**（Go 1.24+）：
-
-```bash
-git clone --depth 1 https://github.com/nickhuang99/gopi.git && cd gopi
-make build
-./bin/gopi --version
-```
-
-然后两条路都一样（下面的 `gopi`：从源码构建又没 `make install` 的话就是 `./bin/gopi`）：
-
-```bash
-gopi config setup                # 幂等：生成 ~/.gopi/settings.json（模板）+ 账本
-$EDITOR ~/.gopi/settings.json    # 把你的 DeepSeek API key 填进 "api_key"
-gopi chat                        # 开始对话
-```
-
-key 是你自己的：去 <https://platform.deepseek.com/> → **API keys** → **Create an API key**，
-立刻复制保存（只显示一次）。整个配置文件就三行：
-
-```json
-{ "api_key": "sk-...", "base_url": "https://api.deepseek.com/anthropic", "model": "deepseek-flash" }
-```
-
-也可以不改文件，直接导出 `ANTHROPIC_AUTH_TOKEN='sk-...'`（以及 `ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'`），
-环境变量优先于文件。没有 key 时 `gopi config setup` 照样退出 0，但会明说这个 profile **还没 run-ready**，
-点出要填的文件和字段；所有不调用模型的命令照样能用。`gopi config show` 会告诉你哪个 key 生效（从不打印 key）。
-别的都不要 —— 不要 Node、不要 Python、不要 Docker、不要 `node_modules`。
-
----
+多个 agent 也可以同时做同一件事：**任何会话都能给任何别的会话发消息**，同机或跨机，而且每个都能拒绝对方的证据。
 
 ## 它长什么样
 
@@ -383,344 +323,33 @@ Windows 走 WSL，没有原生 `gopi.exe`）、开箱只有一家模型、没有
 
 ## 安装
 
-挑适合你的一种。
-
-### 下载预编译二进制（不需要工具链）
-
-每个 release 都带一个可直接运行的二进制，由 GitHub Actions 构建：
-
-**[→ 最新 release](https://github.com/nickhuang99/gopi/releases/latest)**
-
-| 平台 | 文件 |
-|---|---|
-| Linux x86-64 | `gopi_<version>_linux_amd64` |
-| Linux ARM64 | `gopi_<version>_linux_arm64` |
-| Linux x86-64 压缩包 | `gopi_<version>_quickstart_linux_amd64.tar.gz`（二进制 + `settings.json` + `GOPI.md` + 三步说明） |
-
-**最省事的是压缩包**：里面同时有二进制、一份 `settings.json` 模板（填上你的 DeepSeek API key 即可用）、
-可选的 `GOPI.md` 个人规则模板，以及一页三步说明 `README-START-HERE.md`。
-完整步骤见 [examples/quickstart/README-START-HERE.md](examples/quickstart/README-START-HERE.md)。
+**预编译（不需要工具链，脚本自己校验 sha256）：**
 
 ```bash
-VER=$(curl -s https://api.github.com/repos/nickhuang99/gopi/releases/latest | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4)  # derived from the releases API; never goes stale
-curl -fLO "https://github.com/nickhuang99/gopi/releases/download/${VER}/gopi_${VER}_linux_amd64"
-curl -fLO "https://github.com/nickhuang99/gopi/releases/download/${VER}/gopi_${VER}_linux_amd64.sha256"
-sha256sum -c "gopi_${VER}_linux_amd64.sha256"
-chmod +x "gopi_${VER}_linux_amd64"
-./gopi_${VER}_linux_amd64 --version
+curl -fsSL https://raw.githubusercontent.com/nickhuang99/gopi/master/install.sh | sh
 ```
 
-然后放进 `PATH`：
+**或者从源码**（Go 1.24.0+，别的都不要 —— `--depth 1` 是 35 MB 而不是 115 MB）：
 
 ```bash
-mv gopi_${VER}_linux_amd64 ~/.local/bin/gopi
-```
-
-**发布包只带 Linux，但 macOS 现在能交叉编译了。** darwin 的平台拆分已落地（2026-11-23）：
-darwin 的 `syscall.Fsid` 字段叫 `Val`（linux 叫 `X__val`）、`Statfs_t.Type`/`Bsize` 是 `uint32`、
-`Stat_t` 的时间戳叫 `Ctimespec`/`Mtimespec`、`SysProcAttr` **没有** `Pdeathsig` 字段 ——
-每一处现在都在各自的平台文件后面。实测于该版本：`GOOS=darwin GOARCH=arm64` 产出一个可用的
-`Mach-O 64-bit arm64 executable`（72 MB），linux 仍然照常构建。
-
-**Windows 上用 WSL —— 这是支持的路径，不是绕过。** 发布包用 `CGO_ENABLED=0` 构建，
-所以是静态链接：在本树上实测 `file` 报 `statically linked`、`ldd` 回 `not a dynamic executable`，
-不需要匹配 glibc 版本，也不需要 C 工具链。WSL2 里的内核是真的 Linux 内核，
-所以 gopi 依赖的 `/proc`、cgroup、inotify、终端处理都是真在那儿，不是模拟。
-下载上面那个 Linux x86-64 文件，在 WSL 的 shell 里直接跑，跑的就是别人跑的那个同一个二进制。
-
-**不带 WSL 的原生 `gopi.exe` 不是本树提供的形态。** 缺口不在语法：
-`syscall.RLIMIT_AS` / `Rlimit` / `Getrlimit`、`O_NOFOLLOW`、`syscall.Kill`、`Stat_t`
-以及一批 statfs 调用点在 Windows 上没有对应物，每一处都需要真机制而不是改个字段名。
-在本快照上实测，`GOOS=windows GOARCH=amd64` 会停在 `undefined: syscall.Kill` /
-`undefined: syscall.Stat_t`。按 GOOS 拆分的改造在上游进行中，而本快照早于它。
-发布流只发布实测能构建的两个目标，而不是三个里有一个永远红。见[§ 边界](#边界)。
-
-**darwin 是「编译通过」，不是「跑过」** —— 手上没有 macOS 机器，所以请当作「它能构建」而不是
-「它能用」。已知三处降级，每处都在自己的调用点上写明：`Pdeathsig` 不存在（被 SIGKILL 的父进程
-留下的 filmed 子进程不会被内核回收）、pty 文本抓取不可用（要 `TIOCPTYGNAME` 加
-`grantpt`/`unlockpt`，属 libc，而本二进制是 `CGO_ENABLED=0`）、`cgroupscope` 依赖的
-`/proc/self/cgroup` 在 darwin 没有对应物。
-
-### 先装 Go —— 克隆之前请读这一段
-
-gopi 需要 **Go 1.24.0 或更新**，这是硬性要求，不是偏好。`go.mod` 声明 `go 1.24.0`，
-而且**四个直接依赖在各自的 `go.mod` 里声明了同样的下界** —— `modernc.org/sqlite v1.44.0`、
-`golang.org/x/sys v0.37.0`、`github.com/charmbracelet/bubbletea v1.3.10`、
-`github.com/go-ego/gse v1.1.0`。旧工具链会直接拒绝构建，没有绕过的路。
-
-```bash
-go version          # 必须打印 go1.24.0 或更高
-```
-
-**不要用发行版的包管理器装。** Ubuntu 22.04 的候选版本是 `2:1.18~0ubuntu2` —— 低了六个
-版本 —— 所以 `sudo apt install golang-go` 装出来的工具链根本编不动这棵树。
-（实测：`apt-cache policy golang-go`。）请装上游工具链：
-
-**Ubuntu / 任意 x86-64 Linux**
-
-```bash
-curl -fLO https://go.dev/dl/go1.24.0.linux-amd64.tar.gz
-sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf go1.24.0.linux-amd64.tar.gz
-export PATH=$PATH:/usr/local/go/bin     # 同时把这行写进 ~/.bashrc 或 ~/.profile
-go version                              # go1.24.0 linux/amd64
-```
-
-ARM64 把两条命令里的 `linux-amd64` 换成 `linux-arm64`。
-
-**macOS** —— Homebrew（`brew install go`）或 <https://go.dev/dl/> 的官方 `.pkg`，两者都是
-当前版本。用 `go version` 确认。
-
-**Windows** —— <https://go.dev/dl/> 的官方 MSI 安装包。在新终端里用 `go version` 确认。
-
-> 如果你的 `go version` 偏旧、以为 Go 会自己升级：它不会。`GOTOOLCHAIN=local` 是很多环境里的
-> 默认值，而 `go.mod` 里比工具链更新的 `go` 行是硬构建错误，不是自动升级的触发条件。
-
-### 从源码
-
-```bash
-go version                         # 必须 1.24.0 或更新 —— 硬性要求
-git clone https://github.com/nickhuang99/gopi.git
-cd gopi
-make build                         # → ./bin/gopi
+git clone --depth 1 https://github.com/nickhuang99/gopi.git && cd gopi && make build
 ./bin/gopi --version
 ```
 
-放进 `PATH`：
+然后两种方式一样（`gopi`：从源码构建又没 `make install` 的话就是 `./bin/gopi`）：
+`gopi config setup` → 把 DeepSeek API key 填进 `~/.gopi/settings.json` → `gopi chat`。
 
-```bash
-make install                        # → $(go env GOPATH)/bin/gopi
-make install PREFIX=/usr/local/bin  # 或者一个已经在 PATH 里的地方
-```
+**其余说明都在 [INSTALL.md](INSTALL.md)（中文补充：[INSTALL.zh-CN.md](INSTALL.zh-CN.md)）：** 预编译包与 `sha256sum` 校验、先装 Go、为什么只用 DeepSeek
+以及缓存命中价为什么决定账单、自带 key（DeepSeek / GLM / 其它 Anthropic 兼容端点）、可选的语音输入
+（独立的火山引擎账号）、`/voice` 与 `/tts` 用法，以及「哪些平台没测过」的诚实清单。
 
 ### 为什么只用 DeepSeek——缓存命中价才是编程 agent 的命门
 
-编程 agent 不是聊天机器人：一次长跑里，上下文在**每一次**请求中都要重发一遍。实测一个
-61 次请求的 worker 会话，单次请求的 prompt 在 66,198 到 108,579 token 之间；整场跑下来，
-发出去的 token 里 98.43% 都是已经见过的。所以决定 agent 成本的从来不是输出价，而是
-**缓存命中输入 token 的价**。
-
-这是 gopi 二进制里带的价卡（元 / 百万 token，`internal/pricing/pricing.go`）：
-
-| | 缓存命中 | 输入未命中 | 输出 |
-|---|---|---|---|
-| **DeepSeek-V4.1-Flash**（空闲） | **0.02** | 1 | 4 |
-| DeepSeek-V4.1-Flash（高峰 ×2） | 0.04 | 2 | 8 |
-| GLM-5.3-flash（原价） | 0.23 | 0.8 | 2.8 |
-| GLM-5.3-flash（五折窗口） | 0.115 | 0.4 | 1.4 |
-
-命中价 0.02 对别人 0.115–0.23，是 **5.8 到 11.5 倍**的差，而且正好差在占大头的那一项上。
-这就是这个项目围绕 DeepSeek 构建、对其他模型只是**能认**的原因 —— 这不是值得骄傲的
-兼容性限制，是一个测量结果。
-
-代价因此可以逐会话看得见，并按官方价卡计价：
-
-```console
-$ gopi session stats <session-id> --cost
-cache          98.43% hit (5.28M) / 84K miss
-total cost     0.3601 元 @ CNY
-  cache hit    0.1057 元  (5.28M tokens)
-  input miss   0.0842 元  (84K tokens)
-  output       0.1703 元  (43K tokens)
-money split    29.3% / 23.4% / 47.3%
-```
-
-看第一对数字：**token 多 62.8 倍，钱只多 1.26 倍**。5.28M 命中 token 花了 0.1057 元，
-那 84K 未命中花了 0.0842 元。**如果这 5.28M 全按未命中计费，同一次运行要花 5.54 元
-而不是 0.36 元 —— 15 倍的差，只取决于供应商那边的缓存有没有留住。** 这不是调参细节，
-而是「能不能把一个 agent 一直开着跑」的分界线。
-
-两句必须说清的限定。**98.43% 是 DeepSeek 服务端的 prompt 缓存命中率**，读的是 API
-自己的 usage 字段，不是 gopi 实现的什么优化；gopi 做的事是把它量出来、按价卡算成钱、
-并且拒绝报一个自己没观察到的数（见 [`examples/token-and-cache/`](examples/token-and-cache/)：
-自家分词器算出的数与服务端计费数在 61 次请求上逐一相等，diff 全为 `+0`）。另外
-**gopi 确实能说 GLM** —— `glm-*` 模型名会路由到 Anthropic 兼容端点
-（`internal/deepseek/claude_client.go`），上表也带在二进制里，所以一次在促销期内
-计费的会话，会按当时的促销价算，而不是按今天的牌价。想用 GLM 就用，我们只是不假装
-两者一样贵。
-
-### 自带 key
-
-gopi **不附带任何凭据**。它围绕 **DeepSeek** 构建；key 是你自己的，去
-<https://platform.deepseek.com/> 拿。（源码 clone 里的 `settings.example.json` 带的是占位符
-`PUT-YOUR-OWN-DEEPSEEK-KEY-HERE`，要替换掉它 —— 它从来不是真 key。）
-
-```bash
-gopi config setup                 # 从模板生成 ~/.gopi/settings.json（幂等）
-$EDITOR ~/.gopi/settings.json     # 把 "api_key" 设成你的 key，然后跑 gopi config show 确认
-```
-
-如果你 clone 了仓库，`settings.example.json` 是一份更完整的带注释模板（还带可选路径/notify/语音键）——
-把它拷到 `config setup` 刚生成的文件上，再把 `PUT-YOUR-OWN-DEEPSEEK-KEY-HERE` 占位符换掉。**预编译安装
-（`install.sh`）不带仓库文件，磁盘上没有 `settings.example.json`**，要改的就是 `gopi config setup`
-写下的那份模板。
-
-或者不改文件，用环境变量：
-
-```bash
-export ANTHROPIC_AUTH_TOKEN='sk-your-own-deepseek-key'
-export ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'
-```
-
-去 <https://platform.deepseek.com/> 拿 key：登录后左侧菜单点 **API keys**，点 **Create API key**，
-起个名字，立刻复制——完整 key 只显示一次；丢了就删掉重建。账户还要有余额调用才会成功（充值也在平台上）。
-按钮文案可能变化，以网站实际显示为准。**gopi 是自带 key 的工具：账号是你的，花费是你的，
-我们这边不做任何代理。**
-
-没有 key 时 gopi 照样能启动，所有不调用模型的命令照样能用 —— 它会告诉你缺哪个 key，
-而不是静默失败（`gopi config setup` 会标出这个 profile *还没 run-ready* 并点出要填的文件和字段；
-`gopi chat` 退出 1 并报 `deepseek: ANTHROPIC_AUTH_TOKEN not set`）。
-
-**模型指向谁。** 下面三行是这里有真实依据的供应商；其余你读到的，要么是兼容协议的
-再包装（表格最后一行），要么 gopi 根本没有证据。
-
-| 供应商 | 怎么接进来的 | 你需要什么 | 状态 |
-|---|---|---|---|
-| **DeepSeek**（推荐，gopi 围绕它构建） | 一等公民，按上面那张价卡计价 | 去 <https://platform.deepseek.com/> 拿 key（**注册说明就是上一段**，没有别的要装） | **正式支持** |
-| **GLM**（智谱） | `glm-*` 模型名路由到 Anthropic 兼容端点 | 去 <https://bigmodel.cn/> 拿 key，`"model": "glm-5.3-flash"` | **正式支持** |
-| **腾讯 hy4**（`hy4-preview`） | Anthropic 兼容端点 | 你自己的端点和 key | **能连、未计价** —— 它没有价卡条目，所以 gopi 照样报这次会话，但不算它的钱 |
-| 任何 Anthropic / OpenAI 形状的服务 | `gopi tool proxy`（见下方命令表） | —— | 你自己的安排，不是 gopi 的承诺 |
-
-**你只需要记一个模型名：`deepseek-flash`。** 它就是 DeepSeek-V4.1-Flash。
-旧教程里写的 `deepseek-v4-flash` 和 `deepseek-v4-pro` 都是**历史名**，现在都路由到
-同一个模型、同一个价 —— 它们是同一条路由，不是三个可选模型，配置文件里写着它们不必改。
-
-整个文件就是三行：
-
-```json
-{ "api_key": "sk-...", "base_url": "https://api.deepseek.com/anthropic", "model": "deepseek-flash" }
-```
-
-### 语音输入（可选，而且它**不是** DeepSeek）
-
-听写是一套**独立子系统，有自己的账号、自己的账单**。两个引擎，都不是 LLM 供应商：
-
-| 引擎 | 磁盘上的权重 | 音频是否离开本机 | 你需要什么 |
-|---|---|---|---|
-| `--engine recording`（**默认**；旧名 `doubao`） | **0 B** —— 什么都不用下载 | **是**，会上传 | 火山引擎（字节）**API key**（录音文件识别，`volc.seedasr.auc`） |
-| `--engine sauc`（`settings.example.json` 选的就是它） | **0 B** | **是**，会上传 | **旧控制台的那一对** —— app id + access token（`volc.seedasr.sauc.duration`） |
-| `--engine local` | **磁盘 1.7 GB**（每次运行加载 910 MB） | **否** | 那些权重文件，外加一个约 6 MB 的运行时，得自己编译 |
-
-**云端引擎。** 语音转文字走的是火山引擎（豆包 ASR），**不是 DeepSeek**。
-不同厂商、不同控制台、不同发票。
-
-**凭据去哪儿拿、引擎选哪个。** 打开
-<https://console.volcengine.com/speech/new/overview?projectName=default> —— 这是豆包语音
-控制台的总览页，也就是开通服务的地方。这条链接是唯一一条我们有出处的：厂商自己的计费页
-原文就写着「免费试用及服务开通等操作均需手动前往豆包语音控制台开启」。我们**故意
-不**印一条带 resource id 的深层 URL。**控制台里实际看到什么菜单就以什么为准** —— 菜单
-路径我们不替你编。
-
-**用 `recording`。** 它是默认值，只要**一个** API key，什么都不用下载，而且是我们真正
-跑通过的那条路。只有当你手上已经有旧控制台的那一对（app id + token）、并且特别需要 v3
-流式产品线时，才去选 `sauc` —— 那是**另一条产品线、另一种凭据形状**。一段能用的配置：
-
-```json
-{ "audio_engine": "recording", "audio_engine_param": { "recording": { "api_key": "..." } } }
-```
-
-这段配置有一句要说明。`settings.example.json` 选的是 `sauc`，那**不是错的**：它自己的
-`_voice_optional` 注释已经把两条产品线、两种凭据形状都写全了 —— 缺的是 README 这一层的
-指向，也就是你现在读到的这段。
-
-**`audio_engine` 留空不等于「关掉」，而是走默认值。** 缺省或被写成空串时会解析成
-`recording` —— 云端**批量**引擎，上传到
-`https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit`。它的凭据是一个 API key，
-按三级取：`audio_engine_param.recording.api_key`，然后是 `$GOPI_AUDIO_KEY_FILE` /
-`audio_engine_param.recording.key_file` 指定的文件，最后是**遗留文件**
-`~/.doubao/apikey.txt` —— 所以一台曾经跑过别的豆包工具的机器，会在自己**完全没配语音**
-的情况下照样上传。只有在**三级都取不到 key** 时，它才会在采集音频**之前**拒绝
-（2026-11-30 用空 `$HOME` 实测：`doubao engine needs an API key: <path>`）。
-无论哪种情况，gopi 其余部分都不受影响：所有不做转写的命令根本不碰这个子系统。
-
-**`settings.example.json` 选的是 `sauc`**，所以它里面写的 endpoint 和 resource id
-**确实会被读取**。`sauc` 是 v3 **流式**引擎，凭据形状不同 —— 要旧控制台的**那一对**
-（`audio_engine_param.sauc.app_id` + `.token`，或遗留文件 `~/.doubao/v2_voice.env`）。
-上面那个单 key 该端点不认：厂商以 HTTP 403 `requested resource not granted` 回答（这一条录自
-`internal/config/audio_engine_param.go` 的 2026-10-13 实测，**本 run（2026-11-30）没有复测** ——
-没有那对凭据时运行在发请求之前就退出了，到不了线上；当天实测到的是**那一对凭据这条通道本身**：
-填进一对假的 app id + token 后凭据检查通过、采集了 32000 字节，端点才在 WebSocket 升级处拒绝，
-`401 Unauthorized: {"error":"load grant: requested grant not found in SaaS storage"}` ——
-也就是说它读的确实是这一对，配错了是在线上失败，不是在前置检查处失败）。
-没有配这对凭据时，`sauc` 运行会在发出任何音频**之前**被拒绝（2026-11-30 实测：
-`the sauc engine needs a credential (<path>): ... no such file or directory`）。
-想回到批量引擎，把 `"audio_engine"` 设成 `"recording"`。
-
-**本地引擎。** Fun-ASR-Nano（SAN-M 编码器 + Qwen3-0.6B），通过官方 FunASR 的
-**llama.cpp** 运行时跑在你自己的 CPU 上 —— 磁盘上 1.7 GB 权重（每次运行加载 910 MB）
-永不出磁盘，音频永不出本机。
-同一段音频、同一个打分器，实测：
-
-```
-Fun-ASR-Nano（本地）   CER 1.58%   0.32x 实时
-whisper-small          CER 5.14%   0.95x 实时
-whisper-medium         CER 2.77%   3.4x  实时
-```
-
-精度比 whisper-medium 还好，算力只要它的十分之一。代价是诚实的，而且**是部署代价，
-不是质量代价**：你得自己弄到权重（磁盘 1.7 GB）、自己编译一个 C++ 运行时。gopi 既不分发、
-也不替你下载。
-
-gopi 按顺序找本地部署：
-
-```
-<gopi 配置目录>/voice          即 ~/.gopi/voice   ← 优先
-$HOME/work/funasr-models                        ← 旧位置，只读
-```
-
-两处都没有时它**不加载任何东西**，而是点名缺哪个文件、告诉你该放进哪个目录，
-并告诉你怎样完全不需要它（`--engine doubao`）。接近 2 GB 的权重加一个外来的运行时，
-**没装是正常的**，gopi 就是这么对待它的 —— 而不是当成装坏了。
-
-**如果你根本不需要听写，这一整节可以跳过。** gopi 里没有别的东西碰它。
-细节见 `devdoc/doubao-audio-endpoint-credential-config.md` 与
-`devdoc/audio-engine-config-surface.md`。
-
-### 验证安装
-
-```bash
-gopi config setup     # 幂等准备；报告 run-ready 还是 NOT run-ready
-gopi config show      # 实际生效的配置，以及每一个值是被哪个通道决定的
-gopi chat             # 开始对话（需要 key —— 见上文「自带 key」）
-```
-
-`gopi config show` 打印的是**解析后的结果**，不是文件内容，而且每个值旁边写着哪个通道赢了
-（命令行 flag / 环境变量 / settings.json / 默认值）。当行为和你在文件里写的对不上时，
-读那一页。
-
-**平台：Ubuntu 22.04 LTS、x86-64、Go 1.24.x** —— 唯一跑过的组合。
-macOS、Windows、ARM、其他发行版都没测过；诚实清单在 [`INSTALL.md` §6](INSTALL.md)。
-
-### 语音：对着它说，听它念出来（1/2/3）
-
-`gopi chat` 默认就带工具在跑。语音是叠在上面的两件事，只要一个 key（你已经填好的
-那个 DeepSeek key）就能用 —— 模型端点是 DeepSeek 时：
-
-**听写（语音 → 文字）。** 在 `gopi chat` 里：
-
-1. 输入 `/voice` 并回车 —— 进入语音模式（状态行变成 `rec`）。
-2. 说话。每一段识别结果会**追加**到输入行；屏幕上 `rec` 表示正在录，`stt` 表示在转写。
-3. 按 **Esc** 停止，再按 **回车** 把这一行发出去。（`/voice stop` 也能停。
-   只打 `/v` 会弹补全菜单，里面有 `/voice` 和 `/version` 两项 —— 写全 `/voice`，
-   或在菜单里选它再回车。）
-
-**朗读回复（文字 → 语音）。** `/tts` 对 DeepSeek 模型是**默认开启**的（每轮把模型的
-最终回复念出来）：
-
-- `/tts` —— 本次会话里开关切换
-- `/tts off` —— 关掉（在开放办公室里用这个）
-- `/tts on` —— 再打开
-- `/tts status` —— 当前状态
-
-想永久关掉，三个通道任选：命令行加 `--no-tts`、环境变量 `GOPI_CHAT_TTS=0`、
-或 `settings.json` 里 `"chat_tts": false`（行见 [CONFIG.md](CONFIG.md)）。
-非 DeepSeek 模型启动时 `/tts` 是关的、并且不打任何提示行；`/tts` 只念最终回复，
-**不念思考过程**，而且 `/voice` 正在录音时它会跳过朗读。
-
-**配置文件在不同系统上放哪。** Linux（macOS 若从源码构建则相同，未实测）——
-`~/.gopi/settings.json`。Windows 用 WSL，按 Linux 的路径来；原生 Windows 版本不存在。
-设 `GOPI_HOME=/some/dir` 会把整个 profile 移到 `/some/dir/.gopi/`（配置文件、账本、
-会话一起）；`GOPI_SETTINGS` 只指定那一个配置文件。`gopi config show` 会打印实际
-生效的是哪一个文件。
+编程 agent 不是聊天机器人：它在长任务的**每一次**请求里都要重发不断增长的上下文。实测一次 61 次请求的
+worker 运行中，98.43% 发出去的内容是它已经见过的 —— 所以决定 agent 花多少钱的，不是输出价，而是
+**缓存命中输入 token 的价格**。DeepSeek 的缓存命中是 0.02 元/1M，别家 0.115–0.23（便宜 5.8×–11.5×）；
+完整价目表、单会话成本拆分和 GLM 对照见
+[INSTALL.md](INSTALL.md#why-deepseek-and-why-cache-hit-rate-is-the-whole-ballgame)。
 
 ---
 
@@ -858,11 +487,11 @@ gopi **不是**「什么都能」。下面这些是刻意的取舍，不是待�
 
 | 你想知道 | 去哪看 |
 |---|---|
-| **在一台新机器上装起来，以及到底需要什么** | [`INSTALL.md`](INSTALL.md) |
-| **每一个 CLI 动词的完整用法** | [`COMMANDS.md`](COMMANDS.md) —— 421 行，按动词排列 |
-| **每一个配置键的默认值、优先级、以及读它的那行代码** | [`CONFIG.md`(raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md) —— 1649 行。GitHub blob 页面拒绝显示这么大的文件，请用 raw 链接或 `gopi --help-env`。 |
+| **在一台新机器上装起来，以及到底需要什么** | [`INSTALL.md`](INSTALL.md) · [中文补充](INSTALL.zh-CN.md) |
+| **每一个 CLI 动词的完整用法** | [`COMMANDS.md`](COMMANDS.md) —— 439 行，按动词排列 |
+| **每一个配置键的默认值、优先级、以及读它的那行代码** | [`CONFIG.md`(raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md) —— 1762 行。GitHub blob 页面拒绝显示这么大的文件，请用 raw 链接或 `gopi --help-env`。 |
 | **某个子系统的正式说明** | [`man/`](man/) —— 14 页 |
-| **代码为什么长这样** | [`PROJECT.md`](PROJECT.md) —— 43 条工程约束 |
+| **代码为什么长这样** | [`PROJECT.md`](PROJECT.md) —— 40 条编号工程约束 |
 | **设计决策背后的实测** | [`devdoc/`](devdoc/) —— 每份文档第 1 行声明自己的 doc-class |
 | **改了什么** | [`CHANGELOG.md`](CHANGELOG.md) |
 | **这个项目为什么存在（作者原话）** | [项目宣言](https://www.staroceans.com/video/wechat/script/GOPI%E6%98%B5%E7%A7%B0%E7%8B%97%E5%B1%81%E9%A1%B9%E7%9B%AE%E5%AE%A3%E8%A8%80.html) —— 视频、音频、中英文文本，以及三家 AI 对它的解读 |
@@ -895,6 +524,18 @@ gopi **不是**「什么都能」。下面这些是刻意的取舍，不是待�
 人替你跑活」的入口。
 
 ---
+
+---
+
+## 参与和社区
+
+- **参与贡献** —— [`CONTRIBUTING.md`](CONTRIBUTING.md) 列出了几个 *一小时内可以完成的
+  good-first contribution*（跑一遍快速上手并报告结果、认领 `good first issue`、修一处文档缺口、
+  加一个能真跑的示例）。
+- **Discussions** —— <https://github.com/nickhuang99/gopi/discussions>：提问、想法、"我的工作流还缺什么"，
+  路线图是在这里校准的。
+- **Issues** —— bug / feature / question 模板在
+  [`.github/ISSUE_TEMPLATE`](.github/ISSUE_TEMPLATE)；报 bug 请带上 `gopi --version`、确切命令和原始输出。
 
 ## 状态
 

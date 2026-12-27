@@ -158,6 +158,8 @@ ledgerpin-device-*/
 !/PROJECT.md
 !/README.md
 !/README.zh-CN.md
+!/CONTRIBUTING.md
+!/INSTALL.zh-CN.md
 .heavy-skipped.tsv
 
 # --- docs/archive/demo: run output of a tracked generator (see devdoc/demo-artifacts-untracked.md) ---
