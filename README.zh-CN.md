@@ -29,7 +29,7 @@ $EDITOR ~/.gopi/settings.json    # 把 DeepSeek API key 填进 "api_key"，然�
 `ANTHROPIC_AUTH_TOKEN='sk-...'` 和 `ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'`（环境变量优先）。
 预编译包、从源码安装的完整说明：[INSTALL.md](INSTALL.md)。
 
-[English](README.md) · 简体中文 · [安装](INSTALL.md) · [命令](COMMANDS.md) · [配置(raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md)
+[English](README.md) · 简体中文 · [安装](INSTALL.md) · [命令](COMMANDS.md) · [**在线演示（静态，无需 key）**](https://nickhuang99.github.io/gopi/demo/ledger-walkthrough/) · [配置(raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md)
 
 </div>
 

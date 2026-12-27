@@ -28,7 +28,7 @@ environment? `export ANTHROPIC_AUTH_TOKEN='sk-...'` and
 `export ANTHROPIC_BASE_URL='https://api.deepseek.com/anthropic'` (the env var wins over the file).
 Full install alternatives and the from-source path: [INSTALL.md](INSTALL.md).
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [Install](INSTALL.md) · [Commands](COMMANDS.md) · [Config (raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [Install](INSTALL.md) · [Commands](COMMANDS.md) · [**Live demo (static, no key)**](https://nickhuang99.github.io/gopi/demo/ledger-walkthrough/) · [Config (raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md)
 
 </div>
 
