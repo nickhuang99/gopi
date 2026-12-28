@@ -288,6 +288,24 @@ clone 里跑完再回报的 worker —— 完整闭环，不是摆拍。这是�
 
 ---
 
+## 用 gopi 做出来的项目
+
+下面这些项目都是 gopi 的 worker 做出来的：每件事记为账本一行，worker 在自己的 clone 里跑完并自合并。它们就是「这个工具能做出什么」的实际回答；数字均取自链接来源的实测值。
+
+| 项目 | 简介 | 链接 |
+|---|---|---|
+| homm3-maps | 《英雄无敌 3》中文地图库 —— 8451 张整理地图（8178 张 `.h3m` + 273 个 `.h3c`） | [GitHub](https://github.com/nickhuang99/homm3-maps) |
+| h3m-tools | HoMM3 地图翻译与修复工具链（`roe-i18n`） | [GitHub](https://github.com/nickhuang99/h3m-tools) |
+| h3mtxt-fork | 支持 UTF-8 / RoE 的 `.h3m` ↔ JSON 工具 fork | [GitHub](https://github.com/nickhuang99/h3mtxt-fork) |
+| homm3-kb | HoMM3 离线维基知识库 —— 3367 页 | [在线](https://www.staroceans.com/homm3-kb/index.html) |
+| traffic | 厦门公交模拟 POC —— 521 条线路多车动画 + 挑战评分 | [在线](https://www.staroceans.com/traffic/) |
+| rail | 高铁运行模拟 POC —— 45 条线路、2390 趟列车、987 站 | [在线](https://www.staroceans.com/rail/) |
+| cxx-hunt | C++ 编译器缺陷猎取、判定与最小复现（含 cppreference 例子工作；完整例子索引见该仓 README） | [GitHub](https://github.com/nickhuang99/cxx-hunt) |
+| poems | 诗歌朗诵动画与文本档案 | [在线](https://www.staroceans.com/poem/) |
+| thermals | 只读热状态工具 | [GitHub](https://github.com/nickhuang99/thermals) |
+
+---
+
 ## gopi 与其他主流 harness
 
 | | gopi | Crush | Claude Code | Pi | Codex CLI |

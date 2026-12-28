@@ -319,6 +319,24 @@ Seven more, each about one mechanism:
 
 ---
 
+## Built with gopi
+
+The projects below were built by gopi workers — each task filed as a ledger row, run in its own clone, and merged back. They are the practical answer to "what can this tool make?" Numbers are measured from the linked sources.
+
+| Project | What it is | Link |
+|---|---|---|
+| homm3-maps | Heroes III Chinese map library — 8,451 organised maps (8,178 `.h3m` + 273 `.h3c`) | [GitHub](https://github.com/nickhuang99/homm3-maps) |
+| h3m-tools | HoMM3 map translation & repair toolkit (`roe-i18n`) | [GitHub](https://github.com/nickhuang99/h3m-tools) |
+| h3mtxt-fork | `.h3m` ↔ JSON tool fork with UTF-8 / RoE support | [GitHub](https://github.com/nickhuang99/h3mtxt-fork) |
+| homm3-kb | HoMM3 offline wiki knowledge base — 3,367 pages | [Online](https://www.staroceans.com/homm3-kb/index.html) |
+| traffic | Xiamen bus simulation POC — 521 routes with multi-vehicle animation and challenge scoring | [Online](https://www.staroceans.com/traffic/) |
+| rail | China rail simulation POC — 45 lines, 2,390 scheduled trains, 987 stations | [Online](https://www.staroceans.com/rail/) |
+| cxx-hunt | C++ compiler defect hunting, findings and minimal repros (includes cppreference example work; see its README for the full example index) | [GitHub](https://github.com/nickhuang99/cxx-hunt) |
+| poems | Poetry recitation animations and text archive | [Online](https://www.staroceans.com/poem/) |
+| thermals | Standalone read-only thermal status tool | [GitHub](https://github.com/nickhuang99/thermals) |
+
+---
+
 ## gopi vs. the mainstream harnesses
 
 | | gopi | Crush | Claude Code | Pi | Codex CLI |
