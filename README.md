@@ -562,12 +562,12 @@ gopi is **not** "does everything". These are deliberate trade-offs, not a to-do 
 | **Every CLI verb in full** | [`COMMANDS.md`](COMMANDS.md) — 439 lines, by verb |
 | **Every config key's default, precedence, and the line that reads it** | [`CONFIG.md` (raw)](https://raw.githubusercontent.com/nickhuang99/gopi/master/CONFIG.md) — 1770 lines. GitHub's blob view refuses files this large; use the raw link or `gopi --help-env`. |
 | **The official description of a subsystem** | [`man/`](man/) — 15 pages |
-| **Why the code looks this way** | [`PROJECT.md`](PROJECT.md) — 39 numbered engineering rules |
+| **Why the code looks this way** | [`PROJECT.md`](PROJECT.md) — 40 numbered engineering rules (`grep -c '^## Rule ' PROJECT.md`) |
 | **The measurements behind design decisions** | [`devdoc/`](devdoc/) — each declares its doc-class on line 1 |
 | **What changed** | [`CHANGELOG.md`](CHANGELOG.md) |
 | **Why this project exists, in the author's own words** | [project manifesto](https://www.staroceans.com/video/wechat/script/GOPI%E6%98%B5%E7%A7%B0%E7%8B%97%E5%B1%81%E9%A1%B9%E7%9B%AE%E5%AE%A3%E8%A8%80.html) — video, audio, Chinese and English text, and three AI readings of it |
 
-> Figures in that table come from `wc -l <file>` and `ls man/*.md | wc -l`. Re-run them
+> Figures in that table come from `wc -l <file>`, `ls man/*.md | wc -l` and `grep -c '^## Rule ' PROJECT.md`. Re-run them
 > yourself; this export ships no gate that would catch a stale one.
 
 ---
