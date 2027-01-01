@@ -248,6 +248,7 @@ one thing that can happen to a history:
 | the trigger | `0.75` of the window (`DefaultCompactTriggerRatio`) | `internal/agent/context.go`, read by `internal/agent/context_compress.go` |
 | the waterline | `0.35` of the **mobile** part — `floor + (window − floor) × 0.35`, where the floor is the system prompt + project context + tool definitions, i.e. the part no compression can remove (`DefaultCompactTargetRatio`) | `internal/agent/context_compress.go` |
 | the recent tail | the newest `8` messages (`DefaultCompactKeepRecent`) | `internal/agent/context.go` |
+| the self-record carrier | at most `DefaultContextWindow / 8` = `50000` tokens for the WHOLE re-injected carrier message (`selfRecordCarrierTokenBudget`, derived from the compiled-in `DefaultContextWindow`, not from `context_window`); **age-tiered (D)**: notes are split by index into oldest 60% (short headline ≤`selfRecordCarrierTierOldMaxRunes`=40 runes) / middle 30% (headline ≤60 + ≤4 anchors) / newest 10% (full collapsed note), each tier gets a share of the budget (`selfRecordCarrierTierOldBudgetShare`=0.35 / `selfRecordCarrierTierMidBudgetShare`=0.30 / newest takes the rest), a tier overflow is cut from its OLD end and counted in a per-tier footer; a record that fits renders as the legacy all-notes carrier; the `gopi session notes "<query>"` pointer line appears ONCE in the header | `internal/agent/selfrecord.go:206`, `internal/agent/selfrecord_carrier_strata.go` |
 | the send-time ceiling | `RequestTokensCap`, derived from the window (`400000` by default); `GOPI_REQUEST_TOKEN_CAP` overrides it in either direction | `internal/agent/request_tokens_cap.go` |
 
 **Both callers are the SAME function.** The round boundary (`trimContext`) asks
@@ -259,7 +260,16 @@ can never produce two different transcripts.
 **The notes are never compressed.** They are not messages that survive; they are
 a LIST the run owns (`internal/agent/selfrecord.go`), re-rendered on every
 compression. Deleting the messages that carried them loses nothing — which is why
-the whole history may be cut without losing a single finding.
+the whole history may be cut without losing a single finding. The CARRIER
+MESSAGE is bounded, though: the whole re-injected block is capped at
+`selfRecordCarrierTokenBudget` tokens (50,000 at the default 400,000 window),
+newest notes first, with the omitted count and the `self-record.md` path stated
+in the message itself (Rule 15). Without that cap a long session's carrier grew
+to ~153,000 tokens (1,042 notes at the per-note 500-char render budget,
+measured 2026-12-29 on session `55d2a500-0a79-4686-af17-4dc4b0489aaa`) — a
+message re-injected verbatim that put the floor + carrier + recent tail ABOVE
+the waterline, so compaction could never land under the trigger and fired every
+round deleting one message (`3,124` compactions, `2,626` of them `removed 1`).
 
 **REMOVED, and not knobs any more.** Setting any of them changes nothing — the
 catalog no longer carries them, so `gopi -h` and `gopi --help-env` do not offer
