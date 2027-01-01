@@ -89,6 +89,24 @@ const (
 	// (TestTaskNotifyResumedFromJSONKeyMatchesTheStructTag).
 	taskNotifyResumedFromJSONKey = "resumed_from"
 
+	// taskNotifyTargetSessionKey is the wire spelling of the payload's
+	// OWNERSHIP field — the chat session this event is addressed to (the
+	// submitter/owner of the task row, see TaskNotifyTargetSession).
+	//
+	// WHY IT EXISTS (measured 2026-12-30, the wake fan-out storm): the sink
+	// script broadcasts every event to all ten registered chat slots
+	// (`scripts/notify/notify.sh`'s deliver_all) and each delivery that finds
+	// no live console spawns a detached `gopi chat --resume <ID> --once
+	// --tools` — a whole model turn. ONE event's three transitions therefore
+	// woke ten consoles, eight of them unrelated to the row. The payload now
+	// NAMES the one session the event belongs to; the sink still lands every
+	// event in every inbox (durable) but passes the target to the delivery so
+	// that only the slot that IS the target is woken (a payload naming none
+	// is woken by the one global probe slot, see notifyWakeFanout).
+	// Same Rule 1/13/14 reason as its two siblings above: the struct tag
+	// cannot hold a constant, so a test pins the two spellings.
+	taskNotifyTargetSessionKey = "target_session"
+
 	// --- THE ALLOW-LIST DECISION SITE -------------------------------------
 	//
 	// taskNotifyEventsExcludedDefault + taskNotifyEventsExcludedDefaultMembers
@@ -538,12 +556,19 @@ type taskNotifyPayload struct {
 	// confirm nor reissue. The finding is stamped rather than filtered,
 	// because an event from a legitimately separate profile is still an event
 	// the operator may want; what must never happen is an UNTRACEABLE one.
-	Ledger         string  `json:"ledger,omitempty"` // the wire spelling is taskNotifyLedgerJSONKey — a struct tag cannot hold a const, so a test pins the two
-	Status         string  `json:"status"`
-	Summary        string  `json:"summary"`
-	Result         string  `json:"result,omitempty"` // bug056: latest task_events detail (run stats / failure digest) — the summary is immutable, the digest rides the audit trail
-	Reason         string  `json:"reason,omitempty"` // task-update-reason epic: the operator-visible WHY of the transition (row's reason column)
-	SessionID      string  `json:"session_id,omitempty"`
+	Ledger    string `json:"ledger,omitempty"` // the wire spelling is taskNotifyLedgerJSONKey — a struct tag cannot hold a const, so a test pins the two
+	Status    string `json:"status"`
+	Summary   string `json:"summary"`
+	Result    string `json:"result,omitempty"` // bug056: latest task_events detail (run stats / failure digest) — the summary is immutable, the digest rides the audit trail
+	Reason    string `json:"reason,omitempty"` // task-update-reason epic: the operator-visible WHY of the transition (row's reason column)
+	SessionID string `json:"session_id,omitempty"`
+	// TargetSession is the chat session the event BELONGS to: the session that
+	// filed the task row (TaskNotifyTargetSession). It is what the sink keys
+	// its wake decision on — every slot takes the message into its inbox, but
+	// only the target slot's console is woken (see taskNotifyTargetSessionKey).
+	// `omitempty`: a synthetic alarm that names no owning session stays
+	// byte-identical to what it was before this field existed (Rule 15a).
+	TargetSession  string  `json:"target_session,omitempty"`
 	Model          string  `json:"model,omitempty"`
 	Tags           string  `json:"tags,omitempty"`
 	Source         string  `json:"source,omitempty"`
@@ -602,6 +627,18 @@ func taskNotifyPatternMatch(pattern, taskID, tags string) bool {
 		}
 	}
 	return false
+}
+
+// taskNotifyTargetSessionOf returns the chat session a task event BELONGS to
+// — the session that filed the row (taskSubmitterSessionOf, which answers for
+// both storage shapes). It is the value of the payload's target_session field
+// and therefore the key the sink wakes on (man/gopi-notify.md).
+//
+// A row with no submitter fact (a synthetic alarm, a machine-registered row)
+// has NO owning session: "" — and the sink's rule for "" is its own (one
+// global probe slot wakes, never all ten).
+func taskNotifyTargetSessionOf(t *Task) string {
+	return strings.TrimSpace(taskSubmitterSessionOf(t))
 }
 
 // taskNotifyElapsed computes elapsed seconds for the payload: ended_at is
@@ -716,6 +753,11 @@ func notifyTaskTransitionDecorate(prevStatus string, t *Task, decorate taskNotif
 		Result:         taskNotifyStatsSource(t), // bug056: the failure digest / run stats ride events, not the summary
 		Reason:         t.Reason,                 // task-update-reason: the WHY of the transition the notify announces
 		SessionID:      t.SessionID,
+		// THE EVENT'S OWNING SESSION, forwarded so the sink can wake ONLY
+		// that console (epic: notify wake fan-out). derive from the row's
+		// own submitter fact, through the one helper that answers it for both
+		// storage shapes (taskSubmitterSessionOf) — never a guess.
+		TargetSession:  taskNotifyTargetSessionOf(t),
 		Model:          t.Model,
 		Tags:           t.Tags,
 		Source:         t.Source,

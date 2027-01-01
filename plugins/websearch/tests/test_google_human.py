@@ -24,7 +24,9 @@ What is pinned (no network, no X server, no Chrome):
      end markers excluded), absent when the page carries no marker, the
      udm=14 toggle in _search_url, and the ai_overview knob's default ON.
 """
+import json
 import os
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -441,6 +443,85 @@ class TestSearchCleanupContract(unittest.TestCase):
             out = gh.search("q", 3, 5.0)
         self.assertEqual(out["status"], gh.STATUS_UNAVAILABLE)
         self.assertIn("no free private Xvfb display", out["message"])
+
+
+class TestRemoteRoute(unittest.TestCase):
+    """_remote_main ssh's to the jump host and runs the script INSTALLED
+    THERE (one edit there changes every laptop); a missing remote script
+    falls back to shipping this host's copy by base64, reported honestly."""
+
+    def _fake_proc(self, rc, stdout):
+        return subprocess.CompletedProcess(["ssh"], rc, stdout=stdout, stderr="")
+
+    def test_remote_scripts_dir_env_knob(self):
+        with mock.patch.dict(os.environ, {gh.REMOTE_SCRIPTS_DIR_ENV: ""}):
+            self.assertEqual(gh.remote_scripts_dir(), gh.REMOTE_SCRIPTS_DIR_DEFAULT)
+        with mock.patch.dict(os.environ, {gh.REMOTE_SCRIPTS_DIR_ENV: "/opt/ws/scripts"}):
+            self.assertEqual(gh.remote_scripts_dir(), "/opt/ws/scripts")
+
+    def test_remote_exec_installed_marks_remote_source_and_md5(self):
+        payload = {"status": gh.STATUS_OK, "count": 2, "results": []}
+        out = ("GOPI_SCRIPT_PATH=/root/.gopi/plugins/websearch/scripts/google_human_search.py\n"
+               "GOPI_SCRIPT_MD5=288932890198bb542e97274f7e623268\n"
+               + json.dumps(payload) + "\n")
+        with mock.patch.object(gh.subprocess, "run",
+                               return_value=self._fake_proc(0, out)):
+            p = gh._remote_exec_installed("searchbox", gh.remote_scripts_dir(),
+                                          "q", 2, 30.0, "", 60)
+        self.assertEqual(p["status"], gh.STATUS_OK)
+        self.assertEqual(p["script_source"], gh.SCRIPT_SOURCE_REMOTE)
+        self.assertEqual(p["script_path"],
+                         "/root/.gopi/plugins/websearch/scripts/google_human_search.py")
+        self.assertEqual(p["script_md5"], "288932890198bb542e97274f7e623268")
+
+    def test_remote_exec_runs_remote_script_directly_not_base64(self):
+        captured = {}
+
+        def fake_run(cmd, **kw):
+            captured["argv"] = cmd
+            return self._fake_proc(
+                0, "GOPI_SCRIPT_MD5=abc\n" + json.dumps({"status": gh.STATUS_OK}) + "\n")
+
+        with mock.patch.object(gh.subprocess, "run", side_effect=fake_run):
+            gh._remote_exec_installed("searchbox", "~/.gopi/plugins/websearch/scripts",
+                                      "q", 2, 30.0, "", 60)
+        remote = captured["argv"][-1]
+        self.assertIn(gh.REMOTE_SCRIPT_NAME, remote)
+        self.assertIn("--local", remote)
+        self.assertIn("exit %d" % gh.REMOTE_SCRIPT_MISSING_RC, remote)
+        self.assertNotIn("GH_GH_B64", remote)
+        self.assertEqual(captured["argv"][0], "ssh")
+
+    def test_remote_exec_returns_none_when_remote_script_missing(self):
+        with mock.patch.object(gh.subprocess, "run",
+                               return_value=self._fake_proc(
+                                   gh.REMOTE_SCRIPT_MISSING_RC, "")):
+            self.assertIsNone(gh._remote_exec_installed(
+                "searchbox", gh.remote_scripts_dir(), "q", 2, 30.0, "", 60))
+
+    def test_remote_main_falls_back_to_base64_when_remote_missing(self):
+        legacy = {"status": gh.STATUS_OK, "count": 1, "results": []}
+        with mock.patch.object(gh, "_remote_exec_installed", return_value=None), \
+             mock.patch.object(gh, "_remote_main_base64_fallback", return_value=dict(legacy)):
+            p = gh._remote_main("q", 2, 30.0, "", 60)
+        self.assertEqual(p["status"], gh.STATUS_OK)
+        self.assertEqual(p["script_source"], gh.SCRIPT_SOURCE_FALLBACK)
+        self.assertEqual(p["script_path"], gh.local_script_path())
+        self.assertEqual(p["script_md5"], gh._script_md5(gh.local_script_path()))
+        self.assertIn("remote script missing", p["fallback_note"])
+
+    def test_remote_main_prefers_remote_when_installed(self):
+        remote = {"status": gh.STATUS_OK, "script_source": gh.SCRIPT_SOURCE_REMOTE}
+        with mock.patch.object(gh, "_remote_exec_installed", return_value=dict(remote)), \
+             mock.patch.object(gh, "_remote_main_base64_fallback",
+                               side_effect=AssertionError("fallback must not run")):
+            p = gh._remote_main("q", 2, 30.0, "", 60)
+        self.assertEqual(p["script_source"], gh.SCRIPT_SOURCE_REMOTE)
+
+    def test_local_script_md5_is_stable_and_hex(self):
+        md5 = gh._script_md5(gh.local_script_path())
+        self.assertEqual(len(md5), 32)
+        self.assertEqual(md5, gh._script_md5(gh.local_script_path()))
 
 
 if __name__ == "__main__":

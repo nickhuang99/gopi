@@ -804,13 +804,21 @@ func Open(ctx context.Context, cfg Config) (Result, error) {
 	if err := os.MkdirAll(cfg.Root, 0o755); err != nil {
 		return res, fmt.Errorf(CloneChannelPrefix+"create workspace root %s: %w", cfg.Root, err)
 	}
-	if isGitWorkTree(dir) {
+	if isGitWorkTree(dir) && headResolvable(ctx, dir) {
 		res.printf(cfg.Log, "reusing the existing workspace %s", dir)
 	} else {
 		// A directory that is NOT a work tree (a half-deleted clone, a stale
 		// placeholder) is removed first: `git clone` refuses a non-empty
 		// target, and leaving it would turn every later attempt of this row
 		// into the same failure.
+		//
+		// A `.git` ALONE IS NOT A USABLE GROUND (row 01a2c4b2): a worker
+		// killed mid-clone leaves a workspace whose HEAD is unborn (zero
+		// commits), and reusing it would die in `currentBranch` on
+		// `git rev-parse --abbrev-ref HEAD` (exit 128, "ambiguous argument
+		// 'HEAD': unknown revision") — the row failed forever. So the reuse
+		// branch also asks whether HEAD RESOLVES; a ground that fails that is
+		// half-built residue and takes this same remove-and-re-clone path.
 		if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
 			res.printf(cfg.Log, "removing the unusable residue at %s before cloning", dir)
 			if err := os.RemoveAll(dir); err != nil {
@@ -2196,6 +2204,16 @@ func isGitWorkTree(dir string) bool {
 		return false
 	}
 	return true
+}
+
+// headResolvable reports whether dir's HEAD resolves to a commit. A workspace
+// with a `.git` but zero commits (unborn HEAD — what a worker killed mid-clone
+// leaves behind, row 01a2c4b2) answers false, so Open treats it as residue and
+// re-clones instead of failing in currentBranch on `rev-parse --abbrev-ref
+// HEAD`. A git question, asked of git — never inferred from `.git`'s existence.
+func headResolvable(ctx context.Context, dir string) bool {
+	_, err := runCommand(ctx, dir, gitBinary, gateTipVerb, "--verify", "--quiet", gitHeadRef)
+	return err == nil
 }
 
 // writeBrakeRecord leaves the re-readable record of a fired brake INSIDE the

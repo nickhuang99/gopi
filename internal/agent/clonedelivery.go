@@ -613,7 +613,13 @@ func (a *Agent) cloneDeliveryConfig(taskID, workspace, branch string) (devworksp
 		// ref the server only carries after a delivery it has not made yet:
 		// `git pull --rebase origin task/<id>` fails outright with
 		// `fatal: couldn't find remote ref task/<id>` (measured, git 2.43.0).
-		BaseBranch: devworkspace.DefaultBranch,
+		// THE INTEGRATION BASE IS THE SOURCE'S OWN DEFAULT BRANCH, MEASURED —
+		// never the "master" constant (measured 2026-12-30, row 01a2c4a0: a
+		// main-default source failed "the integration base master cannot be
+		// resolved" and left its work in the ground). SourceDefaultBranch reads
+		// the source's HEAD and falls back to DefaultBranch only when no
+		// reading answers; the spawn leg asks the same resolver (Rules 13/14).
+		BaseBranch: devworkspace.SourceDefaultBranch(context.Background(), cloneSrc.Repo),
 		// THE SUBMITTER'S DECLARED WORKING BRANCH (`deliverable.target_branch`):
 		// empty for every row that declared none — the delivery then keeps the
 		// pre-existing shape byte for byte. Non-empty: the delivery pushes that
@@ -667,32 +673,26 @@ func (a *Agent) cloneDeliveryConfig(taskID, workspace, branch string) (devworksp
 		cfg.Delivery = target
 		a.logAutoTaskf(devworkspace.CloneChannelPrefix+"delivery point %s (declared by %s)", target, source)
 	}
-	var looked []string
-	// THE GROUND'S OWN ORIGIN COMES FIRST (measured 2026-12-16, row 01a27cad).
-	// A ground is a clone OF the row's repository, and that is the repository
-	// whose build command the delivery executes — the same order the repair leg
-	// uses (internal/tools/task_delivery_retry.go deliveryRetryCloneConfig:
-	// ground origin display → devRepo → rowRepo). Asking devRepo first resolved
-	// `make build` for a ground with no Makefile and blocked the delivery.
-	if display, derr := devworkspace.GroundOriginDisplayPath(context.Background(), workspace); derr == nil && strings.TrimSpace(display) != "" {
-		looked = append(looked, display)
+	// THE BUILD CONTRACT IS RESOLVED BY THE ONE SHARED RESOLVER (Rule 13/14,
+	// internal/devworkspace/build_contract.go): the ground's own origin is the
+	// WHOLE answer when it resolves — an origin with no repos entry means NO
+	// build contract, never dev_repo's declaration (measured 2026-12-30, row
+	// 01a2c4c5: dev_repo's `make build` ran in a ground cloned from
+	// /home/user/work/vc and blocked the delivery on "No rule to make target
+	// 'build'"). Only an unresolvable ground origin falls back to devRepo and
+	// the row's repository.
+	//
+	// No hit is NOT an error: cfg.Build stays empty on purpose so
+	// AttemptDelivery SKIPS the build and records the skip with its own sentence
+	// (Rule 12 — the command is declared, never discovered, never defaulted), and
+	// the delivery proceeds UNBUILT instead of failing.
+	rc, ok, err := devworkspace.ResolveCloneBuildContract(context.Background(), workspace, devRepo, tools.TaskDeliverableRepoFor(taskID))
+	if err != nil {
+		return devworkspace.Config{}, fmt.Errorf(devworkspace.CloneChannelPrefix+"%s: %w", config.ReposSettingsKey, err)
 	}
-	if display, derr := devworkspace.SourceRepoDisplayPath(devRepo); derr == nil && strings.TrimSpace(display) != "" {
-		looked = append(looked, display)
-	}
-	if rowRepo := strings.TrimSpace(tools.TaskDeliverableRepoFor(taskID)); rowRepo != "" {
-		looked = append(looked, rowRepo)
-	}
-	for _, repo := range looked {
-		rc, ok, err := config.ResolveRepoBuild(repo)
-		if err != nil {
-			return devworkspace.Config{}, fmt.Errorf(devworkspace.CloneChannelPrefix+"%s: %w", config.ReposSettingsKey, err)
-		}
-		if ok {
-			cfg.Build = rc.Build
-			cfg.BuildTimeout = time.Duration(rc.BuildTimeoutSec) * time.Second
-			return cfg, nil
-		}
+	if ok {
+		cfg.Build = rc.Build
+		cfg.BuildTimeout = time.Duration(rc.BuildTimeoutSec) * time.Second
 	}
 	return cfg, nil
 }

@@ -176,7 +176,10 @@ func openCloneGround(taskID string, logf func(string, ...any)) (cloneGround, err
 		// no private ref to mint). `master` is what the workspace rebases onto
 		// and the one branch its delivery pushes; the row is addressed by this
 		// workspace's PATH (deliverable.worktree), not by a branch name.
-		BaseBranch: devworkspace.DefaultBranch,
+		// THE INTEGRATION BASE IS THE SOURCE'S OWN DEFAULT BRANCH, MEASURED
+		// (see clonedelivery.go's twin comment; measured 2026-12-30, row
+		// 01a2c4a0): a main-default source is stood on `main`, not `master`.
+		BaseBranch: devworkspace.SourceDefaultBranch(context.Background(), devRepo),
 		RootSource: rootSource,
 	}
 	if logf != nil {

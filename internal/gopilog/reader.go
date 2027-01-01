@@ -2,7 +2,9 @@ package gopilog
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -119,6 +121,58 @@ func iterHasContent(it *Iteration) bool {
 	return it != nil && (len(it.ToolCalls) > 0 || len(it.TextBlocks) > 0 ||
 		len(it.ThinkingBlocks) > 0 || len(it.HarnessPrompts) > 0)
 }
+
+// ParseEvents reads a session's RAW EVENTS and returns the Session they
+// describe — the SAME processing ParseFile does, for a caller that already
+// has the rows (a live follower that re-reads only the tail of a growing log,
+// or a test driving rows straight).
+//
+// It does NOT open a file: ParseFile is this plus the file walk, so there is
+// one event processor (Rule 14) and nothing about how a session is folded can
+// drift between the two readers.
+func ParseEvents(events []RawEvent) *Session {
+	s := &Session{}
+	processEvents(events, s)
+	return s
+}
+
+// ParseEventsCeiling is ParseEvents plus parseFileCeiling's per-line ceiling
+// argument is NOT here: a caller that streams a file uses ScanEvents (below).
+
+// ScanSessionEvents reads JSONL events from r (a session log or its tail),
+// calling fn for each PARSED event. A line that does not parse stops the scan
+// and is reported by its offset: an unterminated final line is a TORN TAIL
+// (the writer is mid-write — a follower must WAIT, not fail), a terminated
+// corrupt line is an error.
+//
+// It shares the scanner and the torn-tail classification with ParseFile
+// (newJSONLScanner / classifyLineReadError) so a follower reading the same
+// bytes reaches the same verdict about them.
+func ScanSessionEvents(r io.Reader, path string, fn func(RawEvent)) error {
+	sc := newJSONLScanner(path, r, jsonlLineSafetyCeiling)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var ev RawEvent
+		if err := json.Unmarshal(line, &ev); err != nil {
+			if sc.Unterminated() {
+				// The writer is mid-line: not an error for a follower.
+				return ErrTornTailPending
+			}
+			return classifyLineReadError(path, sc.lines, sc.LineStart(), len(line), sc.Unterminated(), 0, err)
+		}
+		fn(ev)
+	}
+	return sc.Err()
+}
+
+// ErrTornTailPending reports that the scanned input ended inside an
+// UNTERMINATED line whose bytes do not yet parse — the ordinary state of a
+// session log a live writer is appending to, and the signal a follower waits
+// on rather than an error.
+var ErrTornTailPending = errors.New("gopilog: torn tail pending (the writer is mid-line)")
 
 // opensTurn is the turn-opening predicate, passed in — never a second rule
 // (Rule 14). It reports whether a user row IS a complete input that opens a turn.

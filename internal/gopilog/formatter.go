@@ -1087,7 +1087,55 @@ func FormatChat(s *Session) string {
 	sb.WriteString(headerSep + "\n\n")
 
 	// Iterations
-	for _, iter := range s.Iterations {
+	sb.WriteString(formatChatIterations(s, 0, len(s.Iterations)))
+
+	// Cost summary
+	totalTokens := s.TotalPrompt + s.TotalCompletion
+	sb.WriteString("─────────────────────────────────────────────\n")
+	sb.WriteString("COST SUMMARY\n")
+	// THE THREE COUNTS, EACH UNDER ITS OWN WORD — see costCounterLines: this
+	// block and `gopi session log <id>`'s COST block are the SAME three lines
+	// from one function, which is what stops the word iteration from meaning
+	// one number here and another there.
+	sb.WriteString(costCounterLines(s))
+	sb.WriteString(fmt.Sprintf("  Elapsed:    %.1fs\n", s.ElapsedSec))
+	sb.WriteString(fmt.Sprintf("  Prompt:     %s tokens  (hit: %s  miss: %s)\n",
+		formatNum(s.TotalPrompt),
+		formatNum(sumPromptCacheHit(s)),
+		formatNum(sumPromptCacheMiss(s))))
+	sb.WriteString(fmt.Sprintf("  Completion: %s tokens\n", formatNum(s.TotalCompletion)))
+	sb.WriteString(fmt.Sprintf("  Total:      %s tokens\n", formatNum(totalTokens)))
+	// THE SPAN OF THOSE NUMBERS, on its own line, under the same helper the
+	// overview box uses (Rule 14: one rendering of one fact). A resumed
+	// session's totals are a SUM OVER ITS RUNS — three of them on
+	// 66243525-16ab-4ce7-9133-84d74c539840 — and rows whose quantity was never
+	// established are named rather than folded in (Rule 15).
+	if span := usageSpanText(s.RequestUsageSegments, s.RequestUsageUnknown); span != "" {
+		sb.WriteString("  " + span + "\n")
+	}
+	sb.WriteString("─────────────────────────────────────────────\n")
+
+	return sb.String()
+}
+
+// formatChatIterations renders iterations [from, to) of a session exactly as
+// FormatChat prints them (the ONE iteration block: the divider, the prompt, the
+// thinking, the tool calls, the response). It is the body FormatChat's loop
+// used to inline, extracted so `gopi session tail`'s log leg prints a LIVE
+// session's turns through the same code rather than a second renderer (Rule 14).
+func formatChatIterations(s *Session, from, to int) string {
+	var sb strings.Builder
+	if s == nil {
+		return ""
+	}
+	if from < 0 {
+		from = 0
+	}
+	if to > len(s.Iterations) {
+		to = len(s.Iterations)
+	}
+	for i := from; i < to; i++ {
+		iter := s.Iterations[i]
 		// Iteration divider
 		sb.WriteString(fmt.Sprintf("── Iteration %d (%s hit / %s miss) ──\n",
 			iter.Number,
@@ -1143,34 +1191,14 @@ func FormatChat(s *Session) string {
 			sb.WriteString("\n")
 		}
 	}
-
-	// Cost summary
-	totalTokens := s.TotalPrompt + s.TotalCompletion
-	sb.WriteString("─────────────────────────────────────────────\n")
-	sb.WriteString("COST SUMMARY\n")
-	// THE THREE COUNTS, EACH UNDER ITS OWN WORD — see costCounterLines: this
-	// block and `gopi session log <id>`'s COST block are the SAME three lines
-	// from one function, which is what stops the word iteration from meaning
-	// one number here and another there.
-	sb.WriteString(costCounterLines(s))
-	sb.WriteString(fmt.Sprintf("  Elapsed:    %.1fs\n", s.ElapsedSec))
-	sb.WriteString(fmt.Sprintf("  Prompt:     %s tokens  (hit: %s  miss: %s)\n",
-		formatNum(s.TotalPrompt),
-		formatNum(sumPromptCacheHit(s)),
-		formatNum(sumPromptCacheMiss(s))))
-	sb.WriteString(fmt.Sprintf("  Completion: %s tokens\n", formatNum(s.TotalCompletion)))
-	sb.WriteString(fmt.Sprintf("  Total:      %s tokens\n", formatNum(totalTokens)))
-	// THE SPAN OF THOSE NUMBERS, on its own line, under the same helper the
-	// overview box uses (Rule 14: one rendering of one fact). A resumed
-	// session's totals are a SUM OVER ITS RUNS — three of them on
-	// 66243525-16ab-4ce7-9133-84d74c539840 — and rows whose quantity was never
-	// established are named rather than folded in (Rule 15).
-	if span := usageSpanText(s.RequestUsageSegments, s.RequestUsageUnknown); span != "" {
-		sb.WriteString("  " + span + "\n")
-	}
-	sb.WriteString("─────────────────────────────────────────────\n")
-
 	return sb.String()
+}
+
+// FormatChatIterations is formatChatIterations for a caller outside this
+// package (`gopi session tail`'s log leg): the same bytes FormatChat prints for
+// those iterations, nothing re-implemented.
+func FormatChatIterations(s *Session, from, to int) string {
+	return formatChatIterations(s, from, to)
 }
 
 // iterationCountSource names WHICH PRODUCER fed the loop's own count — the

@@ -278,6 +278,66 @@ one the kernel's lock row names — the process actually holding the directory.
 The JSON face carries the same evidence per row (keys `live`, `lock_state`,
 `lock_pid` and `summary`).
 
+# FOLLOWING A RUNNING SESSION (`gopi session tail`)
+
+`gopi session tail <session-id>` is a READ-ONLY, FOREGROUND follower of a
+session that is running right now: it polls in the calling process (200 ms by
+default), opens its input `O_RDONLY`, never writes the session directory, and
+spawns no daemon. Ctrl-C (or the stream's trailer) ends it.
+
+Two legs exist because a session has two recorded truths:
+
+**The STREAM leg** reads `<session-id>.screen.stream` incrementally (the
+length-prefixed frames the renderer wrote verbatim, the same artifact
+`gopi screen replay` reads) and writes each frame's payload to stdout
+UNINTERPRETED — no canvas is built, no colour rewritten, so a window of N
+frames hashes equal to `gopi screen replay --from K` for the same frames. A
+non-tty stdout is refused (control bytes do not belong in a pipe; use
+`gopi screen replay` for the recorded bytes). A truncation (the file shrank
+below the read offset, its header's `started=` changed, or the path now names
+a new inode) is reported on stderr and the follower resets to the start of the
+new run. Without `--wait`, reaching the trailer record ends the follow.
+
+**The LOG leg** tails `session.jsonl` and prints each new turn through the
+SAME renderer `gopi session log` uses. A headless `--once` session has a
+header-only screen stream (grid=0x0, frames=0), so this is the only live view
+it has. Turn boundaries use the same predicate the log reader counts turns
+with, and only the last complete lines are read on each poll.
+
+**The RAW leg** follows the session's raw HTTP log and paints each round through
+the SAME renderer `gopi session replay` paints from (round header, PROMPT /
+THINKING / TEXT rows, the ⚙ tool rows). It starts at the LAST request record by
+default (resume semantics); `--all` starts at the first record, `--last N`
+starts N rounds back, and `--last 0` follows only what is appended next. A
+rotation (the writer's `<id>.1.raw.log` scheme) is followed onto the new
+segment without losing the rounds already shown.
+
+**The CHAT leg** (`--from chat`) follows `session.jsonl` and APPENDS each new
+turn in the chat surface's own rendering language: the turn header rule, the
+layer gutters (`▸` request, `·` reasoning, `⚙` call, `↳` result, `▌` answer)
+and the replay palette, through the shared append-only scroll base
+(`internal/replayplay/scroll.go`). It clears the screen ONCE at open (`\x1b[2J`
+once in the whole stream) and adds new rows BELOW the old ones, so the
+transcript scrolls and nothing already printed is erased or repainted. `--last
+N` backfills the last N turns (0 = follow only what is appended next).
+
+The REPLAY leg (`--from replay`) follows `session.jsonl` and paints each turn on
+the REAL chat surface — the same editor, reserved layout, answer band and turn
+renderer `gopi chat` uses. It starts at the LAST turn (the session's own turn
+ordinal), appends new turns below the old, needs a real terminal and refuses a
+pipe with a pointer to `--from chat`.
+
+The default leg (`auto`) picks the RAW leg when the session has a raw log,
+STREAM when the stream has frames and LOG when it does not, naming the choice on
+stderr. The backfill option takes the last N frames (stream) or turns (log and
+chat), and 0 follows only what is appended next; the pace option sets the poll
+interval in milliseconds; the wait option keeps following after a trailer,
+where the default is to stop.
+
+Every exit writes the terminal-restore sequence last (the same sequence
+`gopi screen replay` emits: scroll-region reset, cursor show, carriage return,
+SGR reset), so the shell always gets its terminal back clean.
+
 # JSON KEYS
 
 `gopi session list --json` and `gopi session show --json` publish one object per

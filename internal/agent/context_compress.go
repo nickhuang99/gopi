@@ -87,6 +87,16 @@ const (
 // isMemorySummaryMessage reports whether the message is a compaction memory block
 // (either the reference-only or the legacy marker) — a block produced by the
 // summarizer that an older gopi version ran.
+// isSelfRecordCarrierMessage reports whether the message IS the re-injected
+// self-record carrier (the message ensureSelfRecordPresent prepends) — the one
+// message whose deletion a compression reclaims because the carrier is put back
+// verbatim afterwards. It is narrower than isSelfRecordMessage on purpose: that
+// predicate matches any message that merely CONTAINS recorded notes (a
+// transcript turn quoting one), which is ordinary deletable history.
+func isSelfRecordCarrierMessage(m deepseek.Message) bool {
+	return m.Role == roleUserMessage && strings.HasPrefix(strings.TrimLeft(m.Content, " \t\r\n"), selfRecordMarker)
+}
+
 func isMemorySummaryMessage(m deepseek.Message) bool {
 	return strings.HasPrefix(m.Content, memorySummaryMarker) ||
 		strings.HasPrefix(m.Content, memorySummaryLegacyMarker)
@@ -196,7 +206,28 @@ func (a *Agent) compressContext(reason string, measured *RequestTokenCount) int 
 	if reason == compressReasonThreshold && before <= limit {
 		return 0 // appending is the default; a window that fits is never touched
 	}
-	removed, blocks := a.Ctx.dropOldestTo(a.compactTargetTokens(), DefaultCompactKeepRecent)
+	target := a.compactTargetTokens()
+	// A SELF-RECORD CARRIER SITTING AT THE HEAD IS NOT A SAVING. The deletion
+	// loop prices the messages it drops by subtraction (estimateAfterDroppingHead),
+	// and ensureSelfRecordPresent puts the carrier back at the head afterwards.
+	// Counting the carrier as removed budget is what made a send-time compression
+	// "succeed" while the estimate did not move at all (measured: removed 1,
+	// 394367 → 394367 tokens): the loop deleted the 114KB carrier, believed it had
+	// reached the waterline, stopped, and the re-injection restored the exact
+	// bytes — burning the gate's single retry (requestTokenCapRetries=1) on a pass
+	// that removed nothing. Aim lower by the carrier's own cost so the pass keeps
+	// deleting REAL messages until the post-re-injection estimate really lands
+	// under the target; when nothing real is deletable the post-check below
+	// reports the state instead of claiming a removal.
+	if len(a.Ctx.Messages) > 0 && isSelfRecordCarrierMessage(a.Ctx.Messages[0]) {
+		if carrierTokens := a.Ctx.messageTokens(a.Ctx.Messages[0]); carrierTokens > 0 {
+			target -= carrierTokens
+			if target < 1 {
+				target = 1
+			}
+		}
+	}
+	removed, blocks := a.Ctx.dropOldestTo(target, DefaultCompactKeepRecent)
 	if removed == 0 {
 		// NOTHING TO REMOVE. Either the deletable part is already inside the recent
 		// tail, or the request's FIXED cost (the system prompt: this project's own
@@ -204,11 +235,30 @@ func (a *Agent) compressContext(reason string, measured *RequestTokenCount) int 
 		// cannot help, and saying "compacted" here would be a lie that also inflates
 		// the count. The operator is told instead, once, with the reason that applies
 		// and with the number the refusal was actually decided on.
+		a.recordCompressionBlocked(measured, a.blocker(limit))
 		a.notifyUncompressible(before, limit, a.Ctx.deletableMessages(DefaultCompactKeepRecent), measured)
 		return 0
 	}
 	carried := a.ensureSelfRecordPresent()
 	after := a.Ctx.EstimatedTokens()
+	if after >= before {
+		// NET ZERO (OR WORSE) IS NOT A COMPRESSION. Deleting messages that the
+		// re-injection restores (or that bought less than it cost) leaves the
+		// request the size it was, and reporting `removed N` here let the send-time
+		// gate treat the pass as progress, spend its ONE retry, re-count the same
+		// bytes and fail the operator's turn with RequestTokensOverCapError
+		// (measured: send-time cap: est 394367 → 394367 tokens, removed 1). Say so
+		// instead: the notice carries the measured count and the levers, and the
+		// gate stops on the next count rather than after a fake shrink.
+		a.recordCompressionBlocked(measured, a.blocker(limit))
+		a.notifyUncompressible(before, limit, a.Ctx.deletableMessages(DefaultCompactKeepRecent), measured)
+		return 0
+	}
+	// A REAL compression resets the blocked state: the context moved, so the next
+	// refusal is a fresh fact rather than the same one counted again.
+	a.blockedCompressions = 0
+	a.lastCompressionNoop = false
+	a.lastBlocker = ""
 	a.CompactCount++
 	if a.Logger != nil {
 		a.Logger.Print("🧠 " + fmt.Sprintf(CompactionAnnouncement+" (%s: est %d → %d tokens, %.0f%% → %.0f%% of the %d-token window, %d older memory block(s) among them, notes re-carried: %v)",
@@ -218,6 +268,139 @@ func (a *Agent) compressContext(reason string, measured *RequestTokenCount) int 
 	}
 	a.notifyCompaction(removed, before, after)
 	return removed
+}
+
+// blockerReport says WHICH part of the request cannot be compressed, and how
+// much of it there is. It is a measurement of the context at the moment a
+// compression had nothing to delete — never a guess: fixed tokens are the same
+// context.textTokens reading fixedFloorTokens uses, and tailTokens is the same
+// recentTailStart judgment deletableMessages asks.
+//
+// WHY IT EXISTS (measured on run 01a2c555, 2026-12-30): the notice said "only 0
+// messages are outside the protected tail" and left the reader to infer which
+// part was immovable. The run had been over the threshold since its 57th round
+// (prompt_tokens 513281 of a 400000-token window against a 300000-token limit),
+// the protected tail kept growing until the request landed 728 tokens over the
+// 400000 send ceiling at round 159, and the notice never named the two things
+// that actually carried the weight — the fixed floor and the protected tail
+// itself. Naming both is what turns "could not shorten" into a diagnosis.
+type blockerReport struct {
+	// fixed is the immovable request cost: system prompt + project context +
+	// tool definitions (fixedFloorTokens' own reading).
+	fixed int
+	// tail is the token weight of the messages inside the protected recent
+	// tail — the part of the history a compression is not allowed to remove.
+	tail int
+	// tailMsgs is how many messages that protected tail holds.
+	tailMsgs int
+	// totalMsgs is len(Context.Messages) at the report.
+	totalMsgs int
+	// trigger is the window-times-ratio limit the compression cuts against.
+	trigger int
+}
+
+// blocker diagnoses WHY nothing could be compressed, on the same numbers the
+// compression itself uses.
+func (a *Agent) blocker(limit int) blockerReport {
+	br := blockerReport{trigger: limit}
+	if a == nil || a.Ctx == nil {
+		return br
+	}
+	br.fixed = a.fixedFloorTokens()
+	br.totalMsgs = len(a.Ctx.Messages)
+	start := recentTailStart(a.Ctx, DefaultCompactKeepRecent, compactKeepRecentTokensCap)
+	if start < 0 {
+		start = 0
+	}
+	for _, m := range a.Ctx.Messages[start:] {
+		br.tail += a.Ctx.messageTokens(m)
+	}
+	br.tailMsgs = len(a.Ctx.Messages) - start
+	return br
+}
+
+// sentence renders the blocker as the one sentence an operator needs to read to
+// know what to change. It names BOTH immovable parts with their sizes.
+func (br blockerReport) sentence() string {
+	return fmt.Sprintf("uncompressible part: fixed request cost (system prompt, project context, tool definitions) = %d tokens"+
+		" and the protected recent tail (%d protected turn(s), %d message(s) of %d) = %d tokens"+
+		" — together %d tokens against the %d-token compression limit",
+		br.fixed, DefaultCompactKeepRecent, br.tailMsgs, br.totalMsgs, br.tail, br.fixed+br.tail, br.trigger)
+}
+
+// blockedCompressionsThreshold is how many CONSECUTIVE compressions may report
+// "cannot shorten" before the send path treats the state as TERMINAL.
+//
+// ONE is the number, and here is why. A compression is asked for by the
+// send-time gate only when the request is OVER THE CEILING (shrinkForRequestCap),
+// and that gate has exactly ONE retry (requestTokenCapRetries=1). A pass that
+// reported "cannot shorten" has already been proven — on the exact bytes the
+// gate just counted — to have nothing left to delete; a second round re-counts
+// the same request, is refused the same way, and the measured run
+// (01a2c555-c38f-76ed-aa39-75ce53313bb8, 33m39s / 160 iterations) shows what
+// the alternative costs: 84 consecutive "could not shorten" notices, each one a
+// full round-trip to the model, before the request finally crossed the cap by
+// 728 tokens and the run died.
+//
+// The threshold is a named constant rather than an inline 1 so the SAME rule is
+// read by the loop (runEngine's fail-fast) and by the tests (Rule 1/14).
+const blockedCompressionsThreshold = 1
+
+// recordCompressionBlocked notes a compression that had nothing to delete.
+//
+// measured is the send-time gate's reading when the gate asked (nil on the
+// window-trigger path). Only a SEND-CAP refusal counts toward blockedCompressions
+// — the streak the send path reads. The no-op fact itself is latched for BOTH
+// paths in lastCompressionNoop, because a threshold-path no-op while the request
+// is ALREADY AT OR OVER THE WINDOW is the same terminal state (see
+// contextUnshrinkable): in a task run the history is ONE turn, the recent-tail
+// floor protects it whole, nothing can ever become deletable again, and every
+// later round only adds tokens.
+func (a *Agent) recordCompressionBlocked(measured *RequestTokenCount, br blockerReport) {
+	if a == nil {
+		return
+	}
+	a.lastBlocker = br.sentence()
+	a.lastCompressionNoop = true
+	if measured != nil && measured.Over {
+		a.blockedCompressions++
+	}
+}
+
+// contextUnshrinkable reports the TERMINAL state a task run must not loop on:
+// the ONE compression had nothing to delete AND the context is already at or
+// over the window it is compressed against.
+//
+// WHY "at or over the send ceiling" IS THE LINE AND NOT THE 0.75 TRIGGER
+// (measured run 01a2c555-c38f-76ed-aa39-75ce53313bb8): the run crossed the
+// 300000-token trigger at round 57 and kept working usefully for another 100
+// rounds at estimates 301K…399K — each of those requests FIT the 400000 send
+// ceiling and the model was doing real work. Killing at the trigger would have
+// cut 100 useful rounds. What was actually hopeless is the state where the
+// estimate has reached the CEILING THE SEND GATE USES (requestTokensCap: the
+// env override, else max(RequestTokensCap, window)): the next request cannot be
+// sent, compression cannot delete a single message, and every round only adds.
+//
+// IT COMPARES AGAINST requestTokensCap AND NOT ContextWindow on purpose: with a
+// deliberately small --context-window (a test, a tight chat) the ceiling stays
+// at RequestTokensCap, and a request that still FITS it must not be killed by a
+// compression that merely had nothing to delete.
+func (a *Agent) contextUnshrinkable() bool {
+	if a == nil || a.Ctx == nil || a.ContextWindow <= 0 {
+		return false
+	}
+	return a.lastCompressionNoop && a.Ctx.EstimatedTokens() >= a.requestTokensCap()
+}
+
+// sendCapBlocked reports whether a compression has proven this request cannot be
+// made to fit: the send-time gate refused it, the compression had nothing to
+// delete, and that has now happened blockedCompressionsThreshold times in a row.
+//
+// It is the predicate the loop's fail-fast asks (Rule 14: ONE answer, shared by
+// the loop and the tests), and it is false for a request that merely crossed
+// the window trigger while still fitting the ceiling.
+func (a *Agent) sendCapBlocked() bool {
+	return a != nil && a.blockedCompressions >= blockedCompressionsThreshold
 }
 
 // ContextWindowEnv names the window knob the operator-facing advice tells a
@@ -294,6 +477,10 @@ func (a *Agent) notifyUncompressible(before, limit, deletable int, measured *Req
 	if floor := a.fixedFloorTokens(); floor >= limit && !(measured != nil && measured.Over) {
 		text += fmt.Sprintf(fixedCostSentenceFormat, floor, limit, ContextWindowEnv)
 	}
+	// THE BLOCKER SENTENCE IS ALWAYS PRESENT: it names the two immovable parts
+	// with their sizes (fixed floor and the protected tail) so the notice
+	// answers "what cannot be compressed?" in numbers rather than in prose.
+	text += " " + a.blocker(limit).sentence() + "."
 	if a.OnUserNotice != nil {
 		a.OnUserNotice(text + "\n")
 		return

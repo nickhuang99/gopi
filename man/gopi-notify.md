@@ -19,6 +19,7 @@ gopi-notify - subscribe to the task-event stream, and deliver a message to a ses
   gopi notify sink
   gopi notify [--peer <ALIAS>] --session <SESSION-ID> --message <TEXT>
   gopi notify --notify-remote            (the PEER side of --peer: stdin in, receipt out)
+  gopi notify --wake-target <ID>
   gopi notify -h
 ```
 
@@ -61,10 +62,33 @@ An idle console checks its own inbox while it waits at the prompt, so a
 delivered message becomes the next turn by itself. A turn already in flight is
 never interrupted.
 
+**A session with no console is woken too (the detached wake).** When the
+delivery finds no live console holding the session — measured on the session
+directory's run-scope lock and the chat slot registry — it starts ONE detached
+`gopi chat --resume <ID> --once --tools -p <wake prompt>` so the session takes
+its inbox. A LIVE console is never woken twice, and a burst of deliveries
+inside the cooldown window starts ONE wake, not one per message. The wake's
+prompt names the inbox path and never repeats the delivered text, so the inbox
+record stays the one copy of the message. `GOPI_NOTIFY_NO_WAKE=1` kills the
+wake, and `GOPI_NOTIFY_WAKE_COOLDOWN_SEC` overrides the cooldown (default 60
+seconds). A wake that cannot start is reported and the delivery still exits 0:
+the message is already durable in the inbox.
+
+**The wake is addressed, not broadcast (the fan-out guard).** The task-event
+sink delivers one event to every registered chat slot; with the detached wake
+that meant one whole model turn per slot per event. When the delivery names the
+event's owning session (`--wake-target <ID>`, which the sink passes for every
+slot) ONLY the slot whose session IS that target is woken — every other slot
+takes the message into its inbox and its console stays asleep. A delivery
+naming no owner (`--wake-target ""`) wakes no slot at all, and one global
+cooldown window (`<profile>/notify/wake/*-global.stamp`) bounds wakes across
+sessions, so a burst cannot fan out through the per-session window either.
+
 # EXIT STATUS
 
 `0`
-: the read succeeded — including "nothing new".
+: the read or the delivery succeeded — including "nothing new", and including a
+delivery whose detached wake could not start (the message is in the inbox).
 
 `1`
 : the read failed, or no sink could be resolved.

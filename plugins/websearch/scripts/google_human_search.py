@@ -47,8 +47,17 @@ AI OVERVIEW (knob `google_human_ai_overview`, default ON):
 
 Usage:
   python3 google_human_search.py "<query>" [--count N] [--budget-sec S] [--keep-shot DIR]
+
+SSH ROUTE (host that is NOT the jump host): the script ssh's to $SSH_HOST
+(default searchbox) and runs the google_human_search.py INSTALLED THERE
+(WEBSEARCH_REMOTE_SCRIPTS_DIR, default ~/.gopi/plugins/websearch/scripts) —
+one copy on the jump host decides every laptop's behaviour. The payload then
+carries script_source="remote" + script_path + script_md5. When that remote
+script is missing the historical base64 shipping of THIS host's copy is used
+and the payload says script_source="local-base64-fallback".
 """
 import argparse
+import hashlib
 import html as html_mod
 import json
 import os
@@ -103,8 +112,26 @@ DISPLAY_MAX = 250
 XVFB_SCREEN = "1280x1024x24"
 XVFB_SETTLE_SEC = 0.4
 
+# The local Chrome binary THIS host would run. On the ssh route the JUMP
+# HOST's own google_human_search.py is executed instead (its CHROME_BIN_DEFAULT
+# is google-chrome-human there — the RLIMIT_AS wrapper), so this host's value
+# stays google-chrome and only the local route uses it.
 CHROME_BIN_DEFAULT = "google-chrome"
 CHROME_WINDOW_SIZE = "1280,1000"
+
+# SSH route (the jump host's OWN google_human_search.py is executed there).
+# The script that runs is the one INSTALLED on the jump host, so one edit
+# there changes every laptop. The directory is a knob:
+# WEBSEARCH_REMOTE_SCRIPTS_DIR (default ~/.gopi/plugins/websearch/scripts),
+# and a missing remote script falls back to shipping THIS host's copy by
+# base64 (the historical behaviour), reported honestly in the payload.
+REMOTE_SCRIPTS_DIR_ENV = "WEBSEARCH_REMOTE_SCRIPTS_DIR"
+REMOTE_SCRIPTS_DIR_DEFAULT = "~/.gopi/plugins/websearch/scripts"
+REMOTE_SCRIPT_NAME = "google_human_search.py"
+REMOTE_SCRIPT_MISSING_RC = 44
+SCRIPT_SOURCE_LOCAL = "local"
+SCRIPT_SOURCE_REMOTE = "remote"
+SCRIPT_SOURCE_FALLBACK = "local-base64-fallback"
 CHROME_SETTLE_SEC = 0.3
 CHROME_WINDOW_WAIT_SEC = 15.0
 CHROME_WINDOW_POLL_SEC = 0.3
@@ -815,7 +842,125 @@ def search(query, count, budget_sec, keep_shot_dir=""):
     return payload
 
 
+def _script_md5(path):
+    with open(path, "rb") as f:
+        return hashlib.md5(f.read()).hexdigest()
+
+
+def local_script_path():
+    return os.path.abspath(__file__)
+
+
+def remote_scripts_dir():
+    """The jump-host directory holding google_human_search.py: env knob
+    WEBSEARCH_REMOTE_SCRIPTS_DIR, else ~/.gopi/plugins/websearch/scripts."""
+    raw = os.environ.get(REMOTE_SCRIPTS_DIR_ENV, "").strip()
+    return raw or REMOTE_SCRIPTS_DIR_DEFAULT
+
+
+def _mark_script_source(payload, source, path, md5_hex, note=""):
+    payload["script_source"] = source
+    payload["script_path"] = path
+    payload["script_md5"] = md5_hex
+    if note:
+        payload["fallback_note"] = note
+    return payload
+
+
 def _remote_main(query, count, budget_sec, keep_shot_dir, timeout):
+    """Run the JUMP HOST's OWN google_human_search.py via one ssh call.
+
+    The remote script is executed in place (so one edit on the jump host
+    changes every laptop). A missing remote script (exit REMOTE_SCRIPT_MISSING_RC)
+    falls back to the historical base64 shipping of this host's copy, reported
+    honestly via script_source.
+    """
+    host = local_route.ssh_host_name()
+    rdir = remote_scripts_dir()
+    payload = _remote_exec_installed(
+        host, rdir, query, count, budget_sec, keep_shot_dir, timeout)
+    if payload is not None:
+        return payload
+    legacy = _remote_main_base64_fallback(
+        query, count, budget_sec, keep_shot_dir, timeout)
+    local_md5 = _script_md5(local_script_path())
+    _mark_script_source(
+        legacy, SCRIPT_SOURCE_FALLBACK, local_script_path(), local_md5,
+        note="remote script missing on %s at %s/%s; shipped local copy by base64 "
+             "(local md5 %s)" % (host, rdir, REMOTE_SCRIPT_NAME, local_md5))
+    return legacy
+
+
+def _remote_exec_installed(host, rdir, query, count, budget_sec, keep_shot_dir,
+                           timeout):
+    """ssh to host and run <rdir>/google_human_search.py directly.
+
+    Returns the payload dict, or None when the remote script is missing (the
+    caller then falls back to the base64 legacy route).
+    """
+    import base64
+    q_b64 = base64.b64encode(query.encode("utf-8")).decode()
+    ai_overview_val = os.environ.get(AI_OVERVIEW_ENV, "")
+    keep_val = keep_shot_dir or ""
+    env_prefix = ""
+    if ai_overview_val:
+        env_prefix = "GOPI_GOOGLE_HUMAN_AI_OVERVIEW=%s " % _shell_quote(ai_overview_val)
+    remote = (
+        "D=%s; "
+        "case \"$D\" in '~') D=\"$HOME\";; '~/'*) D=\"$HOME/${D:2}\";; esac; "
+        "S=\"$D/%s\"; "
+        "[ -f \"$S\" ] || exit %d; "
+        "M=$(md5sum \"$S\" | cut -d' ' -f1); "
+        "printf 'GOPI_SCRIPT_PATH=%%s\\n' \"$S\"; "
+        "printf 'GOPI_SCRIPT_MD5=%%s\\n' \"$M\"; "
+        "Q=$(printf '%%s' %s | base64 -d); "
+        "%spython3 \"$S\" --local --count %d --budget-sec %s --keep-shot %s \"$Q\""
+        % (_shell_quote(rdir), REMOTE_SCRIPT_NAME, REMOTE_SCRIPT_MISSING_RC,
+           _shell_quote(q_b64), env_prefix, count, budget_sec,
+           _shell_quote(keep_val))
+    )
+    cmd = ["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", "-T",
+           host, remote]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return _mark_script_source(
+            {"status": STATUS_TIMEOUT, "method": "google",
+             "message": "human leg ssh timed out after %ss" % timeout},
+            SCRIPT_SOURCE_REMOTE, "%s/%s" % (rdir, REMOTE_SCRIPT_NAME), "")
+    except OSError as e:
+        return _mark_script_source(
+            {"status": STATUS_UNAVAILABLE, "method": "google",
+             "message": "human leg ssh failed to start: %r" % (e,)},
+            SCRIPT_SOURCE_REMOTE, "%s/%s" % (rdir, REMOTE_SCRIPT_NAME), "")
+    if proc.returncode == REMOTE_SCRIPT_MISSING_RC:
+        return None
+    lines = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
+    script_path = ""
+    script_md5 = ""
+    json_line = ""
+    for ln in lines:
+        if ln.startswith("GOPI_SCRIPT_PATH="):
+            script_path = ln.split("=", 1)[1]
+            continue
+        if ln.startswith("GOPI_SCRIPT_MD5="):
+            script_md5 = ln.split("=", 1)[1]
+            continue
+        json_line = ln
+    try:
+        payload = json.loads(json_line)
+    except (ValueError, IndexError):
+        payload = {"status": STATUS_UNAVAILABLE, "method": "google",
+                   "message": "human leg remote rc=%d: %s" % (
+                       proc.returncode,
+                       (proc.stderr or proc.stdout or "no output")[:300])}
+    return _mark_script_source(
+        payload, SCRIPT_SOURCE_REMOTE,
+        script_path or "%s/%s" % (rdir, REMOTE_SCRIPT_NAME), script_md5)
+
+
+def _remote_main_base64_fallback(query, count, budget_sec, keep_shot_dir, timeout):
     """Run this script + local_route.py on the jump host via one ssh call.
 
     Both modules are shipped as base64 env values (they carry no quoting
@@ -912,6 +1057,8 @@ def main():
     is_local = args.local or (not args.ssh and local_route.decides_local()[0])
     if is_local:
         payload = search(query, count, budget, args.keep_shot or "")
+        _mark_script_source(payload, SCRIPT_SOURCE_LOCAL, local_script_path(),
+                            _script_md5(local_script_path()), "")
     else:
         payload = _remote_main(query, count, budget, args.keep_shot or "",
                                budget + 20.0)

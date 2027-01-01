@@ -375,6 +375,13 @@ const (
 	// It is a second DELIVERIER, not a second delivery rule: each message goes
 	// through the same SessionInboxDeliver the single-message face calls.
 	NotifyDeliverMultiFlag = "--deliver-multi"
+	// NotifyWakeTargetFlag names the SESSION the delivered event BELONGS to
+	// (the payload's target_session). Its ABSENCE means an operator typed this
+	// delivery by hand ("wake the session I named"); its PRESENCE — the sink
+	// always gives it, with "" for an event that owns no session — puts the
+	// delivery under the fan-out guard (cmd/agent's notifyWakeFanout): only the
+	// slot that IS the target wakes, the rest take the message into their inbox.
+	NotifyWakeTargetFlag = "--wake-target"
 )
 
 // notifyPeerSessionDir resolves a session OPERAND (an id, never a path) to its

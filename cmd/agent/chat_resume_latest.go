@@ -30,7 +30,12 @@ package main
 //     measured defect `run_lock_resume_seam.go` closed (twelve processes appending
 //     to one session.jsonl). The probe is `runlock.LiveHolderOf`, which READS
 //     /proc/locks and never takes the lock (a probe that took it would refuse a
-//     real runner for the duration of the probe).
+//     real runner for the duration of the probe). When the NEWEST session is the
+//     held one, the bare switch REFUSES with a non-zero exit and names the id,
+//     its directory and "already running" — it never silently falls back to an
+//     older session (the operator asked to continue the most recent one, and an
+//     older conversation is a different conversation). An OLDER held candidate
+//     reached after an uncheckpointed newest is still skipped as before.
 //   - RESUMABLE AT ALL: a session with no resolvable checkpoint cannot be
 //     continued, so it is not a candidate. The resolution is the reader's own
 //     (`gopilog.ResolveRawLogForSession`) — recorded path, sibling, then the
@@ -99,6 +104,14 @@ const (
 	// The two per-candidate reasons chatResumeLatestAllFormat joins.
 	chatResumeLatestHeldClause           = "%d held by a live process (run lock)"
 	chatResumeLatestUncheckpointedClause = "%d with no resolvable checkpoint"
+
+	// chatResumeLatestHeldNewestFormat is the refusal for the case this file
+	// exists to end: the NEWEST chat session by record mtime is held by a live
+	// process. It names the session id, its directory, the pid the kernel's
+	// lock row names, and says "already running" — never silently picking an
+	// older session, which is a different conversation the operator did not ask
+	// to continue.
+	chatResumeLatestHeldNewestFormat = "gopi chat %s: the most recent chat session %s is already running (run lock held by pid %d, directory %s) — refusing to resume an older session instead; stop that process, or name another session explicitly (see 'gopi session log --sessions')."
 
 	// chatResumeLatestEntryUnit names what the scan counted, so the "nothing was
 	// found" sentence cannot be read as "nothing was looked at".
@@ -173,14 +186,24 @@ func chatResumeLatestSession() (chatResumePick, error) {
 			chatFlagResume, root, chatResumeLatestRecordName, entries, len(cands), "gopi chat")
 	}
 	held, uncheckpointed := 0, 0
-	for _, c := range cands {
+	for i, c := range cands {
 		// LIVE HOLDER FIRST: the cheapest exclusion and the one whose reason is
 		// least ambiguous. `Held()` is a MEASUREMENT from /proc/locks; an
 		// UNMEASURABLE lock is deliberately NOT treated as held — the resume
 		// takes the same flock a moment later (resumeTakeRunLock) and refuses
 		// with the holder's pid and start ticks if it really is taken. Skipping
 		// on an unmeasured lock would refuse a session over a probe failure.
-		if runlock.LiveHolderOf(runlock.PathIn(c.rec.Dir)).Held() {
+		if h := runlock.LiveHolderOf(runlock.PathIn(c.rec.Dir)); h.Held() {
+			// THE NEWEST SESSION IS HELD: REFUSE, do not fall back. The bare
+			// switch promised "the most recent chat session"; an older
+			// conversation is a DIFFERENT conversation, and resuming it
+			// silently would be the wrong one picked without the operator
+			// knowing. The refusal names the id, the directory and the
+			// kernel's lock-row pid so the operator can find the holder.
+			if i == 0 {
+				return chatResumePick{}, fmt.Errorf(chatResumeLatestHeldNewestFormat,
+					chatFlagResume, gopilog.FileToID(c.rec.Path), h.Pid, c.rec.Dir)
+			}
 			held++
 			continue
 		}

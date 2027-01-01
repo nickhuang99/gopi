@@ -405,7 +405,10 @@ WHO READS IT — gopi itself, from inside, with no human in the loop:
                    WITH NO SESSION the flag continues the MOST RECENT chat
                    session and NAMES it on stderr before entering it; every
                    refusal exits non-zero, so it never starts a fresh
-                   conversation. --resume= with an EMPTY value is a typo.
+                   conversation. If that session is already running (held by a
+                   live process's run lock) the run REFUSES and does not
+                   resume an older session instead. --resume= with an EMPTY
+                   value is a typo.
                    (man gopi-chat carries the whole contract.)
 [raw-log-path]     optional path to a ~/.gopi/raw/gopi-raw-*.log whose
                    checkpoint is loaded as the conversation seed (continue

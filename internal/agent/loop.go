@@ -2255,6 +2255,22 @@ type Agent struct {
 	failedIteration     int
 	recentToolCallNames []string
 
+	// blockedCompressions counts CONSECUTIVE send-cap compressions that had
+	// nothing left to delete (context_compress.go's recordCompressionBlocked),
+	// and lastBlocker is the one-sentence diagnosis of the immovable part
+	// (blockerReport.sentence) at the moment it happened. Together they are the
+	// fail-fast criterion in runEngine: a request the gate refused and no
+	// compression can shrink is a TERMINAL state, not a round to retry
+	// (measured run 01a2c555: 33m39s / 160 iterations, 84 "could not shorten"
+	// notices, ended at counted=400728 cap=400000).
+	blockedCompressions int
+	lastBlocker         string
+	// lastCompressionNoop is true when the most recent compression pass removed
+	// nothing (context_compress.go's recordCompressionBlocked latches it, and a
+	// real compression clears it). contextUnshrinkable pairs it with the window
+	// to decide the terminal state a task run must not loop on.
+	lastCompressionNoop bool
+
 	// recentToolCallNamesMax bounds the tool-name ring (Rule 1).
 	// (constant lives in crashdump.go)
 
@@ -5265,6 +5281,27 @@ func (a *Agent) runEngine(userInput string, resume bool, history []deepseek.Mess
 		// messages before the API call when the budget is nearly exhausted.
 		a.trimContext(ctx)
 
+		// THE TERMINAL STATE, caught BEFORE the request is assembled or counted:
+		// the compression had nothing to delete AND the estimate has reached the
+		// window itself (contextUnshrinkable). Sending would be a formality — the
+		// gate would refuse it over the ceiling, and every later round would
+		// re-count the same bytes and be refused again (measured run 01a2c555:
+		// 84 "could not shorten" notices over 33m39s before the request crossed
+		// the cap by 728 tokens and the run died with a bare "request not sent").
+		// Stop HERE, naming the immovable part, with the engine-forced reason on
+		// the ledger row.
+		if a.contextUnshrinkable() {
+			br := a.blocker(a.compactTriggerTokens())
+			ceiling := a.requestTokensCap()
+			if a.Logger != nil {
+				a.Logger.Printf("⛔ context unshrinkable at round %d: estimate %d ≥ send ceiling %d (window %d) and compression removed nothing — %s",
+					i, a.Ctx.EstimatedTokens(), ceiling, a.ContextWindow, br.sentence())
+			}
+			endReason = runend.ContextUnshrinkable
+			return "", fmt.Errorf("context unshrinkable (round %d): estimate=%d send-ceiling=%d window=%d — compression removed nothing and no later round can change that; %s; start a new session (the run's record is on disk)",
+				i, a.Ctx.EstimatedTokens(), ceiling, a.ContextWindow, br.sentence())
+		}
+
 		// Per-response output cap: explicit Agent.MaxTokens wins, otherwise
 		// the package default. 0/negative means "unset" (existing tests build
 		// Agent{} literals without the field).
@@ -5396,6 +5433,20 @@ func (a *Agent) runEngine(userInput string, resume bool, history []deepseek.Mess
 			if a.interruptedBySignal() && ctx.Err() != nil {
 				fmt.Fprintln(os.Stderr) // newline after streamed text
 				return "", interruptErr
+			}
+			// THE TERMINAL cap state (measured run 01a2c555-c38f-76ed-aa39-75ce53313bb8):
+			// the send-time gate refused this request AND the compression it asked
+			// for had nothing left to delete (sendCapBlocked). Every later round
+			// would re-count the same bytes and be refused the same way — 84
+			// "could not shorten" notices and 33m39s were spent proving that. Stop
+			// HERE, at the first such refusal, with the diagnosis in the error and
+			// the engine-forced reason on the ledger row (runend.ContextUnshrinkable).
+			if errors.Is(err, ErrRequestTokensOverCap) && a.sendCapBlocked() {
+				if a.Logger != nil {
+					a.Logger.Printf("⛔ context unshrinkable: %v — terminating the run; the compression named the immovable part above", err)
+				}
+				endReason = runend.ContextUnshrinkable
+				return "", fmt.Errorf("context unshrinkable (round %d): %w — nothing is left for compression to delete, so the request cannot be re-sent: start a new session (the run's record is on disk)", i, err)
 			}
 			return "", err
 		}

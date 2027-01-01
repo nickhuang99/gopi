@@ -82,6 +82,12 @@ var sessionSubcommandNames = []string{
 	// 2026-10-29). It is a one-shot a human runs (Rule 35: no schedule, no
 	// resident), and its default is a dry run.
 	sessionSubcmdGC,
+	// THE LIVE FOLLOWER (cli_session_tail.go): a read-only, foreground
+	// follower that shows a RUNNING session's real output — the stream leg
+	// writes the renderer's own screen bytes, the log leg prints new turns
+	// for a headless session. It belongs to this family for the same reason
+	// every other member does: its operand is a session id.
+	sessionSubcmdTail,
 }
 
 // The family's own verbs. They are named constants because they are compared in
@@ -97,6 +103,8 @@ const (
 	sessionSubcmdList   = "list"
 	sessionSubcmdShow   = "show"
 	sessionSubcmdReplay = "replay"
+	// sessionSubcmdTail is the live follower's word (cli_session_tail.go).
+	sessionSubcmdTail = "tail"
 )
 
 // sessionModeFlag is the `--mode` selector of `session list`. Its two VALUES
@@ -279,6 +287,17 @@ Usage:
                                             bounds each *.raw.log (dry run unless
                                             --apply). Contract: man gopi-session.
 
+  gopi session tail <session-id> [--from LEG] [--last N] [--pace MS] [--wait]
+                                         → FOLLOW a running session live (READ-ONLY):
+                                            --from LEG takes auto (default), raw,
+                                            chat, stream or log; the chat leg
+                                            appends each new turn in the chat
+                                            surface's rendering language, the
+                                            stream leg writes the renderer's own
+                                            bytes verbatim, the log leg prints
+                                            each new turn for a headless run
+                                            (gopi session tail -h)
+
 The checkpoint sub-group is reached in PROSE, and the paragraph is the ruling
 every synopsis here obeys. It used to have a line above, reading "gopi session
 checkpoint list|export → the raw-log snapshot registry". That line was
@@ -384,6 +403,12 @@ func runSessionGroup(args []string) {
 	// that deletes nothing) is a property of this dispatch being reached.
 	case sessionSubcmdGC:
 		os.Exit(runSessionGC(rest))
+
+	// THE LIVE FOLLOWER — a read-only, foreground follower of a running
+	// session's output (stream bytes, or turns for a headless run). Its own
+	// implementation, not an alias: there is no top-level spelling of it.
+	case sessionSubcmdTail:
+		os.Exit(runSessionTail(rest))
 
 	// THE FOUR THIN ALIASES. The substitution is argv[0]: the verb word the
 	// top-level spelling carries is put back in front of the operands, and the

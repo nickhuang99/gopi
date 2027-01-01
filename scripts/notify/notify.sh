@@ -221,6 +221,16 @@ readonly CURSOR_STALE_SEC_DEFAULT=21600
 # constant by cmd/agent/chat_session_slots_script_test.go — a renamed flag that
 # drifted would turn every batch into an argument error.
 readonly NOTIFY_DELIVER_MULTI_FLAG="--deliver-multi"
+# The FAN-OUT guard's address flag: `gopi notify --wake-target <SESSION-ID>`
+# names the session a delivered event BELONGS TO (the payload's target_session,
+# internal/tools.taskNotifyTargetSessionKey). The sink passes it on every slot
+# delivery of a task event; gopi wakes ONLY the slot whose session IS that
+# target, and every other slot just takes the message into its inbox (no model
+# turn). Pinned against tools.NotifyWakeTargetFlag by the cross-language pin.
+readonly NOTIFY_WAKE_TARGET_FLAG="--wake-target"
+# the JSON key the payload carries the target session under — the Go spelling
+# is tools' taskNotifyTargetSessionKey; kept in step by the same pin.
+readonly NOTIFY_TARGET_SESSION_KEY="target_session"
 
 # ---- the DELIVERY BUDGET: why this script must finish inside a deadline -----
 #
@@ -870,8 +880,25 @@ seconds_left() {
 # Every message — this machine's own and every peer event — goes through THIS
 # loop. It is called, never duplicated: two copies of a delivery rule are two
 # places for the rule to drift.
+# deliver_all MESSAGE [WAKE_TARGET]
+#
+# WAKE_TARGET is the session the delivered event BELONGS TO — the payload's
+# target_session (NOTIFY_TARGET_SESSION_KEY), "" when the event names no
+# owning session (a synthetic alarm, a machine row). It is passed to EVERY
+# slot delivery as `gopi notify --wake-target …`; the message lands in EVERY
+# inbox exactly as before, but gopi wakes a detached turn ONLY on the slot that
+# IS the target, and NOTHING for the rest — the fix for the measured wake
+# fan-out (9 sessions / 66 session_start in a day, eight of them unrelated).
+#
+# THE CAPABILITY PROBE (wake_target_ok). An older `gopi` does not parse that
+# flag and would refuse the delivery with an argument error — that would lose
+# the notification, so the flag is used ONLY when the binary answered its own
+# help with it (the same one-per-run probe the batch reader uses). Absent the
+# flag every delivery behaves exactly as before (and the wake stays as
+# unaddressed as it was in the old binary); the probe's answer is REPORTED.
 deliver_all() {
 	_da_message="$1"
+	_da_wake_target="${2:-}"
 	_da_delivered=0
 	_da_refused=0
 	_da_dead=0
@@ -903,7 +930,16 @@ deliver_all() {
 			continue
 		fi
 		# `</dev/null`: the child must not see the payload pipe (see the header).
-		if _da_out="$("$gopi_bin" notify --session "$_da_session" --message "$_da_message" </dev/null 2>&1)"; then
+		# THE WAKE TARGET rides every delivery when this binary knows the flag:
+		# the message always lands in the inbox, and gopi decides which single
+		# slot is woken (cmd/agent's notifyWakeFanout). Absent the capability
+		# the delivery is byte-for-byte the old one.
+		if [ "$wake_target_ok" -eq 1 ]; then
+			_da_argv=("$gopi_bin" notify --session "$_da_session" --message "$_da_message" "$NOTIFY_WAKE_TARGET_FLAG" "$_da_wake_target")
+		else
+			_da_argv=("$gopi_bin" notify --session "$_da_session" --message "$_da_message")
+		fi
+		if _da_out="$("${_da_argv[@]}" </dev/null 2>&1)"; then
 			_da_delivered=$((_da_delivered + 1))
 		else
 			_da_refused=$((_da_refused + 1))
@@ -975,7 +1011,7 @@ deliver_batch() {
 		_db_i=0
 		while IFS= read -r _db_line; do
 			[ -n "$_db_line" ] || continue
-			deliver_all "$(build_message "$_db_line" "[peer ${_db_peer}] ")"
+			deliver_all "$(build_message "$_db_line" "[peer ${_db_peer}] ")" "$(field "$_db_line" "$NOTIFY_TARGET_SESSION_KEY")"
 		done <"$_db_file"
 		return 0
 	fi
@@ -989,7 +1025,7 @@ sys.stdout.write(json.dumps([prefix + l.rstrip("\n") for l in open(sys.argv[2])]
 		_db_i=0
 		while IFS= read -r _db_line; do
 			[ -n "$_db_line" ] || continue
-			deliver_all "$(build_message "$_db_line" "[peer ${_db_peer}] ")"
+			deliver_all "$(build_message "$_db_line" "[peer ${_db_peer}] ")" "$(field "$_db_line" "$NOTIFY_TARGET_SESSION_KEY")"
 		done <"$_db_file"
 		return 0
 	fi
@@ -1506,8 +1542,33 @@ if [ -z "$gopi_bin" ]; then
 	printf 'notify.sh: no `gopi` on PATH — skipping chat delivery (the event is still appended to %s)\n' "$SINK_FILE" >&2
 fi
 
+db_multi_ok=0
+timeout_ok=0
+wake_target_ok=0
+if [ -n "$gopi_bin" ] &&
+	"$gopi_bin" notify "$NOTIFY_DELIVER_MULTI_FLAG" -h >/dev/null 2>&1; then
+	db_multi_ok=1
+fi
+# THE WAKE-TARGET CAPABILITY: does this `gopi` parse --wake-target (the
+# fan-out guard's address flag)? Probed once per run, the same way as the
+# batch reader — an old binary that does not know the flag would refuse the
+# delivery with an argument error, so the flag is used ONLY when the probe
+# answered yes. Absent the probe the deliveries stay byte-for-byte the old
+# shape (and every wake stays as unaddressed as the old binary's).
+if [ -n "$gopi_bin" ] &&
+	"$gopi_bin" notify "$NOTIFY_WAKE_TARGET_FLAG" "" -h >/dev/null 2>&1; then
+	wake_target_ok=1
+fi
+if [ -n "$gopi_bin" ] && [ "$wake_target_ok" -ne 1 ]; then
+	printf 'notify.sh: this `gopi` does not recognise %s — deliveries are unaddressed and every slot a message reaches keeps the old wake behaviour (fan-out warning)\n' \
+		"$NOTIFY_WAKE_TARGET_FLAG" >&2
+fi
+if command -v timeout >/dev/null 2>&1; then
+	timeout_ok=1
+fi
+
 if [ "$manual_pull" -eq 0 ]; then
-	deliver_all "$(build_message "$payload" "")"
+	deliver_all "$(build_message "$payload" "")" "$(field "$payload" "$NOTIFY_TARGET_SESSION_KEY")"
 fi
 
 # The cursor files and the spools live in the anchor directory, so it has to
@@ -1541,15 +1602,6 @@ fi
 #
 #   timeout_ok — is `timeout(1)` available to bound an ssh leg? (see
 #   peer_new_lines). Absent, the leg falls back to ConnectTimeout alone.
-db_multi_ok=0
-timeout_ok=0
-if [ -n "$gopi_bin" ] &&
-	"$gopi_bin" notify "$NOTIFY_DELIVER_MULTI_FLAG" -h >/dev/null 2>&1; then
-	db_multi_ok=1
-fi
-if command -v timeout >/dev/null 2>&1; then
-	timeout_ok=1
-fi
 if [ "$sink_ready" -eq 1 ]; then
 	if [ "$db_multi_ok" -ne 1 ]; then
 		printf 'notify.sh: this `gopi` has no %s reader — peer batches fall back to ONE PROCESS PER LINE (correct, and much slower; the run budget still bounds it)\n' \

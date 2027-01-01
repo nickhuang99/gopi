@@ -1021,28 +1021,19 @@ func deliveryRetryCloneConfig(ctx context.Context, ground string, row deliveryRe
 		fmt.Fprintf(cfg.Log, "%sdelivery point %s (declared by %s)\n",
 			devworkspace.CloneChannelPrefix, target, source)
 	}
-	var looked []string
-	// The ground's own origin is asked FIRST — the same order and the same
-	// reader the run-time leg uses (internal/agent/clonedelivery.go).
-	if display, derr := devworkspace.GroundOriginDisplayPath(context.Background(), ground); derr == nil && strings.TrimSpace(display) != "" {
-		looked = append(looked, display)
+	// THE BUILD CONTRACT IS RESOLVED BY THE ONE SHARED RESOLVER (Rule 13/14,
+	// internal/devworkspace/build_contract.go): the ground's own origin is the
+	// WHOLE answer when it resolves — an origin with no repos entry means NO
+	// build contract, never dev_repo's declaration (measured 2026-12-30, row
+	// 01a2c4c5). Only an unresolvable ground origin falls back to devRepo and
+	// the row's repository.
+	rc, ok, err := devworkspace.ResolveCloneBuildContract(ctx, ground, devRepo, row.Repo)
+	if err != nil {
+		return devworkspace.Config{}, fmt.Errorf("%s: %w", config.ReposSettingsKey, err)
 	}
-	if display, derr := devworkspace.SourceRepoDisplayPath(devRepo); derr == nil && display != "" {
-		looked = append(looked, display)
-	}
-	if rowRepo := strings.TrimSpace(row.Repo); rowRepo != "" {
-		looked = append(looked, rowRepo)
-	}
-	for _, repo := range looked {
-		rc, ok, err := config.ResolveRepoBuild(repo)
-		if err != nil {
-			return devworkspace.Config{}, fmt.Errorf("%s: %w", config.ReposSettingsKey, err)
-		}
-		if ok {
-			cfg.Build = rc.Build
-			cfg.BuildTimeout = time.Duration(rc.BuildTimeoutSec) * time.Second
-			return cfg, nil
-		}
+	if ok {
+		cfg.Build = rc.Build
+		cfg.BuildTimeout = time.Duration(rc.BuildTimeoutSec) * time.Second
 	}
 	// NO DECLARATION IS NOT AN ERROR HERE: cfg.Build stays empty on purpose so
 	// AttemptDelivery SKIPS the build and records the skip with its own sentence

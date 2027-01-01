@@ -560,11 +560,13 @@ printf '%s\n' "2026-10-15T00:00:00+08:00" >"$CURSOR1"
 run_case "$SINK" "c1-new" "$A1" "$ANCHOR1" STUB_BATCH_SLEEP=0.05
 if [ "$CASE_RC" -ne 0 ]; then fail "case 1: the sink exited $CASE_RC"; fi
 NEW_STARTS="$(starts_total "$CASE_STUB")"
-# The bound is the run's OWN cap plus the two one-per-run probes the sink makes
-# before any peer work (the batch reader's capability check, and nothing else):
+# The bound is the run's OWN cap plus the one-per-run probes the sink makes
+# before any peer work (the batch reader's capability check, the fan-out
+# guard's wake-target capability check, and the ONE local-event delivery —
+# the constant 3, named here):
 # a number that GROWS with the backlog is the defect, and ${BATCH_CAP} lines is
 # where growth would show.
-if [ "$NEW_STARTS" -le "$((BATCHES_PER_RUN + 2))" ]; then
+if [ "$NEW_STARTS" -le "$((BATCHES_PER_RUN + 3))" ]; then
 	pass "case 1: $BIG new line(s) cost $NEW_STARTS gopi start(s) — bounded by the run's $BATCH_CAP-line cap, not by n"
 else
 	fail "case 1: $BIG new line(s) cost $NEW_STARTS gopi start(s) — the run is not batch-bounded"

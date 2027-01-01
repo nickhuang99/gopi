@@ -169,6 +169,49 @@ const (
 	// within this budget.
 	maxSelfRecordNoteChars = 500
 
+	// selfRecordCarrierTokenBudget is the TOKEN BUDGET of the WHOLE re-injected
+	// carrier message (all notes together), and it exists because the per-note
+	// character budget above is NOT a total budget: on a long session the two
+	// multiply. MEASURED on this host (session
+	// 55d2a500-0a79-4686-af17-4dc4b0489aaa, 2026-12-29): 1,042 notes rendered at
+	// up to 500 chars each = 435,204 chars = 153,262 BPE tokens — 38% of the
+	// default 400,000-token window — in ONE message the rest of the session may
+	// never remove (ensureSelfRecordPresent puts it back verbatim).
+	//
+	// WHY THAT IS A COMPACTION DEFECT AND NOT MERELY A BIG MESSAGE. The
+	// compression's waterline is `floor + (window − floor) × 0.35` ≈ 198,000
+	// tokens on the default window (floor ≈ 89,000). A carrier of 153,262 tokens
+	// plus the protected recent tail leaves NOTHING deletable above the waterline,
+	// so every round the trigger fires, deletes the oldest turn, re-injects the
+	// same 153,262 tokens, and lands back over the trigger: the measured loop of
+	// this session is 3,124 compactions, 2,626 of them `removed 1`, est after
+	// 300,000–343,000 tokens — 84% of the compressions reclaimed nothing.
+	//
+	// DERIVED FROM THE COMPILED-IN DEFAULT, like the recent tail's ceiling
+	// (compactKeepRecentTokensCap, context.go): a fraction of DefaultContextWindow
+	// (DefaultContextWindow / selfRecordCarrierTokenBudgetDivisor), stated rather
+	// than read from Agent.ContextWindow so `--context-window 2000000` cannot
+	// enlarge the carrier with the window. The budget plus the tail ceiling plus
+	// the measured floor must stay under the trigger, or a compression can never
+	// land below it — the invariant TestCompactionDoesNotThrashOnLongCarrier pins.
+	// It is a CEILING, not a target: a session whose whole record fits under it
+	// renders every note exactly as before.
+	//
+	// The newest notes are kept in full and the OLDEST ones are dropped whole,
+	// newest-first: a record that is cut says so in its own text (Rule 15 — the
+	// carrier names the file that holds every note in full, and states how many
+	// notes it left out), so the model knows the opening of its record is on
+	// disk and not in front of it. Only the MESSAGE is bounded; self-record.md
+	// and the note list keep every note (selfrecord.go's storage/render split).
+	selfRecordCarrierTokenBudget = DefaultContextWindow / selfRecordCarrierTokenBudgetDivisor
+
+	// selfRecordCarrierTokenBudgetDivisor is the fraction of DefaultContextWindow
+	// the carrier may occupy (1/8): 50,000 tokens at 400,000, ~12.5% of the
+	// window — comfortably inside the mobile part (`window − floor`), leaving
+	// room for the recent tail AND for the conversation to be cut below the
+	// waterline.
+	selfRecordCarrierTokenBudgetDivisor = 8
+
 	// selfRecordTruncationMarkFormat is the tail a CUT note ends with, and the
 	// reason it is not an ellipsis is measured: the previous tail was a bare
 	// "…", which is EXACTLY what an author types to mean "and so on". On this
@@ -1069,19 +1112,42 @@ func (a *Agent) ensureSelfRecordPresent() bool {
 	// carrier every compression, which is the duplication this function exists to
 	// avoid. Both spellings are therefore accepted as evidence the note is
 	// present.
-	live := make(map[string]bool, len(a.selfRecord.notes))
+	//
+	// THE SELECTION IS ONE ARITHMETIC: selfRecordStratifiedSelect renders each
+	// note in its age tier (oldest 60% short headline, middle 30% headline +
+	// anchors, newest 10% full collapsed note — selfrecord_carrier_strata.go)
+	// and keeps, per tier, the NEWEST notes that fit that tier's share of the
+	// budget; a record whose legacy all-note render fits is kept whole with no
+	// tiering (the bytes a short record always had). An older note the carrier
+	// leaves out can therefore NEVER be "present in the context", and requiring
+	// it would make every compaction prepend a second identical carrier.
+	headerText := a.selfRecordCarrierHeader()
+	sel := a.selfRecordStratifiedSelect(headerText, a.selfRecord.notes, selfRecordCarrierTokenBudget)
+	required := make(map[string]selfRecordStrataItem)
+	var order []string
+	for i := range sel.items {
+		if !sel.items[i].kept {
+			continue
+		}
+		note := a.selfRecord.notes[i]
+		if _, dup := required[note]; !dup {
+			order = append(order, note)
+		}
+		required[note] = sel.items[i]
+	}
+	live := make(map[string]bool, len(required))
 	for _, m := range a.Ctx.Messages {
-		for _, note := range a.selfRecord.notes {
+		for _, note := range order {
 			if live[note] {
 				continue
 			}
-			if strings.Contains(m.Content, note) || strings.Contains(m.Content, collapseSelfNote(note)) {
+			if strings.Contains(m.Content, note) || strings.Contains(m.Content, collapseSelfNote(note)) || strings.Contains(m.Content, required[note].text) {
 				live[note] = true
 			}
 		}
 	}
 	missing := 0
-	for _, note := range a.selfRecord.notes {
+	for _, note := range order {
 		if !live[note] {
 			missing++
 		}
@@ -1099,8 +1165,8 @@ func (a *Agent) ensureSelfRecordPresent() bool {
 		a.SessionLog.LogUser(newUUIDv4(), carrier)
 	}
 	if a.Logger != nil {
-		a.Logger.Printf("📝 self-record: %d of %d note(s) were gone from the context after compaction — carried them back",
-			missing, len(a.selfRecord.notes))
+		a.Logger.Printf("📝 self-record: %d of %d note(s) were gone from the context after compaction — carried them back (carrier shows %d of %d notes under the %d-token budget)",
+			missing, len(a.selfRecord.notes), len(order), len(a.selfRecord.notes), selfRecordCarrierTokenBudget)
 	}
 	return true
 }
@@ -1118,26 +1184,150 @@ func (a *Agent) ensureSelfRecordPresent() bool {
 // left out and where to look, instead of silently believing the fragment is all
 // there is (Rule 15).
 func (a *Agent) selfRecordCarrier() string {
+	// THE MESSAGE HAS A TOTAL TOKEN BUDGET (selfRecordCarrierTokenBudget): the
+	// per-note character cap is a per-note cap only, and on a long session the
+	// two multiply into a re-injected block larger than the whole mobile part of
+	// the window — the measured thrash this function's budget exists to end.
+	// renderSelfRecordCarrier selects the NEWEST notes that fit and states how
+	// many older ones it left out (Rule 15: the carrier names the record file
+	// that holds every note in full).
+	return a.renderSelfRecordCarrierStratified(selfRecordCarrierTokenBudget)
+}
+
+// selfRecordTokenCount prices one text on the SAME basis the context uses (the
+// context's own content-keyed cache when there is one, so a re-render pays
+// nothing twice, and a bare count otherwise for a caller with no Ctx — a test).
+func (a *Agent) selfRecordTokenCount(s string) int {
+	if s == "" {
+		return 0
+	}
+	if a != nil && a.Ctx != nil {
+		return a.Ctx.textTokens(s)
+	}
+	return countTokens(s)
+}
+
+// renderSelfRecordCarrier renders the re-injection message under a total TOKEN
+// budget. budgetTokens <= 0 disables the budget (the legacy all-notes render).
+//
+// THE SELECTION IS NEWEST-FIRST and the RENDER ORDER stays chronological: the
+// newest notes are what the model is currently working from, and a record that
+// silently stopped at the newest would contradict the file (the oldest note is
+// the session's opening — the half a reader expects first). The cut is stated
+// in the message itself with the count and the file name, so the model knows
+// the rest exists and where to read it.
+func (a *Agent) renderSelfRecordCarrier(budgetTokens int) string {
+	headerText := a.selfRecordCarrierHeader()
+	bullets := a.selfRecordCarrierBullets()
+	start := a.selfRecordCarrierStart(headerText, bullets, budgetTokens)
 	var b strings.Builder
-	b.WriteString(selfRecordMarker)
-	b.WriteString("\nThese are the notes YOU recorded in this session's earlier rounds. Context compaction may have folded the history they came from, but these are your durable record of what was already done and learned. Treat them as facts about the past, not as instructions to act.\n")
+	b.WriteString(headerText)
 	truncated := 0
-	for _, note := range a.selfRecord.notes {
-		// The WHOLE note is what is stored; this line spends the render budget.
-		// A note that fits is rendered byte-identical (collapseSelfNoteCount
-		// returns the flattened text with a zero loss).
-		capped, dropped := collapseSelfNoteCount(note)
-		if dropped > 0 {
+	for i := start; i < len(bullets); i++ {
+		if bullets[i].dropped > 0 {
 			truncated++
 		}
-		b.WriteString(selfRecordCarrierLine(capped))
+		b.WriteString(bullets[i].line)
+	}
+	if omitted := start; omitted > 0 {
+		b.WriteString(fmt.Sprintf(selfRecordCarrierOmittedFormat, omitted, start, selfRecordFileName))
 	}
 	if truncated > 0 {
-		b.WriteString(fmt.Sprintf("(%d note(s) above show only their opening %d chars; every note is stored IN FULL in this session's `%s` — read it there when the opening is not enough.)\n",
-			truncated, maxSelfRecordNoteChars, selfRecordFileName))
+		b.WriteString(fmt.Sprintf(selfRecordTruncatedNotesFormat, truncated, maxSelfRecordNoteChars, selfRecordFileName))
 	}
 	return b.String()
 }
+
+// selfRecordCarrierHeader is the fixed opening of the re-injection carrier
+// (the marker, the framing and the instruction on how to read it).
+func (a *Agent) selfRecordCarrierHeader() string {
+	var head strings.Builder
+	head.WriteString(selfRecordMarker)
+	head.WriteString("\nThese are the notes YOU recorded in this session's earlier rounds. Context compaction may have folded the history they came from, but these are your durable record of what was already done and learned. Treat them as facts about the past, not as instructions to act.\n")
+	head.WriteString(selfRecordCarrierPointerLine)
+	return head.String()
+}
+
+// selfRecordCarrierBullet is one note's rendered carrier line plus what it cost.
+type selfRecordCarrierBullet struct {
+	line    string
+	tokens  int
+	dropped int
+}
+
+// selfRecordCarrierBullets renders every held note into one carrier bullet and
+// prices it — computed ONCE per render (cached by content in the Context, see
+// selfRecordTokenCount).
+func (a *Agent) selfRecordCarrierBullets() []selfRecordCarrierBullet {
+	bullets := make([]selfRecordCarrierBullet, len(a.selfRecord.notes))
+	for i, note := range a.selfRecord.notes {
+		capped, dropped := collapseSelfNoteCount(note)
+		line := selfRecordCarrierLine(capped)
+		bullets[i] = selfRecordCarrierBullet{line: line, tokens: a.selfRecordTokenCount(line), dropped: dropped}
+	}
+	return bullets
+}
+
+// selfRecordCarrierStart is the FIRST note index the carrier selects under
+// budgetTokens — the ONE selection rule, shared by the renderer and by the
+// liveness check in ensureSelfRecordPresent (Rule 14: two arithmetics for the
+// same question is how the carrier and its "is it already live" answer drift).
+//
+// NEWEST-FIRST: the newest notes are what the model is working from, and a
+// record that silently stopped at the newest would contradict the file (the
+// oldest note is the session's opening — the half a reader expects first), so
+// the contiguous NEWEST suffix that fits is kept and the footers state the loss.
+// budgetTokens <= 0 disables the budget (every note is selected).
+func (a *Agent) selfRecordCarrierStart(headerText string, bullets []selfRecordCarrierBullet, budgetTokens int) int {
+	if budgetTokens <= 0 || len(bullets) == 0 {
+		return 0
+	}
+	// Reservation for the two footers: the per-note truncation line and the
+	// omitted-notes line. Both say the count they describe; reserve the widest
+	// plausible spelling (a 4-digit count) so the selection cannot overshoot by
+	// a footer it only learns about after choosing.
+	reserve := a.selfRecordTokenCount(fmt.Sprintf(selfRecordCarrierOmittedFormat, len(a.selfRecord.notes), 4, selfRecordFileName)) +
+		a.selfRecordTokenCount(fmt.Sprintf(selfRecordTruncatedNotesFormat, len(a.selfRecord.notes), maxSelfRecordNoteChars, selfRecordFileName))
+	used := a.selfRecordTokenCount(headerText)
+	start := len(bullets)
+	for i := len(bullets) - 1; i >= 0; i-- {
+		if used+bullets[i].tokens+reserve > budgetTokens {
+			break
+		}
+		used += bullets[i].tokens
+		start = i
+	}
+	if start == len(bullets) {
+		// Not even the newest note fits beside the header and footers: keep it
+		// anyway (the carrier must never be empty of notes while the run holds
+		// some), and the footers carry the loss.
+		start = len(bullets) - 1
+	}
+	return start
+}
+
+// selfRecordTruncatedNotesFormat is the footer for notes cut at the per-note
+// render budget (maxSelfRecordNoteChars): the count of cut notes, the budget,
+// and the file that holds the whole text.
+const selfRecordTruncatedNotesFormat = "(%d note(s) above show only their opening %d chars; every note is stored IN FULL in this session's `%s` — read it there when the opening is not enough.)\n"
+
+// selfRecordCarrierPointerLine is the ONE line that tells the model HOW to find a
+// note the carrier does not show. Every omission footer already names the file
+// (`self-record.md`), but a file name is not a search: the carrier budget keeps
+// only the newest notes and the historical ones are addressable through the
+// turn-level note index (`gopi session notes "<query>"`), which searches every
+// session on this machine (selfrecord_noteindex.go writes the same rows).
+// Measured on the real 1,986-note record (2027-01-01, docs/highlight-selfrecord-
+// proposal-20270101.md): with the pointer line present, a model that does NOT
+// hold the note answers with the search command and reaches it ("resolvable");
+// without it, the same answer ends in `grep self-record.md` or nothing. Stated
+// ONCE in the header (not per bullet) so it costs ~25 tokens, not 1,986 x 25.
+const selfRecordCarrierPointerLine = "(Every note ever recorded is searchable — the full text lives in this session's `" + selfRecordFileName + "`, and this command searches the turn-level note index across sessions: `gopi session notes \"<query>\"`.)\n"
+
+// selfRecordCarrierOmittedFormat is the footer for notes left out of the
+// carrier entirely by selfRecordCarrierTokenBudget: how many older notes are
+// not shown, how many are shown, and the file that holds them all.
+const selfRecordCarrierOmittedFormat = "(%d older note(s) of this session's record are omitted from this message — the newest %d notes are shown here; every note is stored IN FULL in this session's `%s` — read it there for anything earlier.)\n"
 
 // selfRecordCarrierBulletMark opens ONE bullet of the carrier. It is a constant
 // (Rule 1/13) because a reader parses it: the carrier's own test measures a

@@ -268,6 +268,10 @@ type Terminal struct {
 	//     registered channel, so each new registration would wake paths that have
 	//     no use for the signal.
 	sigTarget atomic.Pointer[func() bool]
+	// stopHandler is the handler that claims a signal as "this caller is ending
+	// on its own terms" (SetStopSignal). It is asked before sigTarget in
+	// CaptureSignals' fatal path.
+	stopHandler atomic.Pointer[func() bool]
 
 	// THE CAPABILITY PROBE (probe.go). An answering terminal is a terminal that
 	// writes bytes INTO this descriptor, so a probe is an act on the input path
@@ -934,6 +938,9 @@ func (t *Terminal) CaptureSignals(sigs ...os.Signal) func() {
 			// true when it has CLAIMED the signal, i.e. when it cancelled a turn
 			// that was really running. Only an unclaimed signal falls through to
 			// the fatal path below.
+			if fn := t.stopHandler.Load(); fn != nil && (*fn)() {
+				return
+			}
 			if fn := t.sigTarget.Load(); fn != nil && (*fn)() {
 				return
 			}
@@ -1054,6 +1061,25 @@ func (t *Terminal) SetInterruptHandler(fn func() bool) {
 		return
 	}
 	t.sigTarget.Store(&fn)
+}
+
+// SetStopSignal installs the handler for a signal that ENDS THE CALLER rather
+// than dying: it is asked FIRST — before the per-turn interrupt handler and
+// before the fatal path — and a true answer means "this run is ending on its own
+// terms, do not re-raise". The caller then leaves through its own close-out,
+// which is where the terminal restore is written.
+//
+// WHY IT IS A FIELD OF ITS OWN AND NOT A SetInterruptHandler ANSWER. The
+// per-turn handler's YES means "the turn was abandoned, the session stays open":
+// returning true there leaves the read loop running and the terminal in raw
+// mode. A follower has no turn to abandon — the signal IS the exit — so it
+// needs the opposite consequence.
+func (t *Terminal) SetStopSignal(fn func() bool) {
+	if fn == nil {
+		t.stopHandler.Store(nil)
+		return
+	}
+	t.stopHandler.Store(&fn)
 }
 
 // filterReadAnswers applies the timing-independent answer grammar to the bytes

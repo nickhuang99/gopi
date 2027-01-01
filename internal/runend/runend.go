@@ -107,6 +107,20 @@ const (
 	// ends at a complete record, so `gopi chat --resume <session>` continues from
 	// exactly there.
 	RecordUnwritable Reason = "record-unwritable"
+
+	// ContextUnshrinkable is the TERMINAL state of a request that is over the
+	// send-time ceiling and whose compression reported there is nothing left to
+	// delete — the measured run 01a2c555-c38f-76ed-aa39-75ce53313bb8 (33m39s /
+	// 160 iterations, ended at counted=400728 cap=400000 after 84 consecutive
+	// "could not shorten" notices). The request cannot be re-sent by shrinking;
+	// every later round would re-count the same bytes and be refused the same
+	// way. The run stops HERE, at the FIRST such refusal, instead of looping
+	// round after round until something else kills it.
+	//
+	// ENGINE-FORCED (Truncated): the task was not reported finished, and the
+	// operator's action is a new session (the notice names the uncompressible
+	// part and the levers).
+	ContextUnshrinkable Reason = "context-unshrinkable"
 )
 
 // TruncationMarker is the word an operator reads on a truncated row, in both
@@ -145,6 +159,10 @@ var engineReasons = map[Reason]bool{
 	// further: the loop did not stop because the work was done, it stopped
 	// because the RECORD of it was gone (record_stop.go).
 	RecordUnwritable: true,
+	// The unshrinkable-over-cap stop is engine-forced for the same reason as the
+	// cap and the stuck nets: the request could not be sent and no compression
+	// can change that, so the run stopped without finishing.
+	ContextUnshrinkable: true,
 }
 
 // Truncated reports whether r is an ENGINE-FORCED end — the run was stopped

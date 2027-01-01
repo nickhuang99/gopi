@@ -107,6 +107,7 @@ var FamilyLeaves = []FamilyLeaf{
 	{Family: Session, Leaf: "resume"},
 	{Family: Session, Leaf: Show},
 	{Family: Session, Leaf: Stats},
+	{Family: Session, Leaf: "tail"},
 	// memory — the knowledge-base family (`gopi memory -h`).
 	{Family: "memory", Leaf: "backfill-tokens"},
 	{Family: "memory", Leaf: "backup"},

@@ -119,13 +119,23 @@ func requestTokenExceeded(counted, cap int) bool { return counted > cap }
 // tell "how far over" cannot act on it (Rule 15: never a silent or a vague
 // failure), and it embeds ErrRequestTokensOverCap so a caller can classify it
 // without matching prose.
+//
+// Blocker is the compression's own diagnosis of the part it could not shrink
+// (blockerReport.sentence()). It is EMPTY when the caller has no diagnosis to
+// give — the gate never manufactures one — and the error text then stays the
+// two-number sentence it always was.
 type RequestTokensOverCapError struct {
 	Counted int
 	Cap     int
+	Blocker string
 }
 
 func (e *RequestTokensOverCapError) Error() string {
-	return fmt.Sprintf("request not sent: counted=%d cap=%d — the prompt is over the send-time token ceiling", e.Counted, e.Cap)
+	base := fmt.Sprintf("request not sent: counted=%d cap=%d — the prompt is over the send-time token ceiling", e.Counted, e.Cap)
+	if e.Blocker != "" {
+		return base + "; " + e.Blocker
+	}
+	return base
 }
 
 // Unwrap makes errors.Is(err, ErrRequestTokensOverCap) answer for the typed
@@ -397,7 +407,14 @@ func (a *Agent) chatOnceGated(ctx context.Context, build requestBuilder, iter in
 			break
 		}
 	}
-	return nil, &RequestTokensOverCapError{Counted: last.Counted, Cap: last.Cap}
+	// THE BLOCKER TRAVELS WITH THE REFUSAL. When the shrink path reported that a
+	// compression had nothing to delete, its diagnosis (the fixed floor and the
+	// protected tail, with their sizes) is the part the operator must read to
+	// act — an error that only names counted/cap says "too big" and leaves the
+	// reader to guess WHICH part is too big. Empty when the gate never asked a
+	// compression (e.g. the retry budget was spent on a partial shrink), so the
+	// two-number sentence is unchanged in that case.
+	return nil, &RequestTokensOverCapError{Counted: last.Counted, Cap: last.Cap, Blocker: a.lastBlocker}
 }
 
 // shrinkForRequestCap is the ONE shrink step the send-time gate asks for: the

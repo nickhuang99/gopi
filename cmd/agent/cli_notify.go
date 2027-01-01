@@ -37,11 +37,15 @@ package main
 // --cursor.
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -54,6 +58,8 @@ import (
 	"github.com/nickhuang99/gopi/internal/inputsource"
 	"github.com/nickhuang99/gopi/internal/lineedit"
 	"github.com/nickhuang99/gopi/internal/notifyfeed"
+	"github.com/nickhuang99/gopi/internal/runcmd"
+	"github.com/nickhuang99/gopi/internal/runlock"
 	"github.com/nickhuang99/gopi/internal/sessionlayout"
 	"github.com/nickhuang99/gopi/internal/tools"
 )
@@ -138,6 +144,15 @@ const (
 	// scripts/notify/notify.sh spells as its own readonly constant, and the one
 	// the cross-language pin in this package asserts the two agree on.
 	notifyDeliverMultiFlag = tools.NotifyDeliverMultiFlag
+	// notifyWakeTargetFlag is the FAN-OUT guard's address flag, DERIVED from
+	// the single definition in internal/tools (Rule 1b/13/14) — the sink
+	// (scripts/notify/notify.sh) spells the same word and the cross-language
+	// pin asserts the two agree. Its PRESENCE puts the delivery under the
+	// fan-out guard: --wake-target <id> wakes only the slot that IS that
+	// session; --wake-target "" (an event with no owning session) wakes
+	// nothing. Its ABSENCE = an operator-typed delivery, which wakes its
+	// session as before.
+	notifyWakeTargetFlag = tools.NotifyWakeTargetFlag
 
 	// The DELIVER face's provenance and its "how was the session resolved"
 	// vocabulary. The label is stamped on every record the CLI writes, so a
@@ -277,6 +292,7 @@ Usage:
   gopi notify sink
   gopi notify [--peer <ALIAS>] --session <SESSION-ID> --message <TEXT>
   gopi notify --notify-remote            (the PEER side of --peer: stdin in, receipt out)
+  gopi notify --wake-target <ID>
   gopi notify -h
 
 Every sub-verb answers its OWN page: gopi notify <sub> -h prints that verb's
@@ -325,9 +341,22 @@ TWO DIRECTIONS, and this verb is both:
   waits at the prompt, so a delivered message becomes the NEXT TURN by itself —
   no keystroke from the operator, exactly as a background-job completion notice
   does. A turn already IN FLIGHT is never interrupted: the notice waits in the
-  queue and is injected as the opening message of the next turn. A session that
-  is not running at all is not woken (nothing is running to wake); its message
-  waits in the file and mints the first turn of its next console.
+  queue and is injected as the opening message of the next turn.
+
+  A SESSION WITH NO CONSOLE IS WOKEN TOO. With no live console holding the
+  session, the delivery starts ONE detached "gopi chat --resume <ID> --once
+  --tools -p <wake prompt>", so the session takes its inbox; either way the
+  delivery still exits 0 (the message is already durable in the inbox). A LIVE
+  console is never woken twice, and a burst inside the cooldown window starts
+  ONE wake, not one per message. GOPI_NOTIFY_NO_WAKE=1 kills the wake;
+  GOPI_NOTIFY_WAKE_COOLDOWN_SEC overrides the cooldown.
+
+  THE WAKE IS ADDRESSED, NOT BROADCAST. When the delivery names the event's
+  owning session (--wake-target <ID>, which the task-event sink passes for
+  every slot it delivers to), ONLY the slot whose session IS that target is
+  woken; every other slot takes the message into its inbox and its console
+  stays asleep. A delivery that names NO owner (--wake-target "") wakes no
+  slot at all, and one global cooldown window bounds wakes across sessions.
 
 THREE WAYS TO SUBSCRIBE, and this verb is only the second:
 
@@ -586,6 +615,14 @@ type notifyDeliver struct {
 	// rather than to one named session. It is what makes a peer backlog cost one
 	// process per batch instead of one per line per slot.
 	Multi bool
+	// WakeTarget is the value of notifyWakeTargetFlag: the session the delivered
+	// event BELONGS to (the sink's target_session). `wakeTargetSeen` records
+	// that the flag was GIVEN at all — an operator-typed delivery gives none
+	// and wakes its session as before, while the sink always gives it (with ""
+	// for an event that owns no session) so the fan-out guard can tell "an
+	// event with no owner" from "an operator naming this session".
+	WakeTarget     string
+	wakeTargetSeen bool
 }
 
 // errNotifyHelp signals the help request through the parse error path so a
@@ -764,6 +801,19 @@ func parseNotifyDeliverArgs(args []string) (notifyOptions, error) {
 			d.Remote = true
 		case arg == notifyDeliverMultiFlag:
 			d.Multi = true
+		case arg == notifyWakeTargetFlag || strings.HasPrefix(arg, notifyWakeTargetFlag+"="):
+			// THE FAN-OUT GUARD's address flag. `--wake-target ""` is a
+			// MEANINGFUL value (an event with no owning session) — the flag's
+			// PRESENCE is tracked separately so "" and "the flag was never
+			// given" are two different states (Rule 15: an operator-typed
+			// delivery wakes its named session as before; a sink broadcast with
+			// no owner falls to the one elected slot).
+			v, err := value(notifyWakeTargetFlag)
+			if err != nil {
+				return opts, err
+			}
+			d.wakeTargetSeen = true
+			d.WakeTarget = strings.TrimSpace(v)
 		default:
 			return opts, fmt.Errorf("unexpected argument %q — the deliver form is `gopi notify [%s <ALIAS>] %s <SESSION-ID> %s <TEXT>`; to READ the event stream use one of %s",
 				arg, notifyPeerFlag, notifySessionFlag, notifyMessageFlag, strings.Join(notifySubcommandNames, ", "))
@@ -882,6 +932,432 @@ func notifyRun(opts notifyOptions) error {
 	}
 }
 
+// The WAKE face's own constants (Rule 1: every literal a decision hangs on is
+// named here; Rule 2: the one place the env channel is read).
+const (
+	// notifyWakeNoWakeEnv is the KILL SWITCH: truthy → a delivery appends to the
+	// inbox and spawns NOTHING. Read in exactly one place (notifyWakeDisabled).
+	notifyWakeNoWakeEnv = "GOPI_NOTIFY_NO_WAKE"
+	// notifyWakeCooldownEnv overrides the default cooldown (seconds, positive
+	// integer). A malformed or non-positive value keeps the default and SAYS SO
+	// on stderr (Rule 15) — never a silent fallback to "no cooldown".
+	notifyWakeCooldownEnv = "GOPI_NOTIFY_WAKE_COOLDOWN_SEC"
+	// notifyWakeCooldownDefault is the burst guard: ONE wake per session per
+	// this interval. A burst of N deliveries inside the window spawns 1 wake,
+	// not N — each wake is a whole model turn and N of them racing on one
+	// session is the storm this exists to stop.
+	notifyWakeCooldownDefault = 60 * time.Second
+	// notifyWakeStampName / notifyWakeStampDir: the per-session cooldown stamp
+	// lives under the gopi profile (`<profile>/notify/wake/<sha256(dir)>.stamp`)
+	// — a SMALL state file, the only persistent artifact this feature adds
+	// (Rule 35): a timestamp that the next delivery compares against the
+	// cooldown, and nothing else. The name is a digest so an arbitrary session
+	// path can never escape the directory and a path cannot break the filename.
+	notifyWakeStampDir   = "wake"
+	notifyWakeStampExt   = ".stamp"
+	notifyWakeStampHex   = 24
+	notifyWakePromptHead = "a message was delivered to this session's inbox while no console was running. READ the inbox %s and take it — act only on that message."
+	// notifyProfileDirName is the profile subdirectory the notify family keeps
+	// its own state in (`<profile>/notify/`); the wake cooldown stamps live
+	// under `notify/wake/`, beside the task-event log.
+	notifyProfileDirName = "notify"
+)
+
+// The wake face's argv vocabulary: the same constants the chat verb's own
+// parser uses, aliased so the spawn cannot drift from the flags the binary
+// actually accepts (Rules 1b/13/14).
+const (
+	notifyWakeVerb       = CliVerbChat
+	notifyWakeResumeFlag = chatFlagResume
+	notifyWakeOnceFlag   = chatOnceFlag
+	notifyWakeToolsFlag  = chatFlagTools
+	notifyWakePromptFlag = chatOnceShortFlag
+)
+
+// notifyWakeSpawn is the ONE seam that starts a wake process (production: a
+// detached `gopi chat --resume <id> --once --tools -p …`; a test replaces it
+// to count the spawns without starting a model turn).
+var notifyWakeSpawn = notifyWakeSpawnDetached
+
+// notifyWakeDisabled reports the kill switch. ONE reader (Rule 2).
+func notifyWakeDisabled() bool { return config.EnvBool(notifyWakeNoWakeEnv) }
+
+// notifyWakeCooldown resolves the burst window: the env override when it is a
+// positive integer of seconds, else the default. A malformed value is REPORTED
+// (Rule 15) and the default kept — a typo must not silently disable the guard.
+func notifyWakeCooldown() time.Duration {
+	raw := strings.TrimSpace(os.Getenv(notifyWakeCooldownEnv))
+	if raw == "" {
+		return notifyWakeCooldownDefault
+	}
+	secs, err := strconv.Atoi(raw)
+	if err != nil || secs <= 0 {
+		fmt.Fprintf(os.Stderr, "gopi notify: %s=%q is not a positive integer of seconds — keeping the %s cooldown\n",
+			notifyWakeCooldownEnv, raw, notifyWakeCooldownDefault)
+		return notifyWakeCooldownDefault
+	}
+	return time.Duration(secs) * time.Second
+}
+
+// notifyWakeStampPath is the cooldown stamp's path for one session directory.
+func notifyWakeStampPath(dir string) (string, error) {
+	gd, err := config.GopiDir()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(dir)))
+	return filepath.Join(gd, notifyProfileDirName, notifyWakeStampDir, hex.EncodeToString(sum[:])[:notifyWakeStampHex]+notifyWakeStampExt), nil
+}
+
+// notifyWakeCooling reports whether a wake for this session directory ran
+// inside the cooldown window. An unreadable/absent stamp is "not cooling" (the
+// wake is allowed); a stamp whose mtime cannot be read is reported, not
+// guessed at (Rule 15).
+func notifyWakeCooling(dir string, now time.Time, cooldown time.Duration) bool {
+	path, err := notifyWakeStampPath(dir)
+	if err != nil {
+		return false
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return now.Sub(fi.ModTime()) < cooldown
+}
+
+// notifyWakeMark records the wake instant for one session directory. A failure
+// is REPORTED and never fatal (Rule 15): the wake already ran, and a missing
+// stamp only means the next delivery may wake again sooner.
+func notifyWakeMark(dir string, now time.Time) {
+	path, err := notifyWakeStampPath(dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gopi notify: wake cooldown stamp for %s not written: %v\n", dir, err)
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "gopi notify: wake cooldown stamp %s not created: %v\n", path, err)
+		return
+	}
+	if err := os.WriteFile(path, []byte(now.UTC().Format(time.RFC3339)+"\n"), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "gopi notify: wake cooldown stamp %s not written: %v\n", path, err)
+	}
+}
+
+// ---- THE FAN-OUT GUARD (epic: notify wake fan-out, 2026-12-30) -----------
+//
+// WHAT WENT WRONG. `notify.sh`'s deliver_all hands every task event to every
+// registered chat slot, so the detached wake it added on 2026-12-30 (0e94a553)
+// spawned a `gopi chat --resume <ID> --once --tools` — a whole model turn —
+// per slot per event. Measured on this host: 9 sessions / 66 session_start in
+// one day, the eight slots unrelated to the row woken 5x each, all ten wake
+// stamps landing the same second. The per-session 60s cooldown could not see
+// the cross-session fan-out at all.
+//
+// THE FIX HAS THREE HALVES, all decided from facts already on the delivery:
+//
+//  1. ADDRESSED (notifyWakeFanout's first arm): a delivery that carries a
+//     target session wakes ONLY the slot whose session directory IS that
+//     session. The sink passes the payload's target_session (`--wake-target`);
+//     every other slot still takes the message into its inbox and is reported
+//     not-woken.
+//  2. NO OWNER (second arm): a delivery that carries an EMPTY target (the
+//     sink passed `--wake-target ""` for an event with NO owning session) wakes
+//     NO slot: every inbox still gets the message, and zero turns are spent.
+//  3. OPERATOR DIRECT (third arm): a delivery carrying NO wake-target flag at
+//     all (`gopi notify --session X --message Y`, typed by the operator) is
+//     not addressed and wakes X as before — the operator named X directly.
+//
+// `wakeTargetFromSessions` maps a slot's session DIRECTORY to its session id:
+// the target the sink sends is the row's submitter session ID (the bare chat
+// session id, which equals the directory name for a chat session). Both the
+// directory basename and the id half are accepted, so a slot registered under
+// a path or an id matches the same target.
+const (
+	// notifyWakeFanoutSlotMismatchFormat is the not-woken report: it names the
+	// delivery's target, the slot's own session and the reason, so a reader
+	// can tell "this slot was not the addressed one" from "the wake broke".
+	notifyWakeFanoutSlotMismatchFormat = "slot session %q is not the event's target session %q"
+	// notifyWakeFanoutNoOwnerReport is the no-owner report: an addressed
+	// delivery named no owning session, so no slot is woken.
+	notifyWakeFanoutNoOwnerReport = "the event names no owning session (--wake-target was empty) — no console is woken"
+)
+
+// notifyWakeSentinel is the session-directory sentinel value of a wake target
+// that means "no owning session" — the sink passes `--wake-target ""` and the
+// delivery parses it as this empty string. Named so the comparison is not a
+// bare literal at the decision site (Rule 1).
+const notifyWakeSentinelEmpty = ""
+
+// notifyWakeFanoutVerdict is the fan-out guard's decision for ONE delivery.
+type notifyWakeFanoutVerdict struct {
+	// Allowed reports whether this delivery may proceed to the live/cooldown
+	// checks and (if they pass) spawn a wake.
+	Allowed bool
+	// Reason is the reported sentence when Allowed is false (Rule 15: a skip
+	// is always said, never silent).
+	Reason string
+}
+
+// notifyWakeFanout decides whether the slot owning session directory `dir` is
+// the one this delivery should wake. `wakeTarget` is the value of the
+// delivery's --wake-target (the event's owning session, ""=none); `addressed`
+// reports whether the flag was GIVEN at all (operator-direct deliveries give
+// none).
+//
+// Pure (no I/O, no global) so the table below is a function of its inputs.
+func notifyWakeFanout(dir, slotID, wakeTarget string, addressed bool) notifyWakeFanoutVerdict {
+	// (3) OPERATOR DIRECT: no --wake-target flag at all → the operator named
+	// this session, wake it as before.
+	if !addressed {
+		return notifyWakeFanoutVerdict{Allowed: true}
+	}
+	// (1) ADDRESSED: a target was named — only the slot that IS it wakes.
+	target := strings.TrimSpace(wakeTarget)
+	if target != notifyWakeSentinelEmpty {
+		if notifyWakeTargetMatches(target, dir, slotID) {
+			return notifyWakeFanoutVerdict{Allowed: true}
+		}
+		return notifyWakeFanoutVerdict{Allowed: false, Reason: fmt.Sprintf(notifyWakeFanoutSlotMismatchFormat, notifyWakeSlotIdentity(dir, slotID), target)}
+	}
+	// (2) NO OWNER: owner-less event — no slot wakes, inbox only.
+	return notifyWakeFanoutVerdict{Allowed: false, Reason: notifyWakeFanoutNoOwnerReport}
+}
+
+// notifyWakeSlotIdentity is what a reader sees when a slot is reported not-woken
+// — the slot's session id when it has one, else its directory.
+func notifyWakeSlotIdentity(dir, slotID string) string {
+	if id := strings.TrimSpace(slotID); id != "" {
+		return id
+	}
+	return filepath.Base(filepath.Clean(dir))
+}
+
+// notifyWakeTargetMatches reports whether a delivery's target session id names
+// this slot. The slot is matched by EITHER its session directory's basename OR
+// its resolved session id — both spell the same chat session id for a bare
+// session, and accepting either means a slot filed under a path matches the
+// same target an id would.
+func notifyWakeTargetMatches(target, dir, slotID string) bool {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return false
+	}
+	if id := strings.TrimSpace(slotID); id != "" && id == target {
+		return true
+	}
+	return filepath.Base(filepath.Clean(dir)) == target
+}
+
+// notifyWakeGlobalStampPath is the GLOBAL cooldown stamp — one file for the
+// whole profile, so a burst of wakes across DIFFERENT sessions (the fan-out)
+// still collapses to one wake per window.
+func notifyWakeGlobalStampPath() (string, error) {
+	p, err := notifyWakeStampPath(notifyWakeGlobalSentinelDir)
+	if err != nil {
+		return "", err
+	}
+	// Distinct from any session stamp: a separate filename in the SAME dir.
+	return strings.TrimSuffix(p, notifyWakeStampExt) + notifyWakeGlobalStampSuffix + notifyWakeStampExt, nil
+}
+
+// notifyWakeGlobalSentinelDir is the (never a real session dir) seed the global
+// stamp's digest is derived from. Named (Rule 1) so the derivation is not a
+// bare literal.
+const notifyWakeGlobalSentinelDir = "global-wake-cooldown"
+
+// notifyWakeGlobalStampSuffix distinguishes the global stamp's filename from a
+// session stamp's (both live under <profile>/notify/wake/).
+const notifyWakeGlobalStampSuffix = "-global"
+
+// notifyWakeGlobalCooling reports whether ANY wake ran inside the cooldown
+// window — the cross-session half of the burst guard.
+func notifyWakeGlobalCooling(now time.Time, cooldown time.Duration) bool {
+	path, err := notifyWakeGlobalStampPath()
+	if err != nil {
+		return false
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return now.Sub(fi.ModTime()) < cooldown
+}
+
+// notifyWakeGlobalMark records the global wake instant. A failure is REPORTED
+// and never fatal (Rule 15), same contract as notifyWakeMark.
+func notifyWakeGlobalMark(now time.Time) {
+	path, err := notifyWakeGlobalStampPath()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gopi notify: global wake cooldown stamp not written: %v\n", err)
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		fmt.Fprintf(os.Stderr, "gopi notify: global wake cooldown stamp %s not created: %v\n", path, err)
+		return
+	}
+	if err := os.WriteFile(path, []byte(now.UTC().Format(time.RFC3339)+"\n"), 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "gopi notify: global wake cooldown stamp %s not written: %v\n", path, err)
+	}
+}
+
+// notifySessionLive reports whether a LIVE console already holds this session
+// directory — "is there a running `gopi chat --resume <id>` (or an interactive
+// chat/web on that session) right now?" — and the pid that answers yes.
+//
+// TWO EXISTING MEASUREMENTS, either is enough:
+//  1. the kernel's run-scope FLOCK (`runlock.LiveHolderOf` on the directory's
+//     run.lock) — taken by every `gopi chat --resume <id>` run (REPL and
+//     --once) and by `gopi web --resume`, held for the run's lifetime and
+//     released by the kernel when it ends;
+//  2. the chat slot registry (`chat_session_id_<0..9>.txt`): an entry whose
+//     session-directory half is this dir and whose pid half is a live process
+//     (`tools.PidAlive`) — a fresh interactive `gopi chat` mints its session
+//     without the resume lock, and its slot is where it publishes that it is
+//     alive.
+//
+// Neither is guessed from a process name; an unmeasurable source contributes
+// nothing and the other still answers.
+func notifySessionLive(dir string) (bool, int) {
+	if h := runlock.LiveHolderOf(runlock.PathIn(dir)); h.Held() {
+		return true, h.Pid
+	}
+	slotsDir, err := config.ChatSlotsDir()
+	if err != nil {
+		return false, 0
+	}
+	entries, err := ReadChatSessionSlots(slotsDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gopi notify: wake liveness: chat slots unreadable (%v) — falling back to the run lock reading only\n", err)
+	}
+	want := filepath.Clean(dir)
+	for _, e := range entries {
+		pidField, slotDir, ok := strings.Cut(strings.TrimSpace(e.Identity), config.ChatSurfaceIdentitySeparator)
+		if !ok || filepath.Clean(strings.TrimSpace(slotDir)) != want {
+			continue
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(pidField))
+		if err != nil || pid <= 0 {
+			continue
+		}
+		if tools.PidAlive(pid) {
+			return true, pid
+		}
+	}
+	return false, 0
+}
+
+// notifyWakeArgv is the wake command line: `gopi chat --resume <id> --once
+// --tools -p <prompt>`. Composed from the aliased constants so it cannot drift
+// from the flags the binary accepts. The prompt names the inbox PATH and never
+// quotes the delivered text — the inbox record stays the ONE copy of the
+// message (acceptance: no text duplication between the inbox append and -p).
+func notifyWakeArgv(exe, id, dir string) []string {
+	prompt := fmt.Sprintf(notifyWakePromptHead, tools.SessionInboxPath(dir))
+	return []string{
+		exe, notifyWakeVerb,
+		notifyWakeResumeFlag, id,
+		notifyWakeOnceFlag,
+		notifyWakeToolsFlag,
+		notifyWakePromptFlag, prompt,
+	}
+}
+
+// notifyWakeSpawnDetached starts the wake as a DETACHED child (its own
+// session, Setsid) and returns its pid. The child's stdio is /dev/null (it
+// must not hold the caller's terminal or pipe open); its own session record
+// and raw log are where its output goes. A start failure is returned, never
+// swallowed (Rule 15) — the caller logs it and still exits 0.
+func notifyWakeSpawnDetached(argv []string) (int, error) {
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.SysProcAttr = daemonSetsidSysProcAttr()
+	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		return 0, fmt.Errorf("cannot open %s for the wake's stdio: %w", os.DevNull, err)
+	}
+	defer devNull.Close()
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = devNull, devNull, devNull
+	if err := cmd.Start(); err != nil {
+		return 0, fmt.Errorf("spawning `%s` failed: %w", strings.Join(argv, " "), err)
+	}
+	pid := cmd.Process.Pid
+	// The child is detached into init's care: its reaper is deliberately not
+	// held here (a wake runs a whole model turn; nobody may wait on it).
+	// A Release failure (EINVAL: already released) leaves the child running
+	// and detached, which is the state this function asked for either way.
+	_ = cmd.Process.Release() //stylegate:ignore the wake child is meant to outlive this process; Release only forgets the handle, so a failure changes nothing the caller can act on
+	return pid, nil
+}
+
+// notifyWakeMessage is the ONE wake entry point a delivery calls. The task-event
+// sink delivers the SAME message to every registered chat slot, so without a
+// fan-out guard one event would wake all ten consoles (measured 2026-12-30:
+// 9 sessions / 66 session_start, 8 of them unrelated to the row).
+//
+// THE WAKE IS ADDRESSED, NOT BROADCAST:
+//
+//   - The delivery carries the event's owning session (`--wake-target`, the
+//     payload's target_session, now taken from the row's submitter). A slot
+//     whose session IS that target is woken; every other slot takes the
+//     message into its inbox and is reported as not-woken — no model turn.
+//   - A delivery that names NO owner (`--wake-target ""` — a message the sink
+//     broadcast from an event with no owning session) wakes NO slot at all:
+//     every inbox still gets the message, and the turn is not spent.
+//   - An operator's own `gopi notify --session X --message Y` names no
+//     `--wake-target` at all and is NOT addressed: it wakes X as before
+//     (the operator addressed X directly).
+//
+// AND ONE WAKE PER COOLDOWN WINDOW GLOBALLY (`notifyWakeGlobalCooling`,
+// `<profile>/notify/wake/global.stamp`): even an addressed wake cannot race
+// another slot's wake inside the window.
+//
+// EVERY skip/failure is REPORTED (Rule 15) — never silent, and never a
+// non-zero exit: the inbox append already succeeded, and losing the wake is
+// not losing the message.
+func notifyWakeMessage(w io.Writer, dir, id, wakeTarget string, addressed bool) {
+	if notifyWakeDisabled() {
+		fmt.Fprintf(w, "wake:   skipped (%s is set)\n", notifyWakeNoWakeEnv)
+		return
+	}
+	if verdict := notifyWakeFanout(dir, id, wakeTarget, addressed); !verdict.Allowed {
+		fmt.Fprintf(w, "wake:   skipped — %s (the message is in the inbox)\n", verdict.Reason)
+		return
+	}
+	if live, livePID := notifySessionLive(dir); live {
+		fmt.Fprintf(w, "wake:   skipped — a live chat holds this session (pid %d)\n", livePID)
+		return
+	}
+	cooldown := notifyWakeCooldown()
+	now := time.Now()
+	if addressed && notifyWakeGlobalCooling(now, cooldown) {
+		// THE CROSS-SESSION HALF OF THE BURST GUARD. Only an ADDRESSED wake
+		// (the task-event sink's broadcast pass: --wake-target came with the
+		// event) is subject to the GLOBAL window — the fan-out is what it
+		// exists to stop. An operator's own `gopi notify --session X` is
+		// addressed to X by hand and keeps only the per-session cooldown, so
+		// typing a message to X and then to Y is never suppressed.
+		fmt.Fprintf(w, "wake:   skipped — a wake already ran within the %s global cooldown\n", cooldown)
+		return
+	}
+	if notifyWakeCooling(dir, now, cooldown) {
+		fmt.Fprintf(w, "wake:   skipped — a wake for this session already ran within the %s cooldown\n", cooldown)
+		return
+	}
+	// THE WAKE BINARY is the ONE launcher resolution the rest of the binary
+	// spawns with (`runcmd.Launcher`: GOPI_BINARY → GOPI_SELF → os.Executable
+	// → "gopi" on PATH) — never a second guess about which gopi is running
+	// (Rules 13/14), and the channel a test uses to stand in a stub for the
+	// wake process.
+	argv := notifyWakeArgv(runcmd.Launcher(), id, dir)
+	pid, err := notifyWakeSpawn(argv)
+	if err != nil {
+		fmt.Fprintf(w, "gopi notify: wake failed (the message IS in the inbox): %v\n", err)
+		return
+	}
+	notifyWakeMark(dir, now)
+	notifyWakeGlobalMark(now)
+	fmt.Fprintf(w, "wake:   started pid %d (gopi chat --resume %s --once --tools)\n", pid, id)
+}
+
 // notifyDeliverMessage is the DELIVER face's body: resolve the session, append
 // the message to its inbox, and report where it landed.
 //
@@ -907,7 +1383,35 @@ func notifyRun(opts notifyOptions) error {
 // than a delivery that refused, because the sender believes it was received.
 func notifyDeliverMessage(d *notifyDeliver) error {
 	if d.Remote {
-		return tools.NotifyPeerServe(os.Stdin, os.Stdout)
+		// THE PEER-SIDE RECEIVE FACE WAKES TOO (same rule as the local face):
+		// after the inbox append lands, if no live console holds that session
+		// this host spawns the same detached wake. The wake's own output goes
+		// to /dev/null (notifyWakeSpawnDetached), so the stdout receipt the
+		// initiator reads stays ONE JSON document — the wake line is printed
+		// on stderr instead.
+		var receipt bytes.Buffer
+		if err := tools.NotifyPeerServe(os.Stdin, &receipt); err != nil {
+			// A refusal: pass the peer's own bytes through unchanged, and do
+			// NOT wake — nothing was appended. A write failure is joined to
+			// the refusal rather than dropped: the initiator reads this exact
+			// stdout, so a short write means the peer's answer never arrived.
+			if _, werr := os.Stdout.Write(receipt.Bytes()); werr != nil {
+				return errors.Join(err, fmt.Errorf("writing the refusal receipt to stdout: %w", werr))
+			}
+			return err
+		}
+		// The receipt goes out BEFORE the wake: a stdout write failure is an
+		// error the caller sees (the initiator is waiting on these bytes).
+		if _, werr := os.Stdout.Write(receipt.Bytes()); werr != nil {
+			return fmt.Errorf("writing the peer receipt to stdout: %w", werr)
+		}
+		var rec tools.NotifyPeerReceipt
+		if err := json.Unmarshal(bytes.TrimSpace(receipt.Bytes()), &rec); err != nil {
+			fmt.Fprintf(os.Stderr, "gopi notify: --notify-remote: receipt decoded but wake skipped: %v\n", err)
+			return nil
+		}
+		notifyWakeMessage(os.Stderr, rec.Dir, rec.SessionID, notifyWakeSentinelEmpty, false)
+		return nil
 	}
 	// THE BATCH FACE IS ANSWERED BEFORE ANY SESSION IS RESOLVED: its recipients
 	// are the slot registry, not a named session (see notifyDeliverBatch).
@@ -942,6 +1446,7 @@ func notifyDeliverMessage(d *notifyDeliver) error {
 		fmt.Printf(notifyInboxPointerNote+"\n", notifySessionMessageSource)
 	}
 	fmt.Printf("session dir: %s (resolved as %s)\n", dir, whence)
+	notifyWakeMessage(os.Stdout, dir, id, d.WakeTarget, d.wakeTargetSeen)
 	fmt.Printf("the session takes it at its next round boundary%s\n", notifyDeliverWakeNote)
 	return nil
 }

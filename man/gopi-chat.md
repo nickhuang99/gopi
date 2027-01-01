@@ -222,9 +222,13 @@ session was started with.
 session — the one whose own record (`session.jsonl`) was written last — and it
 NAMES the one it picked, with its directory and last turn, on stderr before
 entering it. The scan covers chat sessions only (a `gopi "<prompt>"` run records
-no conversation to continue), and it SKIPS every session a live process holds:
-`runlock.LiveHolderOf` reads `/proc/locks` without taking the lock, so a chat
-running in another terminal is never stolen out from under it.
+no conversation to continue). If that most recent session is HELD by a live
+process (`runlock.LiveHolderOf` reads `/proc/locks` without taking the lock — a
+chat running in another terminal is never stolen out from under it), the bare
+flag REFUSES with a non-zero exit naming the session id, its directory and
+"already running": it does not silently resume an older session instead. A
+newest session with no resolvable checkpoint is skipped and the next candidate
+is tried as before.
 
   **Every refusal exits non-zero and names its own cause** — the root cannot be
 read, no chat session exists, or every candidate is excluded (the message

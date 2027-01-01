@@ -245,6 +245,18 @@ type webSearchPayload struct {
 	// payload survives capWebSearchResult byte-for-byte; the script owns its
 	// shape ({"status":"present|absent","text":...,"cited_sources":[...]}).
 	AiOverview json.RawMessage `json:"ai_overview,omitempty"`
+
+	// ScriptSource/ScriptPath/ScriptMd5/FallbackNote carry WHICH google
+	// human-search script actually ran — "remote" means the jump host's own
+	// installed copy (script_path + md5 on that host), "local" this host's
+	// copy, "local-base64-fallback" the legacy shipping when the remote
+	// script was missing. Declared here so the fields survive the re-render
+	// paths (capWebSearchResult, the merged envelope) instead of being
+	// dropped as unknown keys on unmarshal.
+	ScriptSource string `json:"script_source,omitempty"`
+	ScriptPath   string `json:"script_path,omitempty"`
+	ScriptMd5    string `json:"script_md5,omitempty"`
+	FallbackNote string `json:"fallback_note,omitempty"`
 }
 
 // webSearchInput reports one method's outcome inside a merged payload.
